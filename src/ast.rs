@@ -124,8 +124,8 @@ pub enum Expr {
     Tuple(Vec<Expr>),
     // Function calls
     Call(Box<Expr>, Vec<Expr>),
-    AssocCall(String, String, Vec<Expr>),
-    MethodCall(Box<Expr>, String, Vec<Expr>),
+    AssocCall(String, String, Vec<Expr>), // AssocCall(TypeName, MethodName, Args)
+    MethodCall(Box<Expr>, String, Vec<Expr>), // MethodCall(receiver, method_name, args)
     // Struct literal: StructName { field: expr, ... }
     StructLit(String, Vec<(String, Expr)>),
     // Closures
