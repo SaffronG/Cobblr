@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod diagnostics;
 pub mod lexer;
 pub mod tokens;
 pub mod type_checker;
@@ -16,10 +17,10 @@ lalrpop_mod!(cobblr);
 fn main() {
     let args: Vec<String> = env::args().collect();
 
-    let source = if args.len() > 1 {
+    let (file_name, source) = if args.len() > 1 {
         let path = &args[1];
         match fs::read_to_string(path) {
-            Ok(s) => s,
+            Ok(s) => (path.as_str(), s),
             Err(e) => {
                 eprintln!("Failed to read file '{}': {}", path, e);
                 process::exit(1);
@@ -32,13 +33,13 @@ fn main() {
             eprintln!("Failed to read stdin: {}", e);
             process::exit(1);
         }
-        buf
+        ("<stdin>", buf)
     };
 
     println!("--- Lexing & Parsing ---");
 
     let parser = cobblr::ProgramParser::new();
-    let lexer = Lexer::new(&source); // produces Iterator<Item=(usize, Result<Token, LexicalError>, usize)>
+    let lexer = Lexer::new(&source); // produces Iterator<Item=Result<(usize, Token, usize), LexicalError>>
 
     match parser.parse(lexer) {
         Ok(program) => {
@@ -46,7 +47,7 @@ fn main() {
             println!("{:#?}", program);
         }
         Err(err) => {
-            eprintln!("ERROR: {:?}", err);
+            diagnostics::from_parse_error(err, &source).emit(file_name, &source);
             process::exit(1);
         }
     }

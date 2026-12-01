@@ -1,16 +1,64 @@
-use logos::Logos;
+use logos::{Filter, Logos};
 use std::fmt;
+use std::ops::Range;
 
+/// What went wrong while lexing. This is the error type Logos itself produces,
+/// so it carries no position; `Lexer` attaches one to make a `LexicalError`.
 #[derive(Default, Debug, Clone, PartialEq)]
-pub enum LexicalError {
-    InvalidInteger(std::num::ParseIntError),
-    InvalidFloat(std::num::ParseFloatError),
+pub enum LexicalErrorKind {
+    IntegerOutOfRange,
+    FloatOutOfRange,
+    UnterminatedString,
+    UnexpectedChar(char),
+    InvalidEscape(char),
+    /// Logos' "nothing matched" default. `Lexer` refines this into one of the
+    /// more specific kinds above.
     #[default]
     InvalidToken,
 }
 
+/// A lexical error and the byte range of source it applies to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LexicalError {
+    pub kind: LexicalErrorKind,
+    pub span: Range<usize>,
+}
+
+/// `#` starts a line comment, except for the `#derive` attribute. A word that
+/// merely begins that way (`#derived`) is still a comment.
+fn derive_or_comment(lex: &mut logos::Lexer<Token>) -> Filter<()> {
+    let rest = lex.remainder();
+    let continues_word = rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if lex.slice() == "#derive" && !continues_word {
+        return Filter::Emit(());
+    }
+    lex.bump(rest.find('\n').unwrap_or(rest.len()));
+    Filter::Skip
+}
+
+fn parse_int(lex: &mut logos::Lexer<Token>) -> Result<i64, LexicalErrorKind> {
+    lex.slice()
+        .parse()
+        .map_err(|_| LexicalErrorKind::IntegerOutOfRange)
+}
+
+// Parsing a float that is too large succeeds and returns infinity.
+fn parse_f64(lex: &mut logos::Lexer<Token>) -> Result<f64, LexicalErrorKind> {
+    match lex.slice().parse::<f64>() {
+        Ok(n) if n.is_finite() => Ok(n),
+        _ => Err(LexicalErrorKind::FloatOutOfRange),
+    }
+}
+
+fn parse_f32(lex: &mut logos::Lexer<Token>) -> Result<f32, LexicalErrorKind> {
+    match lex.slice().parse::<f32>() {
+        Ok(n) if n.is_finite() => Ok(n),
+        _ => Err(LexicalErrorKind::FloatOutOfRange),
+    }
+}
+
 #[derive(Logos, Debug, PartialEq, Clone)]
-#[logos(skip r"[ \t\n\f]+", skip r"#.*\n?", skip r"//.*", error = LexicalError)]
+#[logos(skip r"[ \t\r\n\f]+", skip r"//.*", error = LexicalErrorKind)]
 pub enum Token {
     #[token("let")]
     Let,
@@ -62,7 +110,8 @@ pub enum Token {
     In,
     #[token("import")]
     Import,
-    #[token("#derive")]
+    #[token("#derive", derive_or_comment)]
+    #[token("#", derive_or_comment)]
     Derive,
     #[token("trait")]
     Trait,
@@ -76,6 +125,12 @@ pub enum Token {
     Dot,
     #[token("..")]
     DotDot,
+    #[token("..=")]
+    DotDotEquals,
+    #[token("<<")]
+    Shl,
+    #[token("?")]
+    Question,
     #[token(";")]
     Semi,
     #[token(",")]
@@ -92,6 +147,20 @@ pub enum Token {
     Star,
     #[token("/")]
     Slash,
+    #[token("%")]
+    Percent,
+    #[token("!")]
+    Bang,
+    #[token("+=")]
+    PlusEquals,
+    #[token("-=")]
+    MinusEquals,
+    #[token("*=")]
+    StarEquals,
+    #[token("/=")]
+    SlashEquals,
+    #[token("%=")]
+    PercentEquals,
     #[token("++")]
     PlusPlus,
     #[token("|")]
@@ -122,6 +191,8 @@ pub enum Token {
     Less,
     #[token(">")]
     Greater,
+    // A `>` directly followed by another. Produced by `Lexer`, never matched.
+    GreaterJoint,
     #[token("^")]
     Carat,
     #[token("(")]
@@ -137,27 +208,26 @@ pub enum Token {
     #[token("]")]
     RBrack,
 
-    #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::<f64>().expect("Failed to parse type"), priority = 1)]
+    #[regex(r"[0-9]+\.[0-9]+", parse_f64, priority = 1)]
     Float64(f64),
     
-    #[regex(r"[0-9]+\.[0-9]", |lex| lex.slice().parse::<f32>().expect("Failed to parse type"), priority= 2)]
+    #[regex(r"[0-9]+\.[0-9]", parse_f32, priority = 2)]
     Float32(f32),
 
-    #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().expect("Failed to parse type") , priority = 1)]
+    #[regex(r"[0-9]+", parse_int)]
     Int64(i64),
 
-    #[regex(r"[0-9]+", |lex|  lex.slice().parse::<i32>().expect("Failed to parse type"), priority = 2)]
+    // Never matched directly: `Lexer` narrows an `Int64` that fits in an i32.
     Int32(i32),
 
-    #[regex(r#""([^"\\]|\\.)*""#, |lex| lex.slice().to_string(), priority = 1)]
-    Str(String),
+    #[regex(r#""([^"\\\r\n]|\\[^\r\n])*""#, |lex| lex.slice().to_string(), priority = 1)]
+    Str(String), // `Lexer` strips the quotes and decodes escapes
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
     Identifier(String),
     #[token("true")]
     True,
     #[token("false")]
     False,
-    Error,
 }
 
 impl fmt::Display for Token {

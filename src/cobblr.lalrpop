@@ -66,26 +66,21 @@ pub IdentifierList: Vec<String> = {
     }
 };
 
+// Type parameters of a declaration: nothing, or <T, U>.
+Generics: Vec<String> = {
+    => vec![],
+    "<" <gps:IdentifierList> ">" => gps
+};
+
 pub StructDecl: ast::Decl = {
-    "struct" <id:"identifier"> "{" <members:StructBody> "}" =>
-        ast::Decl::Struct(id, vec![], members),
-    "struct" <id:"identifier"> "<" <gps:IdentifierList> ">" "{" <members:StructBody> "}" =>
+    "struct" <id:"identifier"> <gps:Generics> "{" <members:Comma<StructMember>> "}" =>
         ast::Decl::Struct(id, gps, members)
 };
 
-StructBody: Vec<ast::StructMember> = {
-    => vec![],
-    <body:StructBody> <m:StructMember> => {
-        let mut v = body;
-        v.push(m);
-        v
-    }
-};
-
 StructMember: ast::StructMember = {
-    <id:"identifier"> ":" <ty:TypeExpr> "," =>
+    <id:"identifier"> ":" <ty:TypeExpr> =>
         ast::StructMember::field(id, ty),
-    <id:"identifier"> ":" <ty:TypeExpr> "=" <e:Expr> "," =>
+    <id:"identifier"> ":" <ty:TypeExpr> "=" <e:Expr> =>
         ast::StructMember::field_init(id, ty, e)
 };
 
@@ -95,22 +90,13 @@ TraitDecl: ast::Decl = {
 };
 
 EnumDecl: ast::Decl = {
-    "enum" <id:"identifier"> "{" <variants:EnumVariants> "}" =>
+    "enum" <id:"identifier"> "{" <variants:Comma<EnumVariant>> "}" =>
         ast::Decl::Enum(id, variants)
 };
 
-EnumVariants: Vec<(String, Option<Vec<TypeExpr>>)> = {
-    => vec![],
-    <v:EnumVariants> <v2:EnumVariant> => {
-        let mut vec = v;
-        vec.push(v2);
-        vec
-    }
-};
-
 EnumVariant: (String, Option<Vec<TypeExpr>>) = {
-    <id:"identifier"> "," => (id, None),
-    <id:"identifier"> "(" <types:TypeList> ")" ","? => (id, Some(types))
+    <id:"identifier"> => (id, None),
+    <id:"identifier"> "(" <types:TypeList> ")" => (id, Some(types))
 };
 
 TraitMethods: Vec<ast::TraitMethod> = {
@@ -123,15 +109,17 @@ TraitMethods: Vec<ast::TraitMethod> = {
 };
 
 TraitMethod: ast::TraitMethod = {
-    "fn" <id:"identifier"> "(" <params:ParamList> ")" ";" =>
-        ast::TraitMethod::sig(id, params)
+    "fn" <id:"identifier"> "(" <params:ParamList> ")" <ret:ReturnType?> ";" =>
+        ast::TraitMethod::sig(id, params, ret)
 };
 
+ReturnType: ast::TypeExpr = "->" <TypeExpr>;
+
 ImplDecl: ast::Decl = {
-    "impl" <id:"identifier"> "{" <body:ImplBody> "}" =>
-        ast::Decl::Impl(id, body),
-    "impl" <trait_name:"identifier"> "for" <struct_name:"identifier"> "{" <body:ImplBody> "}" =>
-        ast::Decl::ImplTrait(trait_name, struct_name, body)
+    "impl" <gps:Generics> <target:NamedType> "{" <body:ImplBody> "}" =>
+        ast::Decl::Impl(gps, target, body),
+    "impl" <gps:Generics> <trait_ty:NamedType> "for" <target:NamedType> "{" <body:ImplBody> "}" =>
+        ast::Decl::ImplTrait(gps, trait_ty, target, body)
 };
 
 ImplBody: Vec<ast::Decl> = {
@@ -144,63 +132,73 @@ ImplBody: Vec<ast::Decl> = {
 };
 
 pub FunctionDecl: ast::Decl = {
-    "fn" <id:"identifier"> "(" <params:ParamList> ")" <body:Block> =>
-        ast::Decl::Function(id, vec![params], None, body),
-    "fn" <id:"identifier"> "(" <params:ParamList> ")" "->" <ret_ty:TypeExpr> <body:Block> =>
-        ast::Decl::Function(id, vec![params], Some(ret_ty), body),
-    "fn" <id:"identifier"> "<" <_g:IdentifierList> ">" "(" <params:ParamList> ")" <body:Block> =>
-        ast::Decl::Function(id, vec![params], None, body), // AST: you may store g into AST if you want
-    "fn" <id:"identifier"> "<" <_g:IdentifierList> ">" "(" <params:ParamList> ")" "->" <ret_ty:TypeExpr> <body:Block> =>
-        ast::Decl::Function(id, vec![params], Some(ret_ty), body),
-    "fn" <id:"identifier"> "(" <params:ParamList> ")" "(" <params2:ParamList> ")" <body:Block> =>
-        ast::Decl::Function(id, vec![params, params2], None, body),
-    "fn" <id:"identifier"> "(" <params:ParamList> ")" "(" <params2:ParamList> ")" "->" <ret_ty:TypeExpr> <body:Block> =>
-        ast::Decl::Function(id, vec![params, params2], Some(ret_ty), body),
-    "async" "fn" <id:"identifier"> "(" <params:ParamList> ")" <body:Block> =>
-        ast::Decl::AsyncFunction(id, vec![params], None, body),
-    "async" "fn" <id:"identifier"> "(" <params:ParamList> ")" "->" <ret_ty:TypeExpr> <body:Block> =>
-        ast::Decl::AsyncFunction(id, vec![params], Some(ret_ty), body)
+    "fn" <f:FunctionRest> => {
+        let (id, gps, params, ret, body) = f;
+        ast::Decl::Function(id, gps, params, ret, body)
+    },
+    "async" "fn" <f:FunctionRest> => {
+        let (id, gps, params, ret, body) = f;
+        ast::Decl::AsyncFunction(id, gps, params, ret, body)
+    }
 };
 
-pub ParamList: Vec<ast::Param> = {
-    => vec![],
-    <p:Param> => vec![p],
-    <ps:ParamList> "," <p:Param> => {
-        let mut v = ps;
-        v.push(p);
+// Everything after "fn". A second parameter group makes the function curried.
+FunctionRest: (String, Vec<String>, Vec<Vec<ast::Param>>, Option<TypeExpr>, ast::Block) = {
+    <id:"identifier"> <gps:Generics> "(" <first:ParamList> ")" <second:("(" <ParamList> ")")?> <ret:ReturnType?> <body:Block> => {
+        let mut groups = vec![first];
+        groups.extend(second);
+        (id, gps, groups, ret, body)
+    }
+};
+
+// Comma-separated lists, with an optional trailing comma.
+Comma<T>: Vec<T> = {
+    <mut v:(<T> ",")*> <last:T?> => {
+        v.extend(last);
         v
     }
 };
 
-TypeList: Vec<ast::TypeExpr> = {
-    <t:TypeExpr> => vec![t],
-    <ts:TypeList> "," <t:TypeExpr> => {
-        let mut v = ts;
-        v.push(t);
+Comma1<T>: Vec<T> = {
+    <mut v:(<T> ",")*> <last:T> ","? => {
+        v.push(last);
         v
     }
 };
+
+pub ParamList: Vec<ast::Param> = Comma<Param>;
+
+TypeList: Vec<ast::TypeExpr> = Comma1<TypeExpr>;
 
 Param: ast::Param = {
-    // Immutable Declarations
-    <id:"identifier"> ":" <ty:TypeExpr> => ast::Param { name: id, ty: Some(ty), is_mut: false },
-    <id:"identifier"> => ast::Param { name: id, ty: None, is_mut: false },
-    // Mutable declarations
-    // Mutable declarations
-    "&" "mut" <id:"identifier"> ":" <ty:TypeExpr> => ast::Param { name: id, ty: Some(ty), is_mut: true },
-    "&" "mut" <id:"identifier"> => ast::Param { name: id, ty: None, is_mut: true },
+    <mode:ParamMode> <id:"identifier"> <ty:(":" <TypeExpr>)?> =>
+        ast::Param { name: id, ty, mode }
+};
+
+ParamMode: ast::ParamMode = {
+    => ast::ParamMode::Value,
+    "&" => ast::ParamMode::Ref,
+    "&" "mut" => ast::ParamMode::MutRef,
 };
 
 pub LetDecl: ast::Decl = {
-    "let" <id:"identifier"> "=" <e:Expr> ";" => ast::Decl::Let(id, None, e),
-    "let" <id:"identifier"> ":" <ty:TypeExpr> "=" <e:Expr> ";" => ast::Decl::Let(id, Some(ty), e),
-    "let" "mut" <id:"identifier"> "=" <e:Expr> ";" => ast::Decl::LetMut(id, None, e),
-    "let" "mut" <id:"identifier"> ":" <ty:TypeExpr> "=" <e:Expr> ";" => ast::Decl::LetMut(id, Some(ty), e)
+    "let" <b:Binding> <ty:(":" <TypeExpr>)?> "=" <e:Expr> ";" => ast::Decl::Let(b, ty, e),
+    "let" "mut" <b:Binding> <ty:(":" <TypeExpr>)?> "=" <e:Expr> ";" => ast::Decl::LetMut(b, ty, e)
+};
+
+// What `let` and `for` bind. Unlike a match pattern, it always matches.
+Binding: ast::Binding = {
+    <id:"identifier"> => ast::Binding::Name(id),
+    "_" => ast::Binding::Wildcard,
+    "(" <b:Binding> "," <rest:Comma<Binding>> ")" => {
+        let mut v = vec![b];
+        v.extend(rest);
+        ast::Binding::Tuple(v)
+    }
 };
 
 pub Block: ast::Block = {
-    "{" <stmts:StatementList> <ret:MaybeImplicitReturn> "}" =>
-        ast::Block { statements: stmts, implicit_return: ret }
+    "{" <stmts:StatementList> <ret:MaybeImplicitReturn> "}" => ast::Block::new(stmts, ret)
 };
 
 pub StatementList: Vec<ast::Stmt> = {
@@ -212,26 +210,57 @@ pub StatementList: Vec<ast::Stmt> = {
     }
 };
 
+// `if` and `match` end a statement without ";", so an expression statement may
+// not start with one. `StmtExpr` is `Expr` without those starts. Writing the
+// ";" anyway discards the value.
 pub Statement: ast::Stmt = {
     <ld:LetDecl> => ast::Stmt::LetDecl(ld),
-    <e:Expr> ";" => ast::Stmt::ExprStmt(e),
-    "return" <e:Expr> ";" => ast::Stmt::Return(e),
+    <target:Place> <op:AssignOp> <value:Expr> ";" => ast::Stmt::Assign { target, op, value },
+    <e:StmtExpr> ";" => ast::Stmt::ExprStmt(e),
+    "return" <e:Expr?> ";" => ast::Stmt::Return(e),
     <is:IfStmt> => ast::Stmt::If(is),
+    <is:IfStmt> ";" => ast::Stmt::ExprStmt(ast::Expr::If(Box::new(is))),
     "while" <e:Expr> <b:Block> => ast::Stmt::While(e, b),
     "loop" <b:Block> => ast::Stmt::Loop(b),
     "break" ";" => ast::Stmt::Break,
-    "for" <id:"identifier"> "in" <e:Expr> <b:Block> => ast::Stmt::For(id, e, b),
-    <m:MatchExpr> => ast::Stmt::Match(m)
+    "continue" ";" => ast::Stmt::Continue,
+    "for" <v:Binding> "in" <e:Expr> <b:Block> => ast::Stmt::For(v, e, b),
+    <m:MatchExpr> => ast::Stmt::Match(m),
+    <m:MatchExpr> ";" => ast::Stmt::ExprStmt(m)
+};
+
+// What may appear on the left of an assignment.
+Place: ast::Expr = {
+    <id:"identifier"> => ast::Expr::Identifier(id),
+    <l:Postfix<"stmt">> "[" <idx:Expr> "]" => ast::Expr::Index(Box::new(l), Box::new(idx)),
+    <l:Postfix<"stmt">> "." <field:"identifier"> => ast::Expr::DotAccess(Box::new(l), field),
+    <l:Postfix<"stmt">> "." <n:"i32"> => ast::Expr::TupleIndex(Box::new(l), n as usize),
+    "*" <e:UnaryExpr<"any">> => ast::Expr::Deref(Box::new(e)),
+};
+
+AssignOp: ast::AssignOp = {
+    "=" => ast::AssignOp::Assign,
+    "+=" => ast::AssignOp::Add,
+    "-=" => ast::AssignOp::Sub,
+    "*=" => ast::AssignOp::Mul,
+    "/=" => ast::AssignOp::Div,
+    "%=" => ast::AssignOp::Mod,
 };
 
 IfStmt: ast::IfStmt = {
-    "if" <cond:Expr> <then:Block> => ast::IfStmt { cond: Box::new(cond), then_branch: then, else_branch: None },
-    "if" <cond:Expr> <then:Block> "else" <else_block:Block> => ast::IfStmt { cond: Box::new(cond), then_branch: then, else_branch: Some(else_block) }
+    "if" <cond:Expr> <then:Block> <else_branch:("else" <ElseBody>)?> =>
+        ast::IfStmt { cond: Box::new(cond), then_branch: then, else_branch }
+};
+
+// `else if` is an `else` block holding only the nested `if`.
+ElseBody: ast::Block = {
+    Block,
+    <is:IfStmt> => ast::Block::new(vec![ast::Stmt::If(is)], None)
 };
 
 pub MaybeImplicitReturn: Option<Expr> = {
     => None,
-    <e:Expr> => Some(e)
+    <e:StmtExpr> => Some(e)
 };
 
 MatchExpr: ast::Expr = {
@@ -239,31 +268,57 @@ MatchExpr: ast::Expr = {
         ast::Expr::Match { value: Box::new(value), arms }
 };
 
+// A block arm needs no comma after it. An expression arm does, unless last.
 MatchArms: Vec<ast::MatchArm> = {
-    => vec![],
-    <v:MatchArms> <arm:MatchArm> => {
-        let mut vec = v;
-        vec.push(arm);
-        vec
+    <mut arms:MatchArm*> <last:LastMatchArm?> => {
+        arms.extend(last);
+        arms
     }
 };
 
 MatchArm: ast::MatchArm = {
-    <pat:Pattern> "=>" <body:Block> ","? => ast::MatchArm { pattern: pat, body }
+    <head:MatchHead> <body:Block> ","? => ast::MatchArm { pattern: head.0, guard: head.1, body },
+    <arm:LastMatchArm> "," => arm
+};
+
+LastMatchArm: ast::MatchArm = {
+    <head:MatchHead> <e:Expr> =>
+        ast::MatchArm { pattern: head.0, guard: head.1, body: ast::Block::new(vec![], Some(e)) }
+};
+
+MatchHead: (ast::Pattern, Option<Expr>) = {
+    <pat:Pattern> <guard:("if" <Expr>)?> "=>" => (pat, guard)
 };
 
 Pattern: ast::Pattern = {
-    "(" <e:Expr> ")" => ast::Pattern::Expr(e),
+    SinglePattern,
+    <first:SinglePattern> <rest:("|" <SinglePattern>)+> => {
+        let mut v = vec![first];
+        v.extend(rest);
+        ast::Pattern::Or(v)
+    }
+};
+
+SinglePattern: ast::Pattern = {
+    "(" <p:Pattern> ")" => p, // grouping pattern
+    "(" ")" => ast::Pattern::Tuple(vec![]),
+    "(" <p:Pattern> "," <rest:Comma<Pattern>> ")" => {
+        let mut v = vec![p];
+        v.extend(rest);
+        ast::Pattern::Tuple(v)
+    },
+    // A predicate the value is passed to.
+    "(" <c:Closure> ")" => ast::Pattern::Expr(c),
     <p:Path> => ast::Pattern::Path(p),
-    <i:"i32"> => ast::Pattern::Number(ast::Number::Int32(i)),
-    <i:"i64"> => ast::Pattern::Number(ast::Number::Int64(i)),
-    <f:"f32"> => ast::Pattern::Number(ast::Number::Float32(f)),
-    <f:"f64"> => ast::Pattern::Number(ast::Number::Float64(f)),
-    "Some" "(" <p:Pattern> ")" => ast::Pattern::Variant("Some".to_string(), Box::new(p)),
+    <p:Path> "(" <ps:Comma1<Pattern>> ")" => ast::Pattern::Variant(p, ps),
+    <n:Number> => ast::Pattern::Number(n),
+    "-" <n:Number> => ast::Pattern::Number(n.negated()),
+    <b:BoolLit> => ast::Pattern::Bool(b),
+    <s:"string"> => ast::Pattern::String(s),
+    "Some" "(" <p:Pattern> ")" => ast::Pattern::Variant(ast::Path::Single("Some".to_string()), vec![p]),
     "None" => ast::Pattern::None,
-    "Ok" "(" <p:Pattern> ")" => ast::Pattern::Variant("Ok".to_string(), Box::new(p)),
-    "Err" "(" <p:Pattern> ")" => ast::Pattern::Variant("Err".to_string(), Box::new(p)),
-    // <variant:"identifier"> "(" <p:Pattern> ")" => ast::Pattern::Variant(variant, Box::new(p)),
+    "Ok" "(" <p:Pattern> ")" => ast::Pattern::Variant(ast::Path::Single("Ok".to_string()), vec![p]),
+    "Err" "(" <p:Pattern> ")" => ast::Pattern::Variant(ast::Path::Single("Err".to_string()), vec![p]),
     "_" => ast::Pattern::Wildcard,
 };
 
@@ -272,133 +327,199 @@ BoolLit: bool = {
     "false" => false
 };
 
+Number: ast::Number = {
+    <n:"i32"> => ast::Number::Int32(n),
+    <n:"i64"> => ast::Number::Int64(n),
+    <f:"f32"> => ast::Number::Float32(f),
+    <f:"f64"> => ast::Number::Float64(f),
+};
+
+// Built-in type names are ordinary identifiers to the lexer. The "i32", "f64"
+// and "string" terminals are literals, so they must not appear here.
 pub TypeExpr: ast::TypeExpr = {
     "&" <t:TypeExpr> => ast::TypeExpr::Reference(Box::new(t)),
     "&" "mut" <t:TypeExpr> => ast::TypeExpr::MutableReference(Box::new(t)),
-    "i32" => ast::TypeExpr::Int32,
-    "i64" => ast::TypeExpr::Int64,
-    "f32" => ast::TypeExpr::Float32,
-    "f64" => ast::TypeExpr::Float64,
-    "string" => ast::TypeExpr::String,
-    BoolLit => ast::TypeExpr::Bool,    // or ast::TypeExpr::Bool(true) depending on your AST
-    <id:"identifier"> => ast::TypeExpr::Custom(id),
-    <id:"identifier"> "<" <types:TypeList> ">" => ast::TypeExpr::Generic(id, types),
-    "(" <t:TypeExpr> ")" => t
+    NamedType,
+    "fn" "(" <params:Comma<TypeExpr>> ")" <ret:ReturnType?> =>
+        ast::TypeExpr::Function(params, ret.map(Box::new)),
+    "(" ")" => ast::TypeExpr::Tuple(vec![]),
+    "(" <t:TypeExpr> ")" => t,
+    "(" <t:TypeExpr> "," <ts:Comma<TypeExpr>> ")" => {
+        let mut v = vec![t];
+        v.extend(ts);
+        ast::TypeExpr::Tuple(v)
+    }
 };
 
-Bool: ast::Bool = {
-    "true" => ast::Bool::True,
-    "false" => ast::Bool::False,
-}
-
-ArgList: Vec<ast::Expr> = {
-    => vec![],
-    <e:Expr> => vec![e],
-    <args:ArgList> "," <e:Expr> => { let mut v = args; v.push(e); v }
+NamedType: ast::TypeExpr = {
+    <id:"identifier"> => ast::TypeExpr::named(id),
+    <id:"identifier"> "<" <types:TypeList> CloseAngle => ast::TypeExpr::Generic(id, types),
 };
+
+// The first ">" of a ">>" is a separate token, see `Lexer`.
+CloseAngle: () = {
+    ">" => (),
+    ">joint" => (),
+};
+
+ArgList: Vec<ast::Expr> = Comma<Expr>;
 
 StructLiteral: (String, Vec<(String, Expr)>) = {
     <name:"identifier"> "<-" "(" <fields:FieldList> ")" => (name, fields)
 };
 
-FieldList: Vec<(String, Expr)> = {
-    => vec![],
-    <field:FieldInit> => vec![field],
-    <fields:FieldList> "," <field:FieldInit> => { let mut v = fields; v.push(field); v }
-};
+FieldList: Vec<(String, Expr)> = Comma<FieldInit>;
 
 FieldInit: (String, Expr) = {
     <id:"identifier"> ":" <e:Expr> => (id, e)
 };
 
-pub Expr: ast::Expr = {
-    #[precedence(level="0")]
-    Postfix,
-    #[precedence(level="1")]
-    #[assoc(side="left")]
-    <l:Expr> "*" <r:Expr> => ast::Expr::Mul(Box::new(l), Box::new(r)),
-    <l:Expr> "/" <r:Expr> => ast::Expr::Div(Box::new(l), Box::new(r)),
-    #[precedence(level="2")]
-    #[assoc(side="left")]
-    <l:Expr> "+" <r:Expr> => ast::Expr::Add(Box::new(l), Box::new(r)),
-    <l:Expr> "-" <r:Expr> => ast::Expr::Sub(Box::new(l), Box::new(r)),
-    <l:Expr> "++" <r:Expr> => ast::Expr::Concat(Box::new(l), Box::new(r)),
-    <l:Expr> "&" <r:Expr> => ast::Expr::And(Box::new(l), Box::new(r)),
-    <l:Expr> "|" <r:Expr> => ast::Expr::Or(Box::new(l), Box::new(r)),
-    <l:Expr> "^" <r:Expr> => ast::Expr::Xor(Box::new(l), Box::new(r)),
-    #[precedence(level="3")]
-    #[assoc(side="left")]
-    <l:Expr> "==" <r:Expr> => ast::Expr::Equal(Box::new(l), Box::new(r)),
-    <l:Expr> "||" <r:Expr> => ast::Expr::LogicalOr(Box::new(l), Box::new(r)),
-    <l:Expr> "&&" <r:Expr> => ast::Expr::LogicalAnd(Box::new(l), Box::new(r)),
-    <l:Expr> "!=" <r:Expr> => ast::Expr::NotEqual(Box::new(l), Box::new(r)),
-    <l:Expr> "<"  <r:Expr> => ast::Expr::Less(Box::new(l), Box::new(r)),
-    <l:Expr> "<=" <r:Expr> => ast::Expr::LessEq(Box::new(l), Box::new(r)),
-    <l:Expr> ">"  <r:Expr> => ast::Expr::Greater(Box::new(l), Box::new(r)),
-    <l:Expr> ">=" <r:Expr> => ast::Expr::GreaterEq(Box::new(l), Box::new(r)),
-    #[precedence(level="4")] #[assoc(side="left")]
-    <l:Expr> "|>" <r:Expr> => ast::Expr::Pipe(Box::new(l), Box::new(r)),
-}
+// EXPRESSIONS
+//
+// One rule per precedence level, loosest first; binary operators are left
+// associative. `P` is the position of the expression's first token: "stmt" if
+// it starts a statement, where `if` and `match` are excluded, else "any".
+// Only the leftmost operand inherits it.
+pub Expr: ast::Expr = PipeExpr<"any">;
 
-Postfix: ast::Expr = {
-    Atom,
-    <l:Postfix> "::" <id:"identifier"> => ast::Expr::FieldAccess(Box::new(l), id),
-    <l:Postfix> "(" <args:ArgList> ")" => ast::Expr::Call(Box::new(l), args),
-    <l:Postfix> "[" <idx:Expr> "]" => ast::Expr::Index(Box::new(l), Box::new(idx)),
-    <l:Postfix> "." <field:"identifier"> => ast::Expr::DotAccess(Box::new(l), field),
-}
+StmtExpr: ast::Expr = PipeExpr<"stmt">;
 
-Atom: ast::Expr = {
-    "|" <params:ParamList> "|" "{" <body:Expr> "}" => ast::Expr::Closure(params, Box::new(body)),
-    "|" <params:ParamList> "|" <body:Expr> "end" => ast::Expr::Closure(params, Box::new(body)),
+PipeExpr<P>: ast::Expr = {
+    <l:PipeExpr<P>> "|>" <r:RangeExpr<"any">> => ast::Expr::Pipe(Box::new(l), Box::new(r)),
+    RangeExpr<P>,
+};
+
+RangeExpr<P>: ast::Expr = {
+    <l:OrExpr<P>> ".." <r:OrExpr<"any">> => ast::Expr::Range(Box::new(l), Box::new(r)),
+    <l:OrExpr<P>> "..=" <r:OrExpr<"any">> => ast::Expr::RangeInclusive(Box::new(l), Box::new(r)),
+    OrExpr<P>,
+};
+
+OrExpr<P>: ast::Expr = {
+    <l:OrExpr<P>> "||" <r:AndExpr<"any">> => ast::Expr::LogicalOr(Box::new(l), Box::new(r)),
+    AndExpr<P>,
+};
+
+AndExpr<P>: ast::Expr = {
+    <l:AndExpr<P>> "&&" <r:EqExpr<"any">> => ast::Expr::LogicalAnd(Box::new(l), Box::new(r)),
+    EqExpr<P>,
+};
+
+EqExpr<P>: ast::Expr = {
+    <l:EqExpr<P>> "==" <r:CmpExpr<"any">> => ast::Expr::Equal(Box::new(l), Box::new(r)),
+    <l:EqExpr<P>> "!=" <r:CmpExpr<"any">> => ast::Expr::NotEqual(Box::new(l), Box::new(r)),
+    CmpExpr<P>,
+};
+
+CmpExpr<P>: ast::Expr = {
+    <l:CmpExpr<P>> "<" <r:BitOrExpr<"any">> => ast::Expr::Less(Box::new(l), Box::new(r)),
+    <l:CmpExpr<P>> "<=" <r:BitOrExpr<"any">> => ast::Expr::LessEq(Box::new(l), Box::new(r)),
+    <l:CmpExpr<P>> ">" <r:BitOrExpr<"any">> => ast::Expr::Greater(Box::new(l), Box::new(r)),
+    <l:CmpExpr<P>> ">=" <r:BitOrExpr<"any">> => ast::Expr::GreaterEq(Box::new(l), Box::new(r)),
+    BitOrExpr<P>,
+};
+
+BitOrExpr<P>: ast::Expr = {
+    <l:BitOrExpr<P>> "|" <r:BitXorExpr<"any">> => ast::Expr::Or(Box::new(l), Box::new(r)),
+    BitXorExpr<P>,
+};
+
+BitXorExpr<P>: ast::Expr = {
+    <l:BitXorExpr<P>> "^" <r:BitAndExpr<"any">> => ast::Expr::Xor(Box::new(l), Box::new(r)),
+    BitAndExpr<P>,
+};
+
+BitAndExpr<P>: ast::Expr = {
+    <l:BitAndExpr<P>> "&" <r:ShiftExpr<"any">> => ast::Expr::And(Box::new(l), Box::new(r)),
+    ShiftExpr<P>,
+};
+
+ShiftExpr<P>: ast::Expr = {
+    <l:ShiftExpr<P>> "<<" <r:AddExpr<"any">> => ast::Expr::Shl(Box::new(l), Box::new(r)),
+    <l:ShiftExpr<P>> ">joint" ">" <r:AddExpr<"any">> => ast::Expr::Shr(Box::new(l), Box::new(r)),
+    AddExpr<P>,
+};
+
+AddExpr<P>: ast::Expr = {
+    <l:AddExpr<P>> "+" <r:MulExpr<"any">> => ast::Expr::Add(Box::new(l), Box::new(r)),
+    <l:AddExpr<P>> "-" <r:MulExpr<"any">> => ast::Expr::Sub(Box::new(l), Box::new(r)),
+    <l:AddExpr<P>> "++" <r:MulExpr<"any">> => ast::Expr::Concat(Box::new(l), Box::new(r)),
+    MulExpr<P>,
+};
+
+MulExpr<P>: ast::Expr = {
+    <l:MulExpr<P>> "*" <r:CastExpr<"any">> => ast::Expr::Mul(Box::new(l), Box::new(r)),
+    <l:MulExpr<P>> "/" <r:CastExpr<"any">> => ast::Expr::Div(Box::new(l), Box::new(r)),
+    <l:MulExpr<P>> "%" <r:CastExpr<"any">> => ast::Expr::Mod(Box::new(l), Box::new(r)),
+    CastExpr<P>,
+};
+
+// Only plain type names, so that `a as i64 < b` is a comparison.
+CastExpr<P>: ast::Expr = {
+    <e:CastExpr<P>> "as" <id:"identifier"> => ast::Expr::Cast(Box::new(e), ast::TypeExpr::named(id)),
+    UnaryExpr<P>,
+};
+
+UnaryExpr<P>: ast::Expr = {
+    "-" <e:UnaryExpr<"any">> => ast::Expr::Neg(Box::new(e)),
+    "*" <e:UnaryExpr<"any">> => ast::Expr::Deref(Box::new(e)),
+    "await" <e:UnaryExpr<"any">> => ast::Expr::Await(Box::new(e)),
+    "!" <e:UnaryExpr<"any">> => ast::Expr::Not(Box::new(e)),
+    "&" <e:UnaryExpr<"any">> => ast::Expr::Reference(Box::new(e)),
+    "&" "mut" <e:UnaryExpr<"any">> => ast::Expr::MutReference(Box::new(e)),
+    Postfix<P>,
+};
+
+Postfix<P>: ast::Expr = {
+    Atom<P>,
+    <l:Postfix<P>> "::" <id:"identifier"> => ast::Expr::FieldAccess(Box::new(l), id),
+    <l:Postfix<P>> "(" <args:ArgList> ")" => ast::Expr::Call(Box::new(l), args),
+    <l:Postfix<P>> "[" <idx:Expr> "]" => ast::Expr::Index(Box::new(l), Box::new(idx)),
+    <l:Postfix<P>> "." <field:"identifier"> => ast::Expr::DotAccess(Box::new(l), field),
+    <l:Postfix<P>> "." <n:"i32"> => ast::Expr::TupleIndex(Box::new(l), n as usize),
+    <l:Postfix<P>> "?" => ast::Expr::Try(Box::new(l)),
+};
+
+Atom<P>: ast::Expr = {
+    Primary,
+    <is:IfStmt> if P == "any" => ast::Expr::If(Box::new(is)),
+    <m:MatchExpr> if P == "any" => m,
+};
+
+Closure: ast::Expr = {
+    <params:ClosureParams> <body:Block> => ast::Expr::Closure(params, Box::new(body)),
+    <params:ClosureParams> <body:Expr> "end" =>
+        ast::Expr::Closure(params, Box::new(ast::Block::new(vec![], Some(body)))),
+};
+
+ClosureParams: Vec<ast::Param> = {
+    "|" <params:ParamList> "|" => params,
+    "||" => vec![],
+};
+
+Primary: ast::Expr = {
+    Closure,
     <s:StructLiteral> => {
         let (name, fields) = s;
         ast::Expr::StructLit(name, fields)
     },
-    Primary,
-}
-
-TupleExpr: ast::Expr = {
-    "(" <e:Expr> ")" => e, // grouping expression
-    "(" <list:TupleList> ")" => ast::Expr::Tuple(list)
-};
-
-TupleList: Vec<ast::Expr> = {
-    <e:Expr> "," <list:ArgList> => {
-        let mut v = vec![e];
-        v.extend(list);
-        v
-    }
-};
-
-TupleType: ast::TypeExpr = {
-    "(" <t:TypeExpr> ")" => t,
-    "(" <list:TupleTypeList> ")" => ast::TypeExpr::Tuple(list),
-};
-
-TupleTypeList: Vec<ast::TypeExpr> = {
-    <t:TypeExpr> "," <ts:TypeList> => {
-        let mut v = vec![t];
-        v.extend(ts);
-        v
-    }
-};
-
-Primary: ast::Expr = {
-    "&" <e:Primary> => ast::Expr::Reference(Box::new(e)),
-    "&" "mut" <e:Primary> => ast::Expr::MutReference(Box::new(e)),
-    <n:"i32"> => ast::Expr::Number(ast::Number::Int32(n)),
-    <n:"i64"> => ast::Expr::Number(ast::Number::Int64(n)),
-    <f:"f32"> => ast::Expr::Number(ast::Number::Float32(f)),
-    <f:"f64"> => ast::Expr::Number(ast::Number::Float64(f)),
+    <n:Number> => ast::Expr::Number(n),
+    <b:BoolLit> => ast::Expr::Bool(b),
     <s:"string"> => ast::Expr::String(s),
     <id:"identifier"> => ast::Expr::Identifier(id),
     "Some" "(" <e:Expr> ")" => ast::Expr::Variant("Some".to_string(), Some(Box::new(e))),
     "None" => ast::Expr::Variant("None".to_string(), None),
     "Ok" "(" <e:Expr> ")" => ast::Expr::Variant("Ok".to_string(), Some(Box::new(e))),
     "Err" "(" <e:Expr> ")" => ast::Expr::Variant("Err".to_string(), Some(Box::new(e))),
-    "(" <e:Expr> ")" => e
-}
+    "[" <items:Comma<Expr>> "]" => ast::Expr::Array(items),
+    "(" ")" => ast::Expr::Tuple(vec![]), // unit
+    "(" <e:Expr> ")" => e, // grouping expression
+    "(" <e:Expr> "," <rest:Comma<Expr>> ")" => {
+        let mut v = vec![e];
+        v.extend(rest);
+        ast::Expr::Tuple(v)
+    }
+};
 
 // LEXER DEFINITION
 extern {
@@ -437,6 +558,11 @@ extern {
     ":" => Token::Colon,
     "." => Token::Dot,
     ".." => Token::DotDot,
+    "..=" => Token::DotDotEquals,
+    "<<" => Token::Shl,
+    ">joint" => Token::GreaterJoint,
+    "?" => Token::Question,
+    "as" => Token::As,
     ";" => Token::Semi,
     "," => Token::Comma,
     "_" => Token::Underscore,
@@ -445,6 +571,13 @@ extern {
     "-" => Token::Minus,
     "*" => Token::Star,
     "/" => Token::Slash,
+    "%" => Token::Percent,
+    "!" => Token::Bang,
+    "+=" => Token::PlusEquals,
+    "-=" => Token::MinusEquals,
+    "*=" => Token::StarEquals,
+    "/=" => Token::SlashEquals,
+    "%=" => Token::PercentEquals,
     "++" => Token::PlusPlus,
     "|" => Token::Pipe,
     "|>" => Token::PipeForward,
