@@ -1,13 +1,15 @@
 pub mod ast;
+pub mod codegen;
 pub mod diagnostics;
+pub mod driver;
 pub mod lexer;
 pub mod tokens;
 pub mod type_checker;
+pub mod typed;
 
 #[macro_use]
 extern crate lalrpop_util;
 
-use lexer::Lexer;
 use std::env;
 use std::fs;
 use std::process;
@@ -16,6 +18,10 @@ lalrpop_mod!(cobblr);
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+
+    if let Some(code) = driver::run(&args[1..]) {
+        process::exit(code);
+    }
 
     let (file_name, source) = if args.len() > 1 {
         let path = &args[1];
@@ -38,16 +44,12 @@ fn main() {
 
     println!("--- Lexing & Parsing ---");
 
-    let parser = cobblr::ProgramParser::new();
-    let lexer = Lexer::new(&source); // produces Iterator<Item=Result<(usize, Token, usize), LexicalError>>
-
-    match parser.parse(lexer) {
+    match driver::parse(&source) {
         Ok(program) => {
-            // println!("{:#?}", type_checker::type_check(&program));
             println!("{:#?}", program);
         }
         Err(err) => {
-            diagnostics::from_parse_error(err, &source).emit(file_name, &source);
+            err.emit(file_name, &source);
             process::exit(1);
         }
     }

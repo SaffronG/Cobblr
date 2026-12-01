@@ -50,13 +50,6 @@ fn parse_f64(lex: &mut logos::Lexer<Token>) -> Result<f64, LexicalErrorKind> {
     }
 }
 
-fn parse_f32(lex: &mut logos::Lexer<Token>) -> Result<f32, LexicalErrorKind> {
-    match lex.slice().parse::<f32>() {
-        Ok(n) if n.is_finite() => Ok(n),
-        _ => Err(LexicalErrorKind::FloatOutOfRange),
-    }
-}
-
 #[derive(Logos, Debug, PartialEq, Clone)]
 #[logos(skip r"[ \t\r\n\f]+", skip r"//.*", error = LexicalErrorKind)]
 pub enum Token {
@@ -208,11 +201,8 @@ pub enum Token {
     #[token("]")]
     RBrack,
 
-    #[regex(r"[0-9]+\.[0-9]+", parse_f64, priority = 1)]
+    #[regex(r"[0-9]+\.[0-9]+", parse_f64)]
     Float64(f64),
-    
-    #[regex(r"[0-9]+\.[0-9]", parse_f32, priority = 2)]
-    Float32(f32),
 
     #[regex(r"[0-9]+", parse_int)]
     Int64(i64),

@@ -14,7 +14,7 @@ impl HttpServer {
         print("Server started at {0}:{1}", self.ip, self.port);
     }
 
-    fn new (ip: string, port: i32) -> HttpServer {
+    fn new (ip: BStr, port: i32) -> HttpServer {
         HttpServer <- ( ip: ip, port: port )
     }
 }

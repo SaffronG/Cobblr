@@ -1,4 +1,4 @@
-fn print(fmt_str: string, value: int) -> int {
+fn print(fmt_str: BStr, value: int) -> int {
     fmt_str
 }
 

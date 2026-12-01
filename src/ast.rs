@@ -1,28 +1,59 @@
+use std::fmt;
+use std::ops::Range;
+
+/// A piece of syntax and the byte range it was parsed from.
+#[derive(Clone)]
+pub struct Node<K> {
+    pub kind: K,
+    pub span: Range<usize>,
+}
+
+impl<K> Node<K> {
+    pub fn new(kind: K, span: Range<usize>) -> Self {
+        Node { kind, span }
+    }
+}
+
+// Spans would drown out the structure of a dumped AST, so leave them out.
+impl<K: fmt::Debug> fmt::Debug for Node<K> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.kind.fmt(f)
+    }
+}
+
+pub type Ident = Node<String>;
+pub type Decl = Node<DeclKind>;
+pub type Binding = Node<BindingKind>;
+pub type Stmt = Node<StmtKind>;
+pub type Expr = Node<ExprKind>;
+pub type Pattern = Node<PatternKind>;
+pub type TypeExpr = Node<TypeKind>;
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub decls: Vec<Decl>,
 }
 
 #[derive(Debug, Clone)]
-pub enum Decl {
+pub enum DeclKind {
     // name, type_params, param-groups, ret, body
-    Function(String, Vec<String>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
-    AsyncFunction(String, Vec<String>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
-    Struct(String, Vec<String>, Vec<StructMember>), // name, type_params, members
-    Enum(String, Vec<(String, Option<Vec<TypeExpr>>)>),
-    Trait(String, Vec<TraitMethod>),
-    Impl(Vec<String>, TypeExpr, Vec<Decl>), // type_params, target, methods
-    ImplTrait(Vec<String>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods
+    Function(Ident, Vec<Ident>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
+    AsyncFunction(Ident, Vec<Ident>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
+    Struct(Ident, Vec<Ident>, Vec<StructMember>), // name, type_params, members
+    Enum(Ident, Vec<(Ident, Option<Vec<TypeExpr>>)>),
+    Trait(Ident, Vec<TraitMethod>),
+    Impl(Vec<Ident>, TypeExpr, Vec<Decl>), // type_params, target, methods
+    ImplTrait(Vec<Ident>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods
     Let(Binding, Option<TypeExpr>, Expr),
     LetMut(Binding, Option<TypeExpr>, Expr),
     Import(Path),
-    DerivedStruct(Vec<String>, Box<Decl>),
+    DerivedStruct(Vec<Ident>, Box<Decl>),
 }
 
 impl Decl {
     pub fn iter(&self) -> DeclIter<'_> {
-        match self {
-            Decl::Impl(_, _, decls) | Decl::ImplTrait(_, _, _, decls) => DeclIter {
+        match &self.kind {
+            DeclKind::Impl(_, _, decls) | DeclKind::ImplTrait(_, _, _, decls) => DeclIter {
                 inner: decls.iter(),
             },
             _ => DeclIter { inner: [].iter() },
@@ -44,7 +75,7 @@ impl<'a> Iterator for DeclIter<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Param {
-    pub name: String,
+    pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub mode: ParamMode,
 }
@@ -59,7 +90,7 @@ pub enum ParamMode {
 
 /// The target of a `let` or `for`, which always matches.
 #[derive(Debug, Clone)]
-pub enum Binding {
+pub enum BindingKind {
     Name(String),
     Wildcard,
     Tuple(Vec<Binding>),
@@ -67,20 +98,20 @@ pub enum Binding {
 
 #[derive(Debug, Clone)]
 pub struct StructMember {
-    pub name: String,
+    pub name: Ident,
     pub ty: TypeExpr,
     pub init: Option<Expr>,
 }
 
 impl StructMember {
-    pub fn field(name: String, ty: TypeExpr) -> Self {
+    pub fn field(name: Ident, ty: TypeExpr) -> Self {
         StructMember {
             name,
             ty,
             init: None,
         }
     }
-    pub fn field_init(name: String, ty: TypeExpr, init: Expr) -> Self {
+    pub fn field_init(name: Ident, ty: TypeExpr, init: Expr) -> Self {
         StructMember {
             name,
             ty,
@@ -91,13 +122,13 @@ impl StructMember {
 
 #[derive(Debug, Clone)]
 pub struct TraitMethod {
-    pub name: String,
+    pub name: Ident,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
 }
 
 impl TraitMethod {
-    pub fn sig(name: String, params: Vec<Param>, ret: Option<TypeExpr>) -> Self {
+    pub fn sig(name: Ident, params: Vec<Param>, ret: Option<TypeExpr>) -> Self {
         TraitMethod { name, params, ret }
     }
 }
@@ -114,8 +145,14 @@ impl Block {
     pub fn new(mut statements: Vec<Stmt>, mut implicit_return: Option<Expr>) -> Self {
         if implicit_return.is_none() {
             implicit_return = match statements.pop() {
-                Some(Stmt::Match(e)) => Some(e),
-                Some(Stmt::If(s)) if s.else_branch.is_some() => Some(Expr::If(Box::new(s))),
+                Some(Node {
+                    kind: StmtKind::Match(e),
+                    ..
+                }) => Some(e),
+                Some(Node {
+                    kind: StmtKind::If(s),
+                    span,
+                }) if s.else_branch.is_some() => Some(Node::new(ExprKind::If(Box::new(s)), span)),
                 other => {
                     statements.extend(other);
                     None
@@ -130,7 +167,7 @@ impl Block {
 }
 
 #[derive(Debug, Clone)]
-pub enum Stmt {
+pub enum StmtKind {
     LetDecl(Decl),
     ExprStmt(Expr),
     Assign {
@@ -166,7 +203,7 @@ pub struct IfStmt {
 }
 
 #[derive(Debug, Clone)]
-pub enum Expr {
+pub enum ExprKind {
     Identifier(String),
     Number(Number),
     Bool(bool),
@@ -196,7 +233,7 @@ pub enum Expr {
     AssocCall(String, String, Vec<Expr>), // AssocCall(TypeName, MethodName, Args)
     MethodCall(Box<Expr>, String, Vec<Expr>), // MethodCall(receiver, method_name, args)
     // Struct literal: StructName { field: expr, ... }
-    StructLit(String, Vec<(String, Expr)>),
+    StructLit(Ident, Vec<(Ident, Expr)>),
     // Closures
     Closure(Vec<Param>, Box<Block>),
     // Enum variants: Some(x) or None
@@ -205,8 +242,8 @@ pub enum Expr {
     Pipe(Box<Expr>, Box<Expr>),
     // Postfix accessors
     Index(Box<Expr>, Box<Expr>),
-    FieldAccess(Box<Expr>, String),
-    DotAccess(Box<Expr>, String),
+    FieldAccess(Box<Expr>, Ident),
+    DotAccess(Box<Expr>, Ident),
     TupleIndex(Box<Expr>, usize),
     // Binary arithmetic
     Add(Box<Expr>, Box<Expr>),
@@ -235,12 +272,31 @@ pub enum Expr {
     Nor(Box<Expr>, Box<Expr>),
 }
 
+impl Expr {
+    /// Build a binary expression, e.g. `Expr::binary(ExprKind::Add, l, r)`.
+    pub fn binary(kind: fn(Box<Expr>, Box<Expr>) -> ExprKind, l: Expr, r: Expr) -> Self {
+        let span = l.span.start..r.span.end;
+        Node::new(kind(Box::new(l), Box::new(r)), span)
+    }
+
+    /// Build an expression that extends `e` up to `end`.
+    pub fn postfix(e: Expr, end: usize, kind: impl FnOnce(Box<Expr>) -> ExprKind) -> Self {
+        let span = e.span.start..end;
+        Node::new(kind(Box::new(e)), span)
+    }
+
+    /// Build a prefix expression whose operator starts at `start`.
+    pub fn prefix(kind: fn(Box<Expr>) -> ExprKind, start: usize, e: Expr) -> Self {
+        let span = start..e.span.end;
+        Node::new(kind(Box::new(e)), span)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Number {
     Int64(i64),
     Int32(i32),
     Float64(f64),
-    Float32(f32),
 }
 
 impl Number {
@@ -252,7 +308,6 @@ impl Number {
             Number::Int64(n) => i32::try_from(-n).map_or(Number::Int64(-n), Number::Int32),
             Number::Int32(n) => Number::Int32(-n),
             Number::Float64(n) => Number::Float64(-n),
-            Number::Float32(n) => Number::Float32(-n),
         }
     }
 }
@@ -265,7 +320,7 @@ pub struct MatchArm {
 }
 
 #[derive(Debug, Clone)]
-pub enum Pattern {
+pub enum PatternKind {
     Number(Number),
     Bool(bool),
     Wildcard,
@@ -280,16 +335,17 @@ pub enum Pattern {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TypeExpr {
+#[derive(Debug, Clone)]
+pub enum TypeKind {
     Int64,
     Int32,
     Float64,
     Float32,
     Bool,
-    String,
+    String, // owned
+    BStr,   // borrowed string slice
     Custom(String),
-    Generic(String, Vec<TypeExpr>),
+    Generic(Ident, Vec<TypeExpr>),
     MutableReference(Box<TypeExpr>),
     Reference(Box<TypeExpr>),
     Tuple(Vec<TypeExpr>), // an empty tuple is the unit type
@@ -298,16 +354,18 @@ pub enum TypeExpr {
 
 impl TypeExpr {
     /// Resolve a bare type name to a built-in, or else a user-defined type.
-    pub fn named(name: String) -> Self {
-        match name.as_str() {
-            "i32" => TypeExpr::Int32,
-            "i64" => TypeExpr::Int64,
-            "f32" => TypeExpr::Float32,
-            "f64" => TypeExpr::Float64,
-            "bool" => TypeExpr::Bool,
-            "string" => TypeExpr::String,
-            _ => TypeExpr::Custom(name),
-        }
+    pub fn named(name: Ident) -> Self {
+        let kind = match name.kind.as_str() {
+            "i32" => TypeKind::Int32,
+            "int" | "i64" => TypeKind::Int64,
+            "f32" => TypeKind::Float32,
+            "f64" => TypeKind::Float64,
+            "bool" => TypeKind::Bool,
+            "String" => TypeKind::String,
+            "BStr" => TypeKind::BStr,
+            _ => TypeKind::Custom(name.kind),
+        };
+        Node::new(kind, name.span)
     }
 }
 
@@ -315,6 +373,21 @@ pub type Path = PathExpr;
 
 #[derive(Debug, Clone)]
 pub enum PathExpr {
-    Single(String),
-    Nested(Box<PathExpr>, String),
+    Single(Ident),
+    Nested(Box<PathExpr>, Ident),
+}
+
+impl PathExpr {
+    pub fn start(&self) -> usize {
+        match self {
+            PathExpr::Single(id) => id.span.start,
+            PathExpr::Nested(parent, _) => parent.start(),
+        }
+    }
+
+    pub fn end(&self) -> usize {
+        match self {
+            PathExpr::Single(id) | PathExpr::Nested(_, id) => id.span.end,
+        }
+    }
 }

@@ -116,7 +116,7 @@ impl Diagnostic {
 
         let heading = labels.iter().find(|(l, _)| l.primary).or(labels.first());
         if let Some((label, line)) = heading {
-            let column = line.before(label.span.start).chars().count() + 1;
+            let column = line.column(label.span.start);
             out += &format!("{}--> {}:{}:{}\n", blank, file_name, line.number, column);
             out += &format!("{} |\n", blank);
         }
@@ -148,6 +148,12 @@ impl Diagnostic {
     }
 }
 
+/// The 1-based line and column of a byte offset.
+pub fn line_column(source: &str, offset: usize) -> (usize, usize) {
+    let line = SourceLine::at(source, offset);
+    (line.number, line.column(offset))
+}
+
 /// One line of source and where it starts, without its line ending.
 struct SourceLine<'a> {
     number: usize,
@@ -174,6 +180,10 @@ impl<'a> SourceLine<'a> {
         &self.text[..(offset - self.start).min(self.text.len())]
     }
 
+    fn column(&self, offset: usize) -> usize {
+        self.before(offset).chars().count() + 1
+    }
+
     /// Carets under a label. A label spanning several lines is cut off at the
     /// end of its first, and an empty one still gets a single caret.
     fn underline(&self, label: &Label) -> String {
@@ -190,7 +200,7 @@ fn expand_tabs(text: &str) -> String {
     text.replace('\t', &" ".repeat(TAB_WIDTH))
 }
 
-// Error codes: E00xx lexer, E01xx parser.
+// Error codes: E00xx lexer, E01xx parser. The type checker's are in its file.
 
 impl From<LexicalError> for Diagnostic {
     fn from(err: LexicalError) -> Self {
@@ -299,7 +309,7 @@ fn with_expected(diagnostic: Diagnostic, expected: &[String]) -> Diagnostic {
 fn terminal_name(terminal: &str) -> String {
     match terminal.trim_matches('"') {
         "i32" | "i64" => "an integer".to_string(),
-        "f32" | "f64" => "a float".to_string(),
+        "f64" => "a float".to_string(),
         "string" => "a string".to_string(),
         "identifier" => "an identifier".to_string(),
         ">joint" => "`>`".to_string(),
