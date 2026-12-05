@@ -1,0 +1,48 @@
+struct Pos { x: int, y: int }
+fn both(a: &mut int, b: &int) {}
+fn take(p: Pos) {}
+
+fn main() {
+    let mut n = 1;
+
+    // Changing a value while a borrow of it is still used.
+    let r = &n;
+    n = 2;
+    println("{}", *r);
+
+    // Two `&mut` at once, and reading while mutably borrowed.
+    let a = &mut n;
+    let b = &mut n;
+    *a = 3;
+    let c = &mut n;
+    println("{}", n);
+    *c = 4;
+
+    // The same place twice in one call.
+    both(&mut n, &n);
+
+    // Moving a borrowed value.
+    let p = Pos <- (x: 1, y: 2);
+    let rp = &p;
+    take(p);
+    println("{}", rp.x);
+
+    // A borrow used again around a loop.
+    let mut m = 0;
+    let rm = &m;
+    for i in 0..3 {
+        m += *rm;
+    }
+
+    // Borrowed in one branch, changed in the other: fine.
+    let mut k = 0;
+    let rk = &mut k;
+    if m > 0 { *rk = 1; } else { k = 2; }
+
+    // A field borrowed: other fields are free, the whole is not.
+    let mut s = Pos <- (x: 1, y: 2);
+    let sx = &mut s.x;
+    s.y = 5;
+    let whole = &s;
+    *sx = 9;
+}

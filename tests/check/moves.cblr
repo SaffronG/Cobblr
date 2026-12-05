@@ -45,5 +45,10 @@ fn main() {
     // Option<Pos> is not Copy, as Pos is not.
     let o = Some(Pos <- (x: 1, y: 1));
     let o2 = o;
+
+    // Moving out through a reference.
+    let fresh = Pos <- (x: 3, y: 4);
+    let rq = &fresh;
+    let stolen = *rq;
     let o3 = o;
 }

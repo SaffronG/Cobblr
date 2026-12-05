@@ -16,11 +16,16 @@ pub enum Type {
     Bool,
     Unit,
     Tuple(Vec<Type>),
-    Struct(Named),
-    /// An enum and its type arguments, which only `Option` and `Result` have.
+    /// A struct and its type arguments.
+    Struct(Named, Vec<Type>),
+    /// An enum and its type arguments.
     Enum(Named, Vec<Type>),
-    /// A type parameter, by index, in the definition of a generic enum.
-    Param(usize),
+    /// A reference, and whether it is `&mut`. For now only parameters and
+    /// locals hold them: not fields, items or returns.
+    Ref(Box<Type>, bool),
+    /// A type parameter of a generic function, struct or enum: its index
+    /// among them, and its name.
+    Param(Named),
     /// The type of code that never finishes, such as a block ending in
     /// `return`. It is compatible with everything.
     Never,
@@ -55,19 +60,24 @@ impl Type {
     /// Whether the type has values that exist at run time.
     pub fn is_value(&self) -> bool {
         match self {
-            Type::Unit | Type::Never | Type::Error | Type::Param(_) => false,
+            Type::Unit | Type::Never | Type::Error => false,
             _ => true,
         }
     }
 
     /// Whether it is a tuple, struct or enum.
     pub fn is_aggregate(&self) -> bool {
-        matches!(self, Type::Tuple(_) | Type::Struct(_) | Type::Enum(..))
+        matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..))
     }
 
     /// `Never` or `Error`, which are compatible with every type.
     pub fn is_unknown(&self) -> bool {
         matches!(self, Type::Never | Type::Error)
+    }
+
+    /// The type parameter with this index and name.
+    pub fn param(id: usize, name: &str) -> Type {
+        Type::Param(builtin(id, name))
     }
 
     pub fn option(of: Type) -> Type {
@@ -81,12 +91,17 @@ impl Type {
     /// Replace type parameters with the arguments.
     pub fn substitute(&self, args: &[Type]) -> Type {
         match self {
-            Type::Param(i) => args[*i].clone(),
+            Type::Param(param) => args[param.id].clone(),
+            Type::Struct(named, inner) => Type::Struct(
+                named.clone(),
+                inner.iter().map(|t| t.substitute(args)).collect(),
+            ),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.substitute(args)).collect()),
             Type::Enum(named, inner) => Type::Enum(
                 named.clone(),
                 inner.iter().map(|t| t.substitute(args)).collect(),
             ),
+            Type::Ref(inner, mutable) => Type::Ref(Box::new(inner.substitute(args)), *mutable),
             other => other.clone(),
         }
     }
@@ -110,10 +125,14 @@ impl fmt::Display for Type {
             Type::Unit => f.write_str("()"),
             Type::Tuple(items) if items.len() == 1 => write!(f, "({},)", items[0]),
             Type::Tuple(items) => write!(f, "({})", join_types(items)),
-            Type::Struct(named) => f.write_str(&named.name),
-            Type::Enum(named, args) if args.is_empty() => f.write_str(&named.name),
+            Type::Struct(named, args) | Type::Enum(named, args) if args.is_empty() => {
+                f.write_str(&named.name)
+            }
+            Type::Struct(named, args) => write!(f, "{}<{}>", named.name, join_types(args)),
             Type::Enum(named, args) => write!(f, "{}<{}>", named.name, join_types(args)),
-            Type::Param(i) => write!(f, "{}", ["T", "E"].get(*i).unwrap_or(&"T")),
+            Type::Ref(inner, false) => write!(f, "&{}", inner),
+            Type::Ref(inner, true) => write!(f, "&mut {}", inner),
+            Type::Param(param) => f.write_str(&param.name),
             Type::Never => f.write_str("!"),
             Type::Error => f.write_str("<error>"),
         }
@@ -141,6 +160,8 @@ pub struct StructDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
     pub derives: Derives,
+    /// How many type parameters it has.
+    pub params: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -189,15 +210,15 @@ impl Default for Types {
                 EnumDef {
                     name: "Option".to_string(),
                     params: 1,
-                    variants: vec![variant("None", vec![]), variant("Some", vec![Type::Param(0)])],
+                    variants: vec![variant("None", vec![]), variant("Some", vec![Type::param(0, "T")])],
                     derives: both,
                 },
                 EnumDef {
                     name: "Result".to_string(),
                     params: 2,
                     variants: vec![
-                        variant("Ok", vec![Type::Param(0)]),
-                        variant("Err", vec![Type::Param(1)]),
+                        variant("Ok", vec![Type::param(0, "T")]),
+                        variant("Err", vec![Type::param(1, "E")]),
                     ],
                     derives: both,
                 },
@@ -220,10 +241,10 @@ impl Types {
     pub fn fields(&self, ty: &Type) -> Vec<Type> {
         match ty {
             Type::Tuple(items) => items.clone(),
-            Type::Struct(named) => self.structs[named.id]
+            Type::Struct(named, args) => self.structs[named.id]
                 .fields
                 .iter()
-                .map(|f| f.ty.clone())
+                .map(|f| f.ty.substitute(args))
                 .collect(),
             _ => Vec::new(),
         }
@@ -233,10 +254,14 @@ impl Types {
     pub fn is_copy(&self, ty: &Type) -> bool {
         match ty {
             Type::Tuple(items) => items.iter().all(|t| self.is_copy(t)),
-            Type::Struct(named) => self.structs[named.id].derives.copy,
+            Type::Struct(named, args) => {
+                self.structs[named.id].derives.copy && args.iter().all(|t| self.is_copy(t))
+            }
             Type::Enum(named, args) => {
                 self.enums[named.id].derives.copy && args.iter().all(|t| self.is_copy(t))
             }
+            // Unknown, so it may not be: a generic function cannot copy it.
+            Type::Param(_) => false,
             _ => true,
         }
     }
@@ -245,10 +270,13 @@ impl Types {
     pub fn is_eq(&self, ty: &Type) -> bool {
         match ty {
             Type::Tuple(items) => items.iter().all(|t| self.is_eq(t)),
-            Type::Struct(named) => self.structs[named.id].derives.eq,
+            Type::Struct(named, args) => {
+                self.structs[named.id].derives.eq && args.iter().all(|t| self.is_eq(t))
+            }
             Type::Enum(named, args) => {
                 self.enums[named.id].derives.eq && args.iter().all(|t| self.is_eq(t))
             }
+            Type::Param(_) => false,
             _ => true,
         }
     }
@@ -303,7 +331,8 @@ pub enum Stmt {
         mutable: bool,
         value: Expr,
     },
-    Assign(Place, Expr),
+    /// The target is a place: a `Local`, or a `Field` or `Deref` of one.
+    Assign(Expr, Expr),
     Expr(Expr),
     Return(Option<Expr>),
     While(Expr, Block),
@@ -311,14 +340,6 @@ pub enum Stmt {
     For(Box<For>),
     Break,
     Continue,
-}
-
-/// A variable, or a field of one: `p.pos.x` is `p` with the path of `pos` and
-/// `x`, as field indexes.
-#[derive(Debug, Clone)]
-pub struct Place {
-    pub local: LocalId,
-    pub path: Vec<usize>,
 }
 
 /// A loop over a range of integers.
@@ -360,7 +381,8 @@ pub enum ExprKind {
     Match(Box<Match>),
     /// Converts between number types.
     Cast(Box<Expr>),
-    Call(FnId, Vec<Expr>),
+    /// A function, its type arguments if it is generic, and the arguments.
+    Call(FnId, Vec<Type>, Vec<Expr>),
     Tuple(Vec<Expr>),
     /// A struct's fields, in the order they are declared.
     Struct(Vec<Expr>),
@@ -368,6 +390,10 @@ pub enum ExprKind {
     Variant(usize, Vec<Expr>),
     /// A field of a tuple or struct, by index.
     Field(Box<Expr>, usize),
+    /// `&place` or `&mut place`; of anything else, a temporary holding it.
+    AddressOf(Box<Expr>, bool),
+    /// The value a reference points to.
+    Deref(Box<Expr>),
     /// Evaluates the value, names it, then evaluates the body.
     Let(LocalId, Box<Expr>, Box<Expr>),
     Print(Vec<PrintPart>),
@@ -489,4 +515,30 @@ impl fmt::Display for CompareOp {
 pub enum PrintPart {
     Text(String),
     Value(Expr),
+}
+
+impl Type {
+    /// Whether a reference is part of it, which may not yet be stored in a
+    /// field or returned.
+    pub fn contains_ref(&self) -> bool {
+        match self {
+            Type::Ref(..) => true,
+            Type::Tuple(items) | Type::Enum(_, items) => items.iter().any(Type::contains_ref),
+            _ => false,
+        }
+    }
+}
+
+impl Type {
+    /// Whether an error is part of it.
+    pub fn has_error(&self) -> bool {
+        match self {
+            Type::Error => true,
+            Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
+                items.iter().any(Type::has_error)
+            }
+            Type::Ref(inner, _) => inner.has_error(),
+            _ => false,
+        }
+    }
 }

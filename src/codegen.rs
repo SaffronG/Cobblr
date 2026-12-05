@@ -9,7 +9,7 @@
 use crate::diagnostics::line_column;
 use crate::layout::Layout;
 use crate::typed::{
-    BinaryOp, Block, CompareOp, Expr, ExprKind, For, Function, If, LocalId, Match, Pattern, Place,
+    BinaryOp, Block, CompareOp, Expr, ExprKind, For, Function, If, LocalId, Match, Pattern,
     PrintPart, Program, Stmt, Type, OPTION, RESULT,
 };
 use std::collections::HashMap;
@@ -91,8 +91,6 @@ struct FnState {
     body: String,
     next_id: usize,
     locals: HashMap<LocalId, Storage>,
-    /// The types of the locals that have stack slots.
-    local_types: HashMap<LocalId, Type>,
     /// Stack slots go at the start of the function, so that loops reuse them.
     allocas: String,
     /// The basic block being emitted.
@@ -108,7 +106,6 @@ impl FnState {
             body: String::new(),
             next_id: 0,
             locals: HashMap::new(),
-            local_types: HashMap::new(),
             allocas: String::new(),
             label: "entry".to_string(),
             loops: Vec::new(),
@@ -197,7 +194,7 @@ impl<'a> Codegen<'a> {
                 let value = self.expr(value);
                 self.bind_all(pattern, &ty, &value, *mutable);
             }
-            Stmt::Assign(place, value) => self.assign_place(place, value),
+            Stmt::Assign(target, value) => self.assign_place(target, value),
             Stmt::Expr(e) => {
                 self.expr(e);
             }
@@ -256,7 +253,6 @@ impl<'a> Codegen<'a> {
         let storage = if mutable && ty.is_value() {
             let slot = self.slot(ty);
             self.store(ty, &value, &slot);
-            self.f.local_types.insert(local, ty.clone());
             Storage::Slot(slot)
         } else {
             Storage::Value(value)
@@ -264,38 +260,45 @@ impl<'a> Codegen<'a> {
         self.f.locals.insert(local, storage);
     }
 
-    /// `x = value`, or `x.a.b = value` through a pointer to the field.
-    fn assign_place(&mut self, place: &Place, value: &Expr) {
+    /// `x = value`, `x.a.b = value` or `*r = value`: store at the place's address.
+    fn assign_place(&mut self, target: &Expr, value: &Expr) {
         let ty = value.ty.clone();
         let value = self.expr(value);
-        // A unit variable has no slot, and nothing to store in one.
-        let Storage::Slot(slot) = self.f.locals[&place.local].clone() else {
-            return;
-        };
+        // A unit has nothing to store.
         if !ty.is_value() || ty == Type::Never {
             return;
         }
-        if place.path.is_empty() {
-            self.store(&ty, &value, &slot);
-            return;
-        }
-        let local_ty = self.local_type(place);
-        let indexes: Vec<String> = place.path.iter().map(|i| format!("i32 {i}")).collect();
-        let field = self.assign(&format!(
-            "getelementptr inbounds {}, ptr {slot}, i32 0, {}",
-            self.ty(&local_ty),
-            indexes.join(", ")
-        ));
-        self.store(&ty, &value, &field);
+        let address = self.address(target);
+        self.store(&ty, &value, &address);
     }
 
-    /// The type of the variable a place starts at, which the stack slot holds.
-    fn local_type(&self, place: &Place) -> Type {
-        self.f
-            .local_types
-            .get(&place.local)
-            .cloned()
-            .expect("a mutable local has a slot of its type")
+    /// A pointer to a place: a mutable local's stack slot, a field within it,
+    /// or what a reference points to. An immutable local, or a value that is
+    /// not a place, is copied into a new slot: as it cannot change, a pointer
+    /// to the copy is as good as one to it.
+    fn address(&mut self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Local(id) => {
+                if let Storage::Slot(slot) = self.f.locals[id].clone() {
+                    return slot;
+                }
+            }
+            ExprKind::Field(base, index) => {
+                let base_address = self.address(base);
+                let llvm = self.ty(&base.ty);
+                return self.assign(&format!(
+                    "getelementptr inbounds {llvm}, ptr {base_address}, i32 0, i32 {index}"
+                ));
+            }
+            ExprKind::Deref(reference) => return self.expr(reference),
+            _ => {}
+        }
+        let value = self.expr(e);
+        let slot = self.slot(&e.ty);
+        if e.ty.is_value() {
+            self.store(&e.ty, &value, &slot);
+        }
+        slot
     }
 
     fn loop_body(&mut self, body: &Block, on_continue: &str, on_break: &str) {
@@ -561,7 +564,8 @@ impl<'a> Codegen<'a> {
 
     fn slot(&mut self, ty: &Type) -> String {
         let slot = format!("%s{}", self.fresh());
-        let llvm = self.ty(ty);
+        // A unit gets an empty struct, which can be pointed to.
+        let llvm = self.layout.member(ty);
         let _ = writeln!(self.f.allocas, "  {slot} = alloca {llvm}");
         slot
     }
@@ -666,7 +670,7 @@ impl<'a> Codegen<'a> {
                 };
                 self.assign(&format!("{instruction} {from} {value} to {ty}"))
             }
-            ExprKind::Call(id, args) => {
+            ExprKind::Call(id, _, args) => {
                 let callee = &self.program.functions[id.0];
                 // Unit arguments are still evaluated, for their effects.
                 let mut values = Vec::new();
@@ -691,6 +695,15 @@ impl<'a> Codegen<'a> {
             ExprKind::Variant(variant, items) => {
                 let values: Vec<String> = items.iter().map(|e| self.expr(e)).collect();
                 self.build_variant(&expr.ty, *variant, &values)
+            }
+            ExprKind::AddressOf(inner, _) => self.address(inner),
+            ExprKind::Deref(reference) => {
+                let address = self.expr(reference);
+                if expr.ty.is_value() {
+                    self.assign(&format!("load {ty}, ptr {address}"))
+                } else {
+                    String::new()
+                }
             }
             ExprKind::Field(inner, index) => {
                 let value = self.expr(inner);
@@ -943,13 +956,14 @@ impl<'a> Codegen<'a> {
                 "call void @cobblr_print_bool(i1 zeroext {value})"
             )),
             Type::Unit => self.print_text("()"),
-            Type::Tuple(_) | Type::Struct(_) | Type::Enum(..) => {
+            Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) => {
                 let helper = self.helper("print", ty);
                 let llvm = self.ty(ty);
                 self.line(&format!("call void {helper}({llvm} {value})"));
             }
             // Never reached.
-            Type::Never | Type::Error | Type::Param(_) => {}
+            // The type checker looks through references before printing.
+            Type::Ref(..) | Type::Never | Type::Error | Type::Param(_) => {}
         }
     }
 
@@ -969,18 +983,20 @@ impl<'a> Codegen<'a> {
                 }
                 self.print_text(")");
             }
-            Type::Struct(named) => {
+            Type::Struct(named, _) => {
                 let def = types.structs[named.id].clone();
                 self.print_text(&def.name);
                 if !def.fields.is_empty() {
                     self.print_text(" { ");
-                    for (i, field) in def.fields.iter().enumerate() {
+                    // The field types for this struct's type arguments.
+                    let field_types = types.fields(ty);
+                    for (i, (field, field_ty)) in def.fields.iter().zip(&field_types).enumerate() {
                         if i > 0 {
                             self.print_text(", ");
                         }
                         self.print_text(&format!("{}: ", field.name));
                         let value = self.field(ty, "%v", i);
-                        self.print_value(&field.ty, &value);
+                        self.print_value(field_ty, &value);
                     }
                     self.print_text(" }");
                 }
@@ -1138,9 +1154,10 @@ fn enum_of(ty: &Type) -> (&crate::typed::Named, &[Type]) {
     }
 }
 
-/// User functions get a prefix so they cannot clash with the C library.
+/// User functions get a prefix so they cannot clash with the C library. The
+/// name is quoted, as a method's, such as `Rect::area`, has colons.
 fn symbol(function: &Function) -> String {
-    format!("@cobblr.{}", function.name)
+    format!("@\"cobblr.{}\"", function.name)
 }
 
 fn condition(op: CompareOp) -> &'static str {

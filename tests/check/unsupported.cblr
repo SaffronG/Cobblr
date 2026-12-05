@@ -5,7 +5,6 @@ async fn later() {}
 fn main() {
     let b = "text";
     let c = [1, 2];
-    let d = &c;
     let e = |x| x end;
     let h = "a" ++ "b";
     let p = P <- (x: 1);

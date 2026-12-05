@@ -117,9 +117,13 @@ impl Moves<'_> {
                 let consume = self.binds_moved(pattern, &value.ty);
                 self.expr(value, consume);
             }
-            Stmt::Assign(place, value) => {
+            Stmt::Assign(target, value) => {
                 self.expr(value, true);
-                self.assign(place.local, &place.path, value);
+                match place(target) {
+                    Some((local, path)) => self.assign(local, &path, value),
+                    // Through a reference: only the reference is used.
+                    None => self.expr(target, false),
+                }
             }
             Stmt::Expr(e) => self.expr(e, true),
             Stmt::Return(value) => {
@@ -208,12 +212,21 @@ impl Moves<'_> {
                 self.expr(l, false);
                 self.expr(r, false);
             }
-            ExprKind::Call(_, args) | ExprKind::Tuple(args) | ExprKind::Struct(args) => {
+            ExprKind::Call(_, _, args) | ExprKind::Tuple(args) | ExprKind::Struct(args) => {
                 args.iter().for_each(|a| self.expr(a, true))
             }
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
-            // A field of something that is not a place: the whole is a temporary.
-            ExprKind::Field(base, _) => self.expr(base, true),
+            // A field of something that is not a variable: a temporary, or what a
+            // reference points to, which only a non-`Copy` field takes from.
+            ExprKind::Field(base, _) => self.expr(base, consume && !self.types.is_copy(&e.ty)),
+            // Borrowing only looks at the place.
+            ExprKind::AddressOf(inner, _) => self.expr(inner, false),
+            ExprKind::Deref(reference) => {
+                if consume && !self.types.is_copy(&e.ty) {
+                    self.report_behind_reference(e);
+                }
+                self.expr(reference, false);
+            }
             ExprKind::Let(_, value, body) => {
                 self.expr(value, true);
                 self.expr(body, consume);
@@ -335,7 +348,7 @@ impl Moves<'_> {
         error = error.note(format!("`{}` is not `Copy`, so using it moves it", moved_ty));
         // Option and Result are `Copy` when what they hold is.
         let declared = match moved_ty {
-            Type::Struct(named) => Some(named),
+            Type::Struct(named, _) => Some(named),
             Type::Enum(named, _) if named.id != OPTION && named.id != RESULT => Some(named),
             _ => None,
         };
@@ -348,13 +361,33 @@ impl Moves<'_> {
         self.errors.push(error);
     }
 
+    /// A reference only lends what it points to, so a value that is not
+    /// `Copy` cannot be taken out through it.
+    fn report_behind_reference(&mut self, e: &Expr) {
+        if self.state.is_none() || !self.reported.insert((e.span.start, e.span.end)) {
+            return;
+        }
+        let mut error = Diagnostic::error("E0231", "cannot move out of a reference")
+            .primary(e.span.clone(), format!("this `{}` is behind a reference", e.ty))
+            .note("a reference lends a value; taking it would leave the owner without it");
+        if let Type::Struct(named, _) | Type::Enum(named, _) = &e.ty {
+            if !matches!(&e.ty, Type::Enum(n, _) if n.id == OPTION || n.id == RESULT) {
+                error = error.help(format!(
+                    "use its `Copy` fields, or add `#derive(Copy)` before `{}`'s declaration",
+                    named.name
+                ));
+            }
+        }
+        self.errors.push(error);
+    }
+
     /// How a place is written: `p`, `p.pos` or `t.0`.
     fn name(&self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Local(id) => self.names.get(id).cloned().unwrap_or_else(|| "value".to_string()),
             ExprKind::Field(base, index) => {
                 let field = match &base.ty {
-                    Type::Struct(named) => self.types.structs[named.id].fields[*index].name.clone(),
+                    Type::Struct(named, _) => self.types.structs[named.id].fields[*index].name.clone(),
                     _ => index.to_string(),
                 };
                 format!("{}.{}", self.name(base), field)

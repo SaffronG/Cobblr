@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+5 true (1, 2.5)
+(false, 1)
+Some(3)
+None
+Pair { left: 1, right: 7 }
+Pair { left: 7, right: 1 }
+Pair { left: Some(1.5), right: None }
+4 9
+Some(Pair { left: 1, right: 2 })
+--- stderr
+

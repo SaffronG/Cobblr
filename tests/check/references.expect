@@ -1,0 +1,86 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0230]: a struct cannot hold a reference yet
+ --> references.cblr:2:20
+  |
+2 | struct Holder { r: &int }
+  |                    ^^^^ this is `&i64`
+  |
+  = note: for now, references can only be parameters and local variables
+
+error[E0230]: a variant cannot hold a reference yet
+ --> references.cblr:3:16
+  |
+3 | enum Wrap { It(&int) }
+  |                ^^^^ this is `&i64`
+  |
+  = note: for now, references can only be parameters and local variables
+
+error[E0230]: a return type cannot hold a reference yet
+ --> references.cblr:4:14
+  |
+4 | fn give() -> &int { 0 }
+  |              ^^^^ this is `&i64`
+  |
+  = note: for now, references can only be parameters and local variables
+
+error[E0204]: `&n` is only for `self`
+ --> references.cblr:5:15
+  |
+5 | fn old_style(&n: int) {}
+  |               ^ the reference goes in the type
+  |
+  = help: write `n: &T`
+
+error[E0216]: cannot borrow `fixed` as mutable
+  --> references.cblr:10:18
+   |
+ 9 |     let fixed = 5;
+   |         ----- defined here
+10 |     let w = &mut fixed;
+   |                  ^^^^^ is not mutable
+   |
+   = help: declare it with `let mut fixed`
+
+error[E0216]: cannot assign to what a `&` reference points to
+  --> references.cblr:12:5
+   |
+12 |     *shared = 7;
+   |     ^^^^^^^ only readable
+   |      ------ this is a `&` reference
+   |
+   = help: make it a `&mut` reference
+
+error[E0212]: cannot use `+` on `&i64`
+  --> references.cblr:13:15
+   |
+13 |     let sum = shared + 1;
+   |               ^^^^^^ this is `&i64`
+   |
+   = help: use the value it points to: `*r`
+
+error[E0212]: cannot dereference `i64`
+  --> references.cblr:14:22
+   |
+14 |     let deref_int = *n;
+   |                      ^ not a reference
+
+error[E0230]: a tuple cannot hold a reference yet
+  --> references.cblr:15:13
+   |
+15 |     let t = (&n, 1);
+   |             ^^^^^^^ this is `(&i64, i64)`
+   |
+   = note: for now, references can only be parameters and local variables
+
+error[E0230]: an `Option` cannot hold a reference yet
+  --> references.cblr:16:13
+   |
+16 |     let o = Some(&n);
+   |             ^^^^^^^^ this is `Option<&i64>`
+   |
+   = note: for now, references can only be parameters and local variables
+
+10 errors in references.cblr

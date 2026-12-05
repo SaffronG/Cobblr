@@ -77,14 +77,23 @@ error[E0229]: cannot assign into `e`, which was moved
    |
    = help: assign the whole of `e` instead
 
+error[E0231]: cannot move out of a reference
+  --> moves.cblr:52:18
+   |
+52 |     let stolen = *rq;
+   |                  ^^^ this `Pos` is behind a reference
+   |
+   = note: a reference lends a value; taking it would leave the owner without it
+   = help: use its `Copy` fields, or add `#derive(Copy)` before `Pos`'s declaration
+
 error[E0228]: `o` was moved
-  --> moves.cblr:48:14
+  --> moves.cblr:53:14
    |
 47 |     let o2 = o;
    |              - moved here
-48 |     let o3 = o;
+53 |     let o3 = o;
    |              ^ used here after the move
    |
    = note: `Option<Pos>` is not `Copy`, so using it moves it
 
-8 errors in moves.cblr
+9 errors in moves.cblr

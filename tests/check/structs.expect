@@ -165,7 +165,7 @@ error[E0224]: cannot compare `(i64, i64)` with `<`
 25 |     let f = t < t;
    |             ^ this is `(i64, i64)`
    |
-   = note: only `==` and `!=` work on tuples, structs and enums
+   = note: only `==` and `!=` work on tuples, structs, enums and type parameters
 
 error[E0214]: expected a tuple of 3 items, found `(i64, i64)`
   --> structs.cblr:26:9

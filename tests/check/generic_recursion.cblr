@@ -1,0 +1,2 @@
+fn grow<T>(x: T) -> int { grow((x, 1)) }
+fn main() { println("{}", grow(1)); }

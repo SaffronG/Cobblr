@@ -1,0 +1,19 @@
+struct Pair<T> { left: T, right: T }
+struct Twice<T, T> { a: T }
+enum Maybe<T> { Just(T), Nope }
+
+fn nothing<T>() -> Option<T> { None }
+fn add<T>(a: T, b: T) -> T { a + b }
+fn same<T>(a: T, b: T) -> bool { a == b }
+fn both<T>(a: T, b: T) {}
+
+fn main() {
+    let a = nothing();
+    let b = Maybe::Nope;
+    let c: Pair = Pair <- (left: 1, right: 2);
+    let d: Pair<int, int> = Pair <- (left: 1, right: 2);
+    let e: Option<int, int> = None;
+    let f = Pair <- (left: 1, right: true);
+    both(1, false);
+    let g: int<bool> = 5;
+}

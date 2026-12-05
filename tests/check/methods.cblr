@@ -1,0 +1,28 @@
+struct Rect { w: int, h: int }
+
+impl Rect {
+    fn area(&self) -> int { self.w * self.h }
+    fn grow(&mut self) { self.w += 1; }
+    fn make() -> Rect { Rect <- (w: 1, h: 1) }
+    fn area(&self) -> int { 0 }
+    fn bad(x: int, self) {}
+    fn typed(self: Rect) {}
+    fn sneaky(&self) { self.w = 5; }
+}
+
+impl int { fn double(self) -> int { self * 2 } }
+impl Option<int> { fn get(self) -> int { 0 } }
+impl Missing { fn f() {} }
+
+fn main() {
+    let r = Rect::make();
+    r.grow();
+    let a = r.volume();
+    let b = r.w();
+    let c = r.make();
+    let d = Rect::nothing();
+    let e = r.area(1);
+    let shared = &r;
+    shared.grow();
+    let s: Self = r;
+}

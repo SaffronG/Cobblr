@@ -10,7 +10,7 @@
 use crate::ast;
 use crate::ast::{AssignOp, BindingKind, DeclKind, ExprKind, ParamMode, StmtKind, TypeKind};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::moves;
+use crate::{borrows, mono, moves};
 use crate::typed;
 use crate::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
@@ -34,12 +34,15 @@ pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>
                 types: env.types,
             };
             // Moves are checked on the typed program, so only once it has one.
-            let errors = moves::check(&program);
+            let mut errors = moves::check(&program);
             if errors.is_empty() {
-                Ok(program)
-            } else {
-                Err(errors)
+                errors = borrows::check(&program);
             }
+            if !errors.is_empty() {
+                return Err(errors);
+            }
+            // A copy of each generic function for each set of type arguments.
+            mono::instantiate(program)
         }
         _ => Err(env.errors),
     }
@@ -52,14 +55,25 @@ struct FnDecl<'a> {
     ret: Option<&'a ast::TypeExpr>,
     body: &'a ast::Block,
     sig: Signature,
+    /// The type parameters in scope in its body.
+    type_params: Vec<(String, Type)>,
+    /// For a method, the type of its `impl`, which `Self` names.
+    self_type: Option<Type>,
 }
 
 #[derive(Clone)]
 struct Signature {
     name: ast::Ident,
+    /// What it is called in messages and in the IR: `area`, or for a method
+    /// `Rect::area`.
+    full_name: String,
     params: Vec<Type>,
     ret: Type,
     ret_span: Option<Span>,
+    /// The names of its type parameters: a generic `impl`'s, then its own.
+    generics: Vec<String>,
+    /// How a method takes `self`, if it does: `self`, `&self` or `&mut self`.
+    receiver: Option<ParamMode>,
 }
 
 #[derive(Clone)]
@@ -87,6 +101,15 @@ struct TcEnv {
     defaults: Vec<Vec<Option<ast::Expr>>>,
     /// Names of traits, which are not supported yet.
     user_types: HashSet<String>,
+    /// Each type's methods and associated functions, by the type's name;
+    /// `None` for one that could not be declared.
+    methods: HashMap<String, HashMap<String, Option<FnId>>>,
+    method_spans: HashMap<String, HashMap<String, Span>>,
+    /// The type parameters in scope, by name: of the generic function, struct,
+    /// enum or `impl` being declared or checked.
+    type_params: Vec<(String, Type)>,
+    /// The type of the `impl` being declared or checked, which `Self` names.
+    self_type: Option<Type>,
     scopes: Vec<HashMap<String, Local>>,
     next_local: usize,
     /// The names of the locals of the function being checked.
@@ -157,60 +180,204 @@ impl TcEnv {
         let mut declared = Vec::new();
         let mut seen: HashMap<String, Span> = HashMap::new();
         for decl in &root.decls {
-            let (name, generics, groups, ret, body, is_async) = match &decl.kind {
-                DeclKind::Function(n, g, p, r, b) => (n, g, p, r, b, false),
-                DeclKind::AsyncFunction(n, g, p, r, b) => (n, g, p, r, b, true),
+            match &decl.kind {
+                DeclKind::Function(..) | DeclKind::AsyncFunction(..) => {
+                    let Some(name) = self.declare_name(decl, &mut seen) else {
+                        continue;
+                    };
+                    self.functions.insert(name.clone(), None);
+                    if let Some(f) = self.declare_fn(decl, None) {
+                        self.functions.insert(name, Some(FnId(self.signatures.len() - 1)));
+                        declared.push(f);
+                    }
+                }
+                DeclKind::Impl(generics, target, body) => {
+                    self.declare_impl(generics, target, body, &mut declared)
+                }
                 // Declared above.
-                DeclKind::Struct(..) | DeclKind::Enum(..) | DeclKind::Derived(..) => continue,
+                DeclKind::Struct(..) | DeclKind::Enum(..) | DeclKind::Derived(..) => {}
                 other => {
                     let what = unsupported_decl(other);
                     self.unsupported(what, decl.span.clone());
-                    continue;
                 }
-            };
-
-            if let Some(first) = seen.get(&name.kind) {
-                self.error(
-                    Diagnostic::error("E0202", format!("`{}` is defined twice", name.kind))
-                        .primary(name.span.clone(), "defined again here")
-                        .secondary(first.clone(), "first defined here"),
-                );
-                continue;
             }
-            seen.insert(name.kind.clone(), name.span.clone());
-            self.functions.insert(name.kind.clone(), None);
-
-            if is_async {
-                self.unsupported("async functions", name.span.clone());
-                continue;
-            }
-            if let Some(g) = generics.first() {
-                self.unsupported("generic functions", g.span.clone());
-                continue;
-            }
-            let [params] = groups.as_slice() else {
-                self.unsupported("curried functions", name.span.clone());
-                continue;
-            };
-
-            let sig = Signature {
-                name: name.clone(),
-                params: params.iter().map(|p| self.param_type(p)).collect(),
-                ret: ret.as_ref().map_or(Type::Unit, |t| self.resolve_type(t)),
-                ret_span: ret.as_ref().map(|t| t.span.clone()),
-            };
-            let id = FnId(self.signatures.len());
-            self.functions.insert(name.kind.clone(), Some(id));
-            self.signatures.push(sig.clone());
-            declared.push(FnDecl {
-                name,
-                params,
-                ret: ret.as_ref(),
-                body,
-                sig,
-            });
         }
         declared
+    }
+
+    /// The name of a function, unless it is taken; reports it if it is.
+    fn declare_name(&mut self, decl: &ast::Decl, seen: &mut HashMap<String, Span>) -> Option<String> {
+        let (DeclKind::Function(name, ..) | DeclKind::AsyncFunction(name, ..)) = &decl.kind else {
+            return None;
+        };
+        if let Some(first) = seen.get(&name.kind) {
+            self.error(
+                Diagnostic::error("E0202", format!("`{}` is defined twice", name.kind))
+                    .primary(name.span.clone(), "defined again here")
+                    .secondary(first.clone(), "first defined here"),
+            );
+            return None;
+        }
+        seen.insert(name.kind.clone(), name.span.clone());
+        Some(name.kind.clone())
+    }
+
+    /// Declare a function, or a method of `self_type`, adding its signature.
+    /// `None` if it cannot be compiled, which has been reported.
+    fn declare_fn<'a>(&mut self, decl: &'a ast::Decl, self_type: Option<&Type>) -> Option<FnDecl<'a>> {
+        let (name, generics, groups, ret, body, is_async) = match &decl.kind {
+            DeclKind::Function(n, g, p, r, b) => (n, g, p, r, b, false),
+            DeclKind::AsyncFunction(n, g, p, r, b) => (n, g, p, r, b, true),
+            _ => return None,
+        };
+        if is_async {
+            self.unsupported("async functions", name.span.clone());
+            return None;
+        }
+        let [params] = groups.as_slice() else {
+            self.unsupported("curried functions", name.span.clone());
+            return None;
+        };
+        // A method's own type parameters come after its `impl`'s.
+        let outer = self.enter_generics(generics);
+        let decl = self.declare_fn_in_scope(name, params, ret, body, self_type);
+        self.type_params = outer;
+        Some(decl)
+    }
+
+    fn declare_fn_in_scope<'a>(
+        &mut self,
+        name: &'a ast::Ident,
+        params: &'a [ast::Param],
+        ret: &'a Option<ast::TypeExpr>,
+        body: &'a ast::Block,
+        self_type: Option<&Type>,
+    ) -> FnDecl<'a> {
+        let mut receiver = None;
+        let mut param_types = Vec::new();
+        for (i, param) in params.iter().enumerate() {
+            if param.name.kind != "self" {
+                param_types.push(self.param_type(param));
+                continue;
+            }
+            match self_type {
+                Some(ty) if i == 0 && param.ty.is_none() => {
+                    receiver = Some(param.mode);
+                    param_types.push(match param.mode {
+                        ParamMode::Value => ty.clone(),
+                        ParamMode::Ref => Type::Ref(Box::new(ty.clone()), false),
+                        ParamMode::MutRef => Type::Ref(Box::new(ty.clone()), true),
+                    });
+                }
+                Some(_) if i == 0 => {
+                    self.error(
+                        Diagnostic::error("E0204", "`self` has the type of the `impl`")
+                            .primary(param.name.span.clone(), "remove the type")
+                            .help("write `self`, `&self` or `&mut self`"),
+                    );
+                    param_types.push(Type::Error);
+                }
+                _ => {
+                    self.error(
+                        Diagnostic::error("E0204", "`self` can only be the first parameter of a method")
+                            .primary(param.name.span.clone(), "not allowed here"),
+                    );
+                    param_types.push(Type::Error);
+                }
+            }
+        }
+
+        let full_name = match self_type {
+            Some(ty) => format!("{}::{}", ty, name.kind),
+            None => name.kind.clone(),
+        };
+        let sig = Signature {
+            name: name.clone(),
+            full_name,
+            params: param_types,
+            ret: ret.as_ref().map_or(Type::Unit, |t| {
+                let ty = self.resolve_type(t);
+                self.no_stored_refs(ty, t.span.clone(), "a return type")
+            }),
+            ret_span: ret.as_ref().map(|t| t.span.clone()),
+            generics: self.type_params.iter().map(|(n, _)| n.clone()).collect(),
+            receiver,
+        };
+        self.signatures.push(sig.clone());
+        FnDecl {
+            name,
+            params,
+            ret: ret.as_ref(),
+            body,
+            sig,
+            type_params: self.type_params.clone(),
+            self_type: self_type.cloned(),
+        }
+    }
+
+    /// `impl Type { ... }`: methods and associated functions of a struct or enum.
+    fn declare_impl<'a>(
+        &mut self,
+        generics: &[ast::Ident],
+        target: &ast::TypeExpr,
+        body: &'a [ast::Decl],
+        declared: &mut Vec<FnDecl<'a>>,
+    ) {
+        let outer = self.enter_generics(generics);
+        let ty = self.resolve_type(target);
+        let own = match &ty {
+            Type::Struct(..) => true,
+            Type::Enum(named, _) => named.id != typed::OPTION && named.id != typed::RESULT,
+            _ => false,
+        };
+        if !own {
+            if ty != Type::Error {
+                self.error(
+                    Diagnostic::error("E0233", format!("cannot add methods to `{}`", ty))
+                        .primary(target.span.clone(), "not declared in this program")
+                        .note("methods can only be added to your own structs and enums"),
+                );
+            }
+            self.type_params = outer;
+            return;
+        }
+        // Methods are found by the type's name, whatever its type arguments.
+        let Some(key) = method_key(&ty) else {
+            self.type_params = outer;
+            return;
+        };
+        self.self_type = Some(ty.clone());
+        for decl in body {
+            let mut seen = self.method_spans.remove(&key).unwrap_or_default();
+            let name = self.declare_name(decl, &mut seen);
+            self.method_spans.insert(key.clone(), seen);
+            let Some(name) = name else {
+                continue;
+            };
+            let methods = self.methods.entry(key.clone()).or_default();
+            methods.insert(name.clone(), None);
+            if let Some(f) = self.declare_fn(decl, Some(&ty)) {
+                let id = FnId(self.signatures.len() - 1);
+                self.methods.entry(key.clone()).or_default().insert(name, Some(id));
+                declared.push(f);
+            }
+        }
+        self.self_type = None;
+        self.type_params = outer;
+    }
+
+    /// A method or associated function of a type, if it has one by that name.
+    /// `Some(None)` if it exists but could not be declared.
+    fn method(&self, ty: &Type, name: &str) -> Option<Option<FnId>> {
+        self.methods.get(&method_key(ty)?)?.get(name).copied()
+    }
+
+    /// The struct or enum a name refers to, including `Self` in an `impl`.
+    fn type_by_name(&self, name: &str) -> Option<Type> {
+        match name {
+            "Self" => self.self_type.clone(),
+            _ => self.type_names.get(name).cloned(),
+        }
     }
 
     /// Declare the structs and enums: first every name, so that a type can
@@ -223,20 +390,14 @@ impl TcEnv {
                 _ => (decl, &[][..]),
             };
             match &inner.kind {
-                DeclKind::Struct(name, ..) | DeclKind::Enum(name, _) => {
-                    let generics: &[ast::Ident] = match &inner.kind {
-                        DeclKind::Struct(_, generics, _) => generics,
-                        _ => &[],
-                    };
+                DeclKind::Struct(name, generics, _) | DeclKind::Enum(name, generics, _) => {
                     if !self.define_type_name(name) {
                         continue;
                     }
-                    if let Some(g) = generics.first() {
-                        self.unsupported("generic structs", g.span.clone());
-                        self.type_names.insert(name.kind.clone(), Type::Error);
-                        continue;
-                    }
                     let derives = self.derives(derives);
+                    // A generic type is recorded with its parameters as its
+                    // arguments: `Pair<T>`.
+                    let params = type_params(generics);
                     let ty = match &inner.kind {
                         DeclKind::Struct(..) => {
                             let named = named(self.types.structs.len(), &name.kind);
@@ -244,19 +405,20 @@ impl TcEnv {
                                 name: name.kind.clone(),
                                 fields: Vec::new(),
                                 derives,
+                                params: generics.len(),
                             });
                             self.defaults.push(Vec::new());
-                            Type::Struct(named)
+                            Type::Struct(named, params)
                         }
                         _ => {
                             let named = named(self.types.enums.len(), &name.kind);
                             self.types.enums.push(typed::EnumDef {
                                 name: name.kind.clone(),
-                                params: 0,
+                                params: generics.len(),
                                 variants: Vec::new(),
                                 derives,
                             });
-                            Type::Enum(named, Vec::new())
+                            Type::Enum(named, params)
                         }
                     };
                     self.type_names.insert(name.kind.clone(), ty.clone());
@@ -270,24 +432,50 @@ impl TcEnv {
         }
 
         for (decl, ty) in &found {
+            let generics = match &decl.kind {
+                DeclKind::Struct(_, generics, _) | DeclKind::Enum(_, generics, _) => generics,
+                _ => continue,
+            };
+            let outer = self.enter_generics(generics);
             match (&decl.kind, ty) {
-                (DeclKind::Struct(_, _, members), Type::Struct(named)) => {
+                (DeclKind::Struct(_, _, members), Type::Struct(named, _)) => {
                     self.declare_fields(named.id, members)
                 }
-                (DeclKind::Enum(_, variants), Type::Enum(named, _)) => {
+                (DeclKind::Enum(_, _, variants), Type::Enum(named, _)) => {
                     self.declare_variants(named.id, variants)
                 }
                 _ => {}
             }
+            self.type_params = outer;
         }
         for (decl, ty) in &found {
             let name = match &decl.kind {
-                DeclKind::Struct(name, ..) | DeclKind::Enum(name, _) => name,
+                DeclKind::Struct(name, ..) | DeclKind::Enum(name, ..) => name,
                 _ => continue,
             };
             self.check_derives(ty, name);
             self.check_not_recursive(ty, name);
         }
+    }
+
+    /// Bring type parameters into scope, checking their names. Returns the
+    /// ones in scope before, to restore.
+    fn enter_generics(&mut self, generics: &[ast::Ident]) -> Vec<(String, Type)> {
+        let outer = self.type_params.clone();
+        let mut seen: HashMap<&str, Span> = HashMap::new();
+        let offset = self.type_params.len();
+        for (i, param) in generics.iter().enumerate() {
+            let ty = Type::param(offset + i, &param.kind);
+            if let Some(first) = seen.insert(&param.kind, param.span.clone()) {
+                self.error(
+                    Diagnostic::error("E0202", format!("type parameter `{}` is defined twice", param.kind))
+                        .primary(param.span.clone(), "defined again here")
+                        .secondary(first, "first defined here"),
+                );
+            }
+            self.type_params.push((param.kind.clone(), ty));
+        }
+        outer
     }
 
     /// Whether the name is free; reports it if not.
@@ -319,6 +507,7 @@ impl TcEnv {
                 continue;
             }
             let ty = self.resolve_type(&member.ty);
+            let ty = self.no_stored_refs(ty, member.ty.span.clone(), "a struct");
             self.types.structs[id].fields.push(typed::FieldDef {
                 name: member.name.kind.clone(),
                 ty,
@@ -341,7 +530,10 @@ impl TcEnv {
             let fields = fields
                 .iter()
                 .flatten()
-                .map(|t| self.resolve_type(t))
+                .map(|t| {
+                    let field = self.resolve_type(t);
+                    self.no_stored_refs(field, t.span.clone(), "a variant")
+                })
                 .collect();
             self.types.enums[id].variants.push(typed::VariantDef {
                 name: name.kind.clone(),
@@ -371,7 +563,7 @@ impl TcEnv {
     /// A type can only be `Copy` or `PartialEq` if all its fields are.
     fn check_derives(&mut self, ty: &Type, name: &ast::Ident) {
         let (derives, fields) = match ty {
-            Type::Struct(named) => {
+            Type::Struct(named, _) => {
                 let def = &self.types.structs[named.id];
                 (def.derives, def.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect::<Vec<_>>())
             }
@@ -427,7 +619,7 @@ impl TcEnv {
     /// The types a value of this type holds directly.
     fn parts(&self, ty: &Type) -> Vec<Type> {
         match ty {
-            Type::Tuple(_) | Type::Struct(_) => self.types.fields(ty),
+            Type::Tuple(_) | Type::Struct(..) => self.types.fields(ty),
             Type::Enum(named, args) => (0..self.types.enums[named.id].variants.len())
                 .flat_map(|v| self.types.variant_fields(named, args, v))
                 .collect(),
@@ -435,9 +627,47 @@ impl TcEnv {
         }
     }
 
+    /// A struct or enum with type arguments, which must be as many as it has
+    /// parameters. `generic` is its recorded form, with parameters as arguments.
+    fn instantiate_type(&mut self, generic: Type, args: Vec<Type>, name: &str, span: Span) -> Type {
+        let params = match &generic {
+            Type::Struct(_, params) | Type::Enum(_, params) => params.clone(),
+            other => return other.clone(),
+        };
+        if args.len() != params.len() {
+            let wanted = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+            let error = match params.len() {
+                0 => Diagnostic::error("E0203", format!("`{}` takes no type arguments", name))
+                    .primary(span, "remove the `<...>`"),
+                n => Diagnostic::error("E0203", format!("`{}` takes {}", name, count(n, "type argument")))
+                    .primary(span, format!("{} given", args.len()))
+                    .help(format!("write `{}<{}>`, with types for {}", name, wanted, wanted)),
+            };
+            self.error(error);
+            return Type::Error;
+        }
+        let ty = generic.substitute(&args);
+        self.no_stored_refs(ty, span, "a type argument")
+    }
+
+    /// The type, or an error if it holds a reference, which only parameters
+    /// and locals may for now.
+    fn no_stored_refs(&mut self, ty: Type, span: Span, place: &str) -> Type {
+        if no_stored_refs(self, &ty, span, place) {
+            ty
+        } else {
+            Type::Error
+        }
+    }
+
     fn param_type(&mut self, param: &ast::Param) -> Type {
         if param.mode != ParamMode::Value {
-            self.unsupported("reference parameters", param.name.span.clone());
+            let amp = if param.mode == ParamMode::MutRef { "&mut " } else { "&" };
+            self.error(
+                Diagnostic::error("E0204", format!("`{}{}` is only for `self`", amp, param.name.kind))
+                    .primary(param.name.span.clone(), "the reference goes in the type")
+                    .help(format!("write `{}: {}T`", param.name.kind, amp)),
+            );
             return Type::Error;
         }
         match &param.ty {
@@ -465,10 +695,29 @@ impl TcEnv {
             TypeKind::Bool => return Type::Bool,
             TypeKind::Tuple(items) if items.is_empty() => return Type::Unit,
             TypeKind::Tuple(items) => {
-                return Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect())
+                let tuple = Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect());
+                return self.no_stored_refs(tuple, ty.span.clone(), "a tuple");
+            }
+            TypeKind::Custom(name) if name == "Self" => {
+                return match self.self_type.clone() {
+                    Some(ty) => ty,
+                    None => {
+                        self.error(
+                            Diagnostic::error("E0203", "`Self` is only meaningful in an `impl`")
+                                .primary(ty.span.clone(), "not in an `impl`"),
+                        );
+                        Type::Error
+                    }
+                };
+            }
+            // A type parameter in scope hides a type of the same name.
+            TypeKind::Custom(name) if self.type_params.iter().any(|(n, _)| n == name) => {
+                let (_, param) = self.type_params.iter().rev().find(|(n, _)| n == name).expect("found above");
+                return param.clone();
             }
             TypeKind::Custom(name) if self.type_names.contains_key(name) => {
-                return self.type_names[name].clone()
+                let generic = self.type_names[name].clone();
+                return self.instantiate_type(generic, Vec::new(), name, ty.span.clone());
             }
             // The declaration itself has already been reported.
             TypeKind::Custom(name) if self.user_types.contains(name) => return Type::Error,
@@ -488,10 +737,12 @@ impl TcEnv {
                 }
                 let mut args = args.into_iter();
                 let first = args.next().unwrap_or(Type::Error);
-                return match args.next() {
+                let resolved = match args.next() {
                     Some(second) => Type::result(first, second),
                     None => Type::option(first),
                 };
+                let place = format!("an `{}`", name.kind);
+                return self.no_stored_refs(resolved, ty.span.clone(), &place);
             }
             TypeKind::Custom(name) if name == "Option" || name == "Result" => {
                 self.error(
@@ -511,8 +762,35 @@ impl TcEnv {
                 return Type::Error;
             }
             TypeKind::String | TypeKind::BStr => "string values",
-            TypeKind::Generic(..) => "generic types",
-            TypeKind::Reference(_) | TypeKind::MutableReference(_) => "references",
+            TypeKind::Generic(name, args) if self.type_names.contains_key(&name.kind) => {
+                let generic = self.type_names[&name.kind].clone();
+                let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
+                return self.instantiate_type(generic, args, &name.kind, ty.span.clone());
+            }
+            TypeKind::Generic(name, _) => {
+                let known = ["int", "i32", "i64", "f32", "f64", "bool"].contains(&name.kind.as_str());
+                let error = if known {
+                    Diagnostic::error("E0203", format!("`{}` takes no type arguments", name.kind))
+                        .primary(ty.span.clone(), "remove the `<...>`")
+                } else {
+                    Diagnostic::error("E0203", format!("unknown type `{}`", name.kind))
+                        .primary(name.span.clone(), "not found")
+                };
+                self.error(error);
+                return Type::Error;
+            }
+            TypeKind::Reference(inner) | TypeKind::MutableReference(inner) => {
+                let mutable = matches!(ty.kind, TypeKind::MutableReference(_));
+                let inner_ty = self.resolve_type(inner);
+                if inner_ty.contains_ref() {
+                    self.error(
+                        Diagnostic::error("E0230", "a reference cannot point to a reference yet")
+                            .primary(ty.span.clone(), "a reference to a reference"),
+                    );
+                    return Type::Error;
+                }
+                return Type::Ref(Box::new(inner_ty), mutable);
+            }
             TypeKind::Function(..) => "function types",
         };
         self.unsupported(what, ty.span.clone());
@@ -548,6 +826,8 @@ fn check_main(env: &mut TcEnv) -> Option<FnId> {
 fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     env.next_local = 0;
     env.names.clear();
+    env.self_type = decl.self_type.clone();
+    env.type_params = decl.type_params.clone();
     env.ret = Some(decl.sig.ret.clone());
     env.ret_span = decl.sig.ret_span.clone();
     env.push_scope();
@@ -570,7 +850,7 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     let body = check_body(env, decl);
     env.drop_scope();
     typed::Function {
-        name: decl.name.kind.clone(),
+        name: decl.sig.full_name.clone(),
         params,
         ret: decl.sig.ret.clone(),
         names: std::mem::take(&mut env.names),
@@ -778,32 +1058,19 @@ fn check_assign(
     value: &ast::Expr,
     span: Span,
 ) -> Option<typed::Stmt> {
-    let Some((name, local, path, ty)) = check_place(env, target) else {
+    let Some(place) = check_place(env, target) else {
         infer_expr(env, value);
         return None;
     };
-
-    if !local.mutable && local.ty != Type::Error {
-        env.error(
-            Diagnostic::error("E0216", format!("cannot assign to `{}`", name))
-                .primary(target.span.clone(), "is not mutable")
-                .secondary(local.span.clone(), "defined here")
-                .help(if local.is_let {
-                    format!("declare it with `let mut {}`", name)
-                } else {
-                    format!("make a mutable copy with `let mut {0} = {0};`", name)
-                }),
-        );
+    if !place.ty.is_unknown() {
+        require_writable(env, &place, target, "assign to");
     }
-    let place = typed::Place {
-        local: local.id,
-        path,
-    };
+    let target_expr = place.expr;
 
     let op = match op {
         AssignOp::Assign => {
-            let value = check_expr(env, value, &ty);
-            return Some(typed::Stmt::Assign(place, value));
+            let value = check_expr(env, value, &target_expr.ty);
+            return Some(typed::Stmt::Assign(target_expr, value));
         }
         AssignOp::Add => BinaryOp::Add,
         AssignOp::Sub => BinaryOp::Sub,
@@ -815,53 +1082,219 @@ fn check_assign(
     let current = infer_operand(env, target, &format!("{}=", op));
     let value = check_operand(env, value, &current.ty, &format!("{}=", op));
     let ty = join(&current.ty, &value.ty);
-    Some(typed::Stmt::Assign(place, binary(op, current, value, ty, span)))
+    Some(typed::Stmt::Assign(target_expr, binary(op, current, value, ty, span)))
 }
 
-/// What can be assigned to: a variable, or a field of one, however deep.
-/// Returns the variable's name and local, the path of field indexes, and the
-/// type of the place. `None` if it has an error, which has been reported.
-fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<(String, Local, Vec<usize>, Type)> {
-    let (base, field) = match &target.kind {
+/// A place that can be assigned to or borrowed: a variable, a field of one
+/// however deep, or what a reference points to.
+struct Place {
+    expr: typed::Expr,
+    ty: Type,
+    /// The variable it starts at.
+    root: Option<(String, Local)>,
+    /// What decides whether it can be changed: the variable's `mut`, or the
+    /// last reference on the way to it.
+    through: Option<(bool, Span)>,
+}
+
+/// Whether an expression has the form of a place.
+fn is_place(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Identifier(_) | ExprKind::Deref(_) => true,
+        ExprKind::DotAccess(base, _) | ExprKind::TupleIndex(base, _) => is_place(base),
+        _ => false,
+    }
+}
+
+/// Check a place. Fields follow references to what they point to, as
+/// expressions do. `None` if it has an error, which has been reported.
+fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
+    let span = target.span.clone();
+    match &target.kind {
         ExprKind::Identifier(name) => {
             let Some(local) = env.lookup(name) else {
                 // Reports the name as undefined, or as a function.
-                infer_name(env, name, target.span.clone());
+                infer_name(env, name, span);
                 return None;
             };
-            let ty = local.ty.clone();
-            return Some((name.clone(), local, Vec::new(), ty));
+            let expr = typed::Expr {
+                kind: typed::ExprKind::Local(local.id),
+                ty: local.ty.clone(),
+                span,
+            };
+            Some(Place {
+                ty: local.ty.clone(),
+                expr,
+                root: Some((name.clone(), local)),
+                through: None,
+            })
         }
-        ExprKind::DotAccess(base, field) => (base, Ok(field)),
-        ExprKind::TupleIndex(base, index) => (base, Err(*index)),
+        ExprKind::Deref(inner) => {
+            let place = check_place(env, inner)?;
+            match place.ty.clone() {
+                Type::Ref(pointee, mutable) => Some(Place {
+                    expr: deref(place.expr, (*pointee).clone()),
+                    ty: *pointee,
+                    root: place.root,
+                    through: Some((mutable, inner.span.clone())),
+                }),
+                ty if ty.is_unknown() => None,
+                ty => {
+                    env.error(
+                        Diagnostic::error("E0212", format!("cannot dereference `{}`", ty))
+                            .primary(inner.span.clone(), "not a reference"),
+                    );
+                    None
+                }
+            }
+        }
+        ExprKind::DotAccess(base, _) | ExprKind::TupleIndex(base, _) => {
+            let mut place = check_place(env, base)?;
+            // Follow references to the tuple or struct.
+            while let Type::Ref(pointee, mutable) = place.ty.clone() {
+                place.expr = deref(place.expr, (*pointee).clone());
+                place.ty = *pointee;
+                place.through = Some((mutable, base.span.clone()));
+            }
+            let field = match &target.kind {
+                ExprKind::DotAccess(_, field) => field_of(env, place.expr, field, span),
+                ExprKind::TupleIndex(_, index) => tuple_index_of(env, place.expr, *index, span),
+                _ => unreachable!(),
+            };
+            if matches!(field.kind, typed::ExprKind::Error) {
+                return None;
+            }
+            Some(Place {
+                ty: field.ty.clone(),
+                expr: field,
+                root: place.root,
+                through: place.through,
+            })
+        }
         other => {
             let what = match other {
                 ExprKind::Index(..) => "arrays",
-                ExprKind::Deref(_) => "references",
-                _ => "assignments to anything but a variable or field",
+                _ => "assignments to anything but a variable, field or `*reference`",
             };
-            env.unsupported(what, target.span.clone());
-            return None;
+            env.unsupported(what, span);
+            None
         }
-    };
-    let (name, local, mut path, ty) = check_place(env, base)?;
-    // Check the field as an expression, for its index and its errors.
-    let base_expr = typed::Expr {
-        kind: typed::ExprKind::Error,
-        ty: ty.clone(),
-        span: base.span.clone(),
-    };
-    let checked = match field {
-        Ok(field) => field_of(env, base_expr, field, target.span.clone()),
-        Err(index) => tuple_index_of(env, base_expr, index, target.span.clone()),
-    };
-    match checked.kind {
-        typed::ExprKind::Field(_, index) => {
-            path.push(index);
-            Some((name, local, path, checked.ty))
-        }
-        _ => None,
     }
+}
+
+/// Report a place that cannot be changed: a variable without `mut`, or one
+/// reached through a `&` reference. `action` is "assign to" or "borrow".
+fn require_writable(env: &mut TcEnv, place: &Place, target: &ast::Expr, action: &str) {
+    match (&place.through, &place.root) {
+        (Some((true, _)), _) => {}
+        (Some((false, reference)), _) => env.error(
+            Diagnostic::error("E0216", format!("cannot {} what a `&` reference points to", action))
+                .primary(target.span.clone(), "only readable")
+                .secondary(reference.clone(), "this is a `&` reference")
+                .help("make it a `&mut` reference"),
+        ),
+        (None, Some((name, local))) if !local.mutable && local.ty != Type::Error => {
+            let what = if action == "borrow" { "borrow `{}` as mutable" } else { "assign to `{}`" };
+            env.error(
+                Diagnostic::error("E0216", format!("cannot {}", what.replace("{}", name)))
+                    .primary(target.span.clone(), "is not mutable")
+                    .secondary(local.span.clone(), "defined here")
+                    .help(if local.is_let {
+                        format!("declare it with `let mut {}`", name)
+                    } else {
+                        format!("make a mutable copy with `let mut {0} = {0};`", name)
+                    }),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn deref(reference: typed::Expr, ty: Type) -> typed::Expr {
+    let span = reference.span.clone();
+    typed::Expr {
+        kind: typed::ExprKind::Deref(Box::new(reference)),
+        ty,
+        span,
+    }
+}
+
+/// Follow references to what they point to, as `.` and `==` do.
+fn deref_all(mut expr: typed::Expr) -> typed::Expr {
+    while let Type::Ref(pointee, _) = expr.ty.clone() {
+        expr = deref(expr, *pointee);
+    }
+    expr
+}
+
+/// `&e` or `&mut e`. A place is borrowed where it is; anything else is put
+/// in a temporary first.
+fn check_borrow(env: &mut TcEnv, inner: &ast::Expr, mutable: bool, expected: Option<&Type>, span: Span) -> typed::Expr {
+    let value = if is_place(inner) {
+        let Some(place) = check_place(env, inner) else {
+            return error_expr(span);
+        };
+        if mutable && !place.ty.is_unknown() {
+            require_writable(env, &place, inner, "borrow");
+        }
+        place.expr
+    } else {
+        match expected {
+            Some(ty) => check_expr(env, inner, ty),
+            None => infer_expr(env, inner),
+        }
+    };
+    if value.ty.is_unknown() {
+        return base_or_error(value, span);
+    }
+    if value.ty.contains_ref() {
+        env.error(
+            Diagnostic::error("E0230", "a reference cannot point to a reference yet")
+                .primary(span.clone(), "a reference to a reference")
+                .help("pass the reference itself"),
+        );
+        return error_expr(span);
+    }
+    let ty = Type::Ref(Box::new(value.ty.clone()), mutable);
+    typed::Expr {
+        kind: typed::ExprKind::AddressOf(Box::new(value), mutable),
+        ty,
+        span,
+    }
+}
+
+/// `*r`
+fn infer_deref(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
+    let reference = infer_expr(env, inner);
+    match reference.ty.clone() {
+        Type::Ref(pointee, _) => typed::Expr {
+            kind: typed::ExprKind::Deref(Box::new(reference)),
+            ty: *pointee,
+            span,
+        },
+        ty if ty.is_unknown() => base_or_error(reference, span),
+        ty => {
+            env.error(
+                Diagnostic::error("E0212", format!("cannot dereference `{}`", ty))
+                    .primary(inner.span.clone(), "not a reference"),
+            );
+            error_expr(span)
+        }
+    }
+}
+
+/// References may not yet be stored in fields, items or returns: the borrow
+/// checker only follows them within one function. Reports `ty` if it has one.
+fn no_stored_refs(env: &mut TcEnv, ty: &Type, span: Span, place: &str) -> bool {
+    if !ty.contains_ref() {
+        return true;
+    }
+    env.error(
+        Diagnostic::error("E0230", format!("{} cannot hold a reference yet", place))
+            .primary(span, format!("this is `{}`", ty))
+            .note("for now, references can only be parameters and local variables"),
+    );
+    false
 }
 
 fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> (Option<typed::Stmt>, bool) {
@@ -976,6 +1409,13 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
             Type::Enum(named, _) if named.id == wanted => {
                 return builtin_variant(env, name, payload.as_deref(), Some(expected), expr.span.clone());
             }
+            // The expected type is already an error: say nothing more.
+            Type::Error => {
+                if let Some(payload) = payload {
+                    infer_expr(env, payload);
+                }
+                return error_expr(expr.span.clone());
+            }
             ty if ty.is_unknown() => {}
             _ if name == "Some" => {}
             _ => {
@@ -990,6 +1430,11 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
                 return error_expr(expr.span.clone());
             }
         }
+    }
+    // `let r: &i32 = &5;` makes the 5 an i32.
+    if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Ref(pointee, _)) = (&expr.kind, expected) {
+        let mutable = matches!(expr.kind, ExprKind::MutReference(_));
+        return check_borrow(env, inner, mutable, Some(pointee), expr.span.clone());
     }
     // Each item against its type, so that `let t: (i32, f32) = (1, 2.0);` works.
     if let (ExprKind::Tuple(items), Type::Tuple(types)) = (&expr.kind, expected) {
@@ -1034,7 +1479,20 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         }
     }
 
-    let found = infer_expr(env, expr);
+    // Values whose type arguments the expected type can tell.
+    let span = expr.span.clone();
+    let found = match &expr.kind {
+        ExprKind::Call(callee, args) => infer_call(env, callee, args, Some(expected), span),
+        ExprKind::StructLit(name, fields) => infer_struct_literal(env, name, fields, Some(expected), span),
+        ExprKind::FieldAccess(base, variant) => match &base.kind {
+            ExprKind::Identifier(enum_name) => {
+                let enum_name = ast::Ident::new(enum_name.clone(), base.span.clone());
+                variant_expr(env, &enum_name, variant, None, Some(expected), span)
+            }
+            _ => infer_expr(env, expr),
+        },
+        _ => infer_expr(env, expr),
+    };
     if !compatible(&found.ty, expected) {
         let mut error = mismatch(expected, &found.ty, expr.span.clone());
         if let Some(n) = literal(expr).filter(|_| expected.is_float()) {
@@ -1102,7 +1560,7 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
                 span,
             };
         }
-        ExprKind::Call(callee, args) => return infer_call(env, callee, args, span),
+        ExprKind::Call(callee, args) => return infer_call(env, callee, args, None, span),
         ExprKind::Pipe(value, target) => return infer_pipe(env, value, target, span),
         ExprKind::If(s) => return check_if(env, s, None, span),
         ExprKind::Match { value, arms } => return check_match(env, value, arms, None, span),
@@ -1145,18 +1603,20 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Tuple(items) => return tuple_expr(env, items, None, span),
         ExprKind::TupleIndex(base, index) => return infer_tuple_index(env, base, *index, span),
         ExprKind::DotAccess(base, field) => return infer_field(env, base, field, span),
-        ExprKind::StructLit(name, fields) => return infer_struct_literal(env, name, fields, span),
+        ExprKind::StructLit(name, fields) => return infer_struct_literal(env, name, fields, None, span),
         ExprKind::FieldAccess(base, variant) if matches!(base.kind, ExprKind::Identifier(_)) => {
             let ExprKind::Identifier(enum_name) = &base.kind else { unreachable!() };
             let enum_name = ast::Ident::new(enum_name.clone(), base.span.clone());
-            return variant_expr(env, &enum_name, variant, None, span);
+            return variant_expr(env, &enum_name, variant, None, None, span);
         }
         ExprKind::Variant(name, payload) => {
             return builtin_variant(env, name, payload.as_deref(), None, span)
         }
         ExprKind::Try(inner) => return infer_try(env, inner, span),
         ExprKind::String(_) => "string values",
-        ExprKind::Deref(_) | ExprKind::Reference(_) | ExprKind::MutReference(_) => "references",
+        ExprKind::Reference(inner) => return check_borrow(env, inner, false, None, span),
+        ExprKind::MutReference(inner) => return check_borrow(env, inner, true, None, span),
+        ExprKind::Deref(inner) => return infer_deref(env, inner, span),
         ExprKind::Await(_) => "async functions",
         ExprKind::Array(_) | ExprKind::Index(..) => "arrays",
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
@@ -1182,6 +1642,9 @@ fn tuple_expr(
         None => items.iter().map(|e| infer_expr(env, e)).collect(),
     };
     let ty = Type::Tuple(items.iter().map(|e| e.ty.clone()).collect());
+    if !no_stored_refs(env, &ty, span.clone(), "a tuple") {
+        return error_expr(span);
+    }
     aggregate(typed::ExprKind::Tuple, items, ty, span)
 }
 
@@ -1218,6 +1681,7 @@ fn variant_expr(
     enum_name: &ast::Ident,
     variant: &ast::Ident,
     args: Option<&[ast::Expr]>,
+    expected: Option<&Type>,
     span: Span,
 ) -> typed::Expr {
     let Some((ty, index)) = resolve_variant(env, enum_name, variant) else {
@@ -1255,7 +1719,18 @@ fn variant_expr(
         });
         return error_expr(span);
     }
-    let values: Vec<typed::Expr> = args.iter().zip(&fields).map(|(a, t)| check_expr(env, a, t)).collect();
+    // A generic enum's type arguments come from the expected type and the fields.
+    let mut solver = Solver::new(enum_args.len());
+    if let Some(expected) = expected {
+        solver.unify(&ty, expected);
+    }
+    let to_check: Vec<(&ast::Expr, &Type)> = args.iter().zip(&fields).collect();
+    let values = solve_args(env, &mut solver, &to_check);
+    let names = generic_names(&env.type_names, &named.name);
+    let Some(type_args) = solver.finish(env, &names, &full_name, &span) else {
+        return error_expr(span);
+    };
+    let ty = Type::Enum(named.clone(), type_args);
     variant_value(index, values, ty, span)
 }
 
@@ -1300,6 +1775,9 @@ fn builtin_variant(
         _ if name == "Some" => {
             let value = infer_expr(env, payload.expect("`Some` has a value"));
             let ty = Type::option(value.ty.clone());
+            if !no_stored_refs(env, &ty, span.clone(), "an `Option`") {
+                return error_expr(span);
+            }
             variant_value(index, vec![value], ty, span)
         }
         _ => {
@@ -1417,6 +1895,7 @@ fn infer_tuple_index(env: &mut TcEnv, base: &ast::Expr, index: usize, span: Span
 }
 
 fn tuple_index_of(env: &mut TcEnv, base: typed::Expr, index: usize, span: Span) -> typed::Expr {
+    let base = deref_all(base);
     match &base.ty {
         Type::Tuple(items) if index < items.len() => {
             let ty = items[index].clone();
@@ -1428,7 +1907,7 @@ fn tuple_index_of(env: &mut TcEnv, base: typed::Expr, index: usize, span: Span) 
                 .primary(span.clone(), "no such field");
             error = match ty {
                 Type::Tuple(items) => error.note(format!("its fields are numbered 0 to {}", items.len() - 1)),
-                Type::Struct(_) => error.help("a struct's fields have names: write `p.x`"),
+                Type::Struct(..) => error.help("a struct's fields have names: write `p.x`"),
                 _ => error,
             };
             env.error(error);
@@ -1444,8 +1923,9 @@ fn infer_field(env: &mut TcEnv, base: &ast::Expr, field: &ast::Ident, span: Span
 }
 
 fn field_of(env: &mut TcEnv, base: typed::Expr, field: &ast::Ident, span: Span) -> typed::Expr {
+    let base = deref_all(base);
     match &base.ty {
-        Type::Struct(named) => {
+        Type::Struct(named, _) => {
             let def = &env.types.structs[named.id];
             match def.fields.iter().position(|f| f.name == field.kind) {
                 Some(i) => {
@@ -1496,10 +1976,11 @@ fn infer_struct_literal(
     env: &mut TcEnv,
     name: &ast::Ident,
     fields: &[(ast::Ident, ast::Expr)],
+    expected: Option<&Type>,
     span: Span,
 ) -> typed::Expr {
-    let named = match env.type_names.get(&name.kind) {
-        Some(Type::Struct(named)) => named.clone(),
+    let named = match env.type_by_name(&name.kind).as_ref() {
+        Some(Type::Struct(named, _)) => named.clone(),
         found => {
             match found {
                 // Already reported.
@@ -1520,11 +2001,17 @@ fn infer_struct_literal(
             return error_expr(span);
         }
     };
-    let ty = Type::Struct(named.clone());
     let def = env.types.structs[named.id].clone();
+    // A generic struct's type arguments come from the expected type and the
+    // fields' values.
+    let mut solver = Solver::new(def.params);
+    if let Some(expected @ Type::Struct(..)) = expected {
+        if let Some(generic) = env.type_names.get(&def.name).cloned() {
+            solver.unify(&generic, expected);
+        }
+    }
 
-    // Check the given fields in the order they are written.
-    let mut values: Vec<Option<typed::Expr>> = vec![None; def.fields.len()];
+    // Check the given fields, in the order they are written.
     let mut written = Vec::new();
     let mut ok = true;
     for (field, value) in fields {
@@ -1534,7 +2021,7 @@ fn infer_struct_literal(
                 infer_expr(env, value);
                 ok = false;
             }
-            Some(i) if values[i].is_some() => {
+            Some(i) if written.iter().any(|(j, _)| *j == i) => {
                 env.error(
                     Diagnostic::error("E0202", format!("field `{}` is given twice", field.kind))
                         .primary(field.span.clone(), "given again here"),
@@ -1542,12 +2029,16 @@ fn infer_struct_literal(
                 infer_expr(env, value);
                 ok = false;
             }
-            Some(i) => {
-                values[i] = Some(check_expr(env, value, &def.fields[i].ty));
-                written.push(i);
-            }
+            Some(i) => written.push((i, value)),
         }
     }
+    let to_check: Vec<(&ast::Expr, &Type)> = written.iter().map(|(i, v)| (*v, &def.fields[*i].ty)).collect();
+    let checked = solve_args(env, &mut solver, &to_check);
+    let mut values: Vec<Option<typed::Expr>> = vec![None; def.fields.len()];
+    for ((i, _), value) in written.iter().zip(checked) {
+        values[*i] = Some(value);
+    }
+    let written: Vec<usize> = written.iter().map(|(i, _)| *i).collect();
 
     let mut missing = Vec::new();
     for (i, field) in def.fields.iter().enumerate() {
@@ -1555,7 +2046,17 @@ fn infer_struct_literal(
             continue;
         }
         match env.defaults[named.id][i].clone() {
-            Some(default) => values[i] = Some(check_default(env, &default, &field.ty)),
+            Some(default) => {
+                let value = match solver.apply(&field.ty) {
+                    Some(ty) => check_default(env, &default, &ty),
+                    None => {
+                        let value = check_default(env, &default, &Type::Error);
+                        solver.unify(&field.ty, &value.ty);
+                        value
+                    }
+                };
+                values[i] = Some(value);
+            }
             None => missing.push(format!("`{}`", field.name)),
         }
     }
@@ -1574,6 +2075,10 @@ fn infer_struct_literal(
     if !ok {
         return error_expr(span);
     }
+    let Some(type_args) = solver.finish(env, &generic_names(&env.type_names, &def.name), &def.name, &span) else {
+        return error_expr(span);
+    };
+    let ty = Type::Struct(named, type_args);
     let values: Vec<typed::Expr> = values.into_iter().flatten().collect();
     in_written_order(env, values, &written, |values| {
         aggregate(typed::ExprKind::Struct, values, ty, span)
@@ -1707,7 +2212,8 @@ fn check_match(
     expected: Option<&Type>,
     span: Span,
 ) -> typed::Expr {
-    let value = infer_expr(env, value);
+    // Matching a reference matches what it points to.
+    let value = deref_all(infer_expr(env, value));
     let scrutinee = value.ty.clone();
 
     // With nothing expected, the first arm decides the type, unless it is
@@ -1943,7 +2449,7 @@ fn check_variant_pattern(
 /// The enum type and variant index of `Enum::Variant`. Reports what is wrong
 /// if there is no such variant.
 fn resolve_variant(env: &mut TcEnv, enum_name: &ast::Ident, variant: &ast::Ident) -> Option<(Type, usize)> {
-    let named = match env.type_names.get(&enum_name.kind) {
+    let named = match env.type_by_name(&enum_name.kind).as_ref() {
         Some(Type::Enum(named, _)) => named.clone(),
         found => {
             match found {
@@ -1963,7 +2469,8 @@ fn resolve_variant(env: &mut TcEnv, enum_name: &ast::Ident, variant: &ast::Ident
     };
     let def = &env.types.enums[named.id];
     match def.variants.iter().position(|v| v.name == variant.kind) {
-        Some(index) => Some((Type::Enum(named, Vec::new()), index)),
+        // The generic form: `Maybe<T>`.
+        Some(index) => Some((Type::Enum(named, type_params_of(def.params)), index)),
         None => {
             let names: Vec<String> = def.variants.iter().map(|v| format!("`{}`", v.name)).collect();
             let error = Diagnostic::error(
@@ -2277,8 +2784,9 @@ fn infer_comparison(
         );
         return error_expr(span);
     }
-    let (l, r) = infer_operands(env, l, r, |env, e| {
-        let found = infer_expr(env, e);
+    // Comparing looks through references: `r == 5` compares what r points to.
+    let infer = |env: &mut TcEnv, e: &ast::Expr| {
+        let found = deref_all(infer_expr(env, e));
         let rejected = match &found.ty {
             Type::Unit => true,
             Type::Bool => !op.is_equality(),
@@ -2288,18 +2796,50 @@ fn infer_comparison(
             return reject_operand(env, found, &op.to_string());
         }
         found
-    });
+    };
+    let check = |env: &mut TcEnv, e: &ast::Expr, other: &Type| {
+        // A variable or field has its own type, which may be a reference:
+        // infer it, then look through it. Anything else is checked as usual,
+        // so that, say, an `if` of literals takes the other side's type.
+        let named = matches!(
+            e.kind,
+            ExprKind::Identifier(_) | ExprKind::DotAccess(..) | ExprKind::TupleIndex(..) | ExprKind::Deref(_)
+        );
+        if !named || !other.is_value() {
+            return check_expr(env, e, other);
+        }
+        let found = infer(env, e);
+        if !compatible(&found.ty, other) {
+            let mut error = mismatch(other, &found.ty, e.span.clone());
+            if found.ty.is_number() && other.is_number() {
+                error = error.help(format!("convert it with `as {}`", other));
+            }
+            env.error(error);
+            return error_expr(e.span.clone());
+        }
+        found
+    };
+    let (l, r) = if only_literals(l) && !only_literals(r) {
+        let r = infer(env, r);
+        (check(env, l, &r.ty.clone()), r)
+    } else {
+        let l = infer(env, l);
+        let r = check(env, r, &l.ty.clone());
+        (l, r)
+    };
     // Tuples, structs and enums are checked once, for the two together.
     let ty = join(&l.ty, &r.ty);
-    if ty.is_aggregate() && !(op.is_equality() && env.types.is_eq(&ty)) {
+    let generic = matches!(ty, Type::Param(_));
+    if (ty.is_aggregate() || generic) && !(op.is_equality() && env.types.is_eq(&ty)) {
         let mut error = Diagnostic::error("E0224", format!("cannot compare `{}` with `{}`", ty, op))
             .primary(l.span.clone(), format!("this is `{}`", ty));
         error = match &ty {
-            _ if !op.is_equality() => error.note("only `==` and `!=` work on tuples, structs and enums"),
-            Type::Struct(named) | Type::Enum(named, _) => error.help(format!(
+            _ if !op.is_equality() => error.note("only `==` and `!=` work on tuples, structs, enums and type parameters"),
+            Type::Struct(named, _) | Type::Enum(named, _) => error.help(format!(
                 "add `#derive(PartialEq)` before `{}`'s declaration",
                 named.name
             )),
+            Type::Param(param) => error.note(format!("`{}` could be any type, and not all can be compared", param.name)),
             _ => error.note("every part must be comparable"),
         };
         env.error(error);
@@ -2383,10 +2923,12 @@ fn require_number(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr 
 }
 
 fn reject_operand(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr {
-    env.error(
-        Diagnostic::error("E0212", format!("cannot use `{}` on `{}`", op, found.ty))
-            .primary(found.span.clone(), format!("this is `{}`", found.ty)),
-    );
+    let mut error = Diagnostic::error("E0212", format!("cannot use `{}` on `{}`", op, found.ty))
+        .primary(found.span.clone(), format!("this is `{}`", found.ty));
+    if let Type::Ref(..) = found.ty {
+        error = error.help("use the value it points to: `*r`");
+    }
+    env.error(error);
     error_expr(found.span)
 }
 
@@ -2394,18 +2936,23 @@ fn infer_call(
     env: &mut TcEnv,
     callee: &ast::Expr,
     args: &[ast::Expr],
+    expected: Option<&Type>,
     span: Span,
 ) -> typed::Expr {
-    // `Shape::Circle(r)` builds a variant.
-    if let ExprKind::FieldAccess(base, variant) = &callee.kind {
-        if let ExprKind::Identifier(enum_name) = &base.kind {
-            let enum_name = ast::Ident::new(enum_name.clone(), base.span.clone());
-            return variant_expr(env, &enum_name, variant, Some(args), span);
+    // `Shape::Circle(r)` builds a variant; `Rect::new(1, 2)` calls an
+    // associated function.
+    if let ExprKind::FieldAccess(base, item) = &callee.kind {
+        if let ExprKind::Identifier(type_name) = &base.kind {
+            let type_name = ast::Ident::new(type_name.clone(), base.span.clone());
+            return infer_path_call(env, &type_name, item, args, expected, span);
         }
+    }
+    // `p.area()` calls a method.
+    if let ExprKind::DotAccess(receiver, method) = &callee.kind {
+        return infer_method_call(env, receiver, method, args, expected, span);
     }
     let ExprKind::Identifier(name) = &callee.kind else {
         let what = match &callee.kind {
-            ExprKind::DotAccess(..) => "methods",
             ExprKind::FieldAccess(..) => "paths with more than one `::`",
             _ => "calls to anything but a named function",
         };
@@ -2446,16 +2993,33 @@ fn infer_call(
         }
     };
 
+    call_fn(env, id, Vec::new(), args, expected, span)
+}
+
+/// Call a function with arguments already checked, such as a method's
+/// receiver, followed by the rest. `expected` is the type the call's value
+/// should have, if known, which can tell a generic function's type arguments.
+fn call_fn(
+    env: &mut TcEnv,
+    id: FnId,
+    mut checked: Vec<typed::Expr>,
+    args: &[ast::Expr],
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
     let sig = env.signatures[id.0].clone();
-    if args.len() != sig.params.len() {
+    let given = checked.len() + args.len();
+    if given != sig.params.len() {
+        // A method's receiver is not counted, as it is not written in the parentheses.
+        let hidden = checked.len();
         env.error(
             Diagnostic::error(
                 "E0206",
                 format!(
                     "`{}` takes {}, but {} given",
-                    name,
-                    count(sig.params.len(), "argument"),
-                    match args.len() {
+                    sig.full_name,
+                    count(sig.params.len() - hidden, "argument"),
+                    match given - hidden {
                         1 => "1 was".to_string(),
                         n => format!("{} were", n),
                     }
@@ -2470,16 +3034,291 @@ fn infer_call(
         return error_expr(span);
     }
 
-    let args = args
-        .iter()
-        .zip(&sig.params)
-        .map(|(a, ty)| check_expr(env, a, ty))
-        .collect();
+    if sig.generics.is_empty() {
+        let rest = &sig.params[checked.len()..];
+        checked.extend(args.iter().zip(rest).map(|(a, ty)| check_expr(env, a, ty)));
+        return typed::Expr {
+            kind: typed::ExprKind::Call(id, Vec::new(), checked),
+            ty: sig.ret,
+            span,
+        };
+    }
+
+    // Work out the type arguments from the expected type and the arguments.
+    let mut solver = Solver::new(sig.generics.len());
+    if let Some(expected) = expected {
+        solver.unify(&sig.ret, expected);
+    }
+    for (arg, param) in checked.iter().zip(&sig.params) {
+        solver.unify(param, &arg.ty);
+    }
+    let rest: Vec<(&ast::Expr, &Type)> = args.iter().zip(&sig.params[checked.len()..]).collect();
+    let values = solve_args(env, &mut solver, &rest);
+    checked.extend(values);
+    let Some(type_args) = solver.finish(env, &sig.generics, &sig.full_name, &span) else {
+        return error_expr(span);
+    };
     typed::Expr {
-        kind: typed::ExprKind::Call(id, args),
-        ty: sig.ret,
+        kind: typed::ExprKind::Call(id, type_args.clone(), checked),
+        ty: sig.ret.substitute(&type_args),
         span,
     }
+}
+
+/// Check values against types that may hold type parameters, solving them
+/// as it goes. Values that are not just literals go first, as they tell
+/// their own types; then the literals, against what is solved, so that
+/// `max(1, x)` with an `i32` x makes the 1 an `i32`. The values are returned
+/// in their own order.
+fn solve_args(env: &mut TcEnv, solver: &mut Solver, args: &[(&ast::Expr, &Type)]) -> Vec<typed::Expr> {
+    let mut values: Vec<Option<typed::Expr>> = vec![None; args.len()];
+    // Three rounds: values that tell their own types, then literals, then
+    // values whose type only comes from around them, like `None`.
+    let round = |arg: &ast::Expr| match () {
+        _ if !only_literals(arg) => 0,
+        _ if needs_context(arg) => 2,
+        _ => 1,
+    };
+    for current in 0..3 {
+        for (i, (arg, param)) in args.iter().enumerate() {
+            if round(arg) != current {
+                continue;
+            }
+            let value = match solver.apply(param) {
+                Some(ty) => check_expr(env, arg, &ty),
+                None => {
+                    let value = infer_expr(env, arg);
+                    if !solver.unify(param, &value.ty) {
+                        let shown = solver.show(param);
+                        env.error(
+                            Diagnostic::error("E0214", format!("expected `{}`, found `{}`", shown, value.ty))
+                                .primary(arg.span.clone(), format!("this is `{}`", value.ty)),
+                        );
+                    }
+                    value
+                }
+            };
+            values[i] = Some(value);
+        }
+    }
+    values.into_iter().flatten().collect()
+}
+
+/// Works out the type parameters of a generic function, struct or enum from
+/// the types around a use of it.
+struct Solver {
+    solved: Vec<Option<Type>>,
+}
+
+impl Solver {
+    fn new(params: usize) -> Self {
+        Solver {
+            solved: vec![None; params],
+        }
+    }
+
+    /// Match a type with parameters against an actual type, solving the
+    /// parameters it shows. False if the two cannot match.
+    fn unify(&mut self, pattern: &Type, actual: &Type) -> bool {
+        match (pattern, actual) {
+            (_, actual) if actual.is_unknown() => true,
+            (Type::Param(param), actual) => match &self.solved[param.id] {
+                Some(found) => compatible(actual, found),
+                None => {
+                    self.solved[param.id] = Some(actual.clone());
+                    true
+                }
+            },
+            (Type::Tuple(a), Type::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.unify(a, b))
+            }
+            (Type::Struct(a, x), Type::Struct(b, y)) | (Type::Enum(a, x), Type::Enum(b, y)) => {
+                a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.unify(a, b))
+            }
+            (Type::Ref(a, m), Type::Ref(b, n)) => m == n && self.unify(a, b),
+            (pattern, actual) => compatible(actual, pattern),
+        }
+    }
+
+    /// The type with its parameters filled in, if they all are solved.
+    fn apply(&self, pattern: &Type) -> Option<Type> {
+        let args: Option<Vec<Type>> = self.solved.iter().cloned().collect();
+        match args {
+            Some(args) => Some(pattern.substitute(&args)),
+            None if !mentions_params(pattern) => Some(pattern.clone()),
+            None => {
+                // Fill in what is solved, if that is all it needs.
+                let partial: Vec<Type> = self.solved.iter().map(|t| t.clone().unwrap_or(Type::Error)).collect();
+                let applied = pattern.substitute(&partial);
+                (!applied.has_error()).then_some(applied)
+            }
+        }
+    }
+
+    /// The type as far as it is known, with `_` for the rest, for messages.
+    fn show(&self, pattern: &Type) -> String {
+        let partial: Vec<Type> = self
+            .solved
+            .iter()
+            .map(|t| t.clone().unwrap_or(Type::param(0, "_")))
+            .collect();
+        pattern.substitute(&partial).to_string()
+    }
+
+    /// The type arguments, or `None` if one could not be worked out, which
+    /// is reported.
+    fn finish(self, env: &mut TcEnv, names: &[String], what: &str, span: &Span) -> Option<Vec<Type>> {
+        if let Some(i) = self.solved.iter().position(|t| t.is_none()) {
+            env.error(
+                Diagnostic::error("E0234", format!("cannot tell what `{}` is in `{}`", names[i], what))
+                    .primary(span.clone(), "nothing here says")
+                    .help("give the value a type, as in `let x: Pair<int> = ...`"),
+            );
+            return None;
+        }
+        Some(self.solved.into_iter().flatten().collect())
+    }
+}
+
+/// Whether a type has type parameters in it.
+fn mentions_params(ty: &Type) -> bool {
+    match ty {
+        Type::Param(_) => true,
+        Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => items.iter().any(mentions_params),
+        Type::Ref(inner, _) => mentions_params(inner),
+        _ => false,
+    }
+}
+
+/// `Type::item(args)`: a variant of an enum, or else an associated function
+/// or method of the type, with any `self` passed as the first argument.
+fn infer_path_call(
+    env: &mut TcEnv,
+    type_name: &ast::Ident,
+    item: &ast::Ident,
+    args: &[ast::Expr],
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
+    let ty = env.type_by_name(&type_name.kind);
+    let is_variant = match &ty {
+        Some(Type::Enum(named, _)) => env.types.enums[named.id].variants.iter().any(|v| v.name == item.kind),
+        _ => false,
+    };
+    let method = ty.as_ref().and_then(|t| env.method(t, &item.kind));
+    match (ty, method) {
+        (Some(_), Some(Some(id))) if !is_variant => call_fn(env, id, Vec::new(), args, expected, span),
+        // Declared with an error, which has been reported.
+        (Some(_), Some(None)) if !is_variant => {
+            args.iter().for_each(|a| {
+                infer_expr(env, a);
+            });
+            error_expr(span)
+        }
+        (Some(Type::Struct(..)), None) => {
+            env.error(
+                Diagnostic::error("E0222", format!("`{}` has no function `{}`", type_name.kind, item.kind))
+                    .primary(item.span.clone(), "not found")
+                    .help(format!("add it in an `impl {} {{ ... }}` block", type_name.kind)),
+            );
+            args.iter().for_each(|a| {
+                infer_expr(env, a);
+            });
+            error_expr(span)
+        }
+        _ => variant_expr(env, type_name, item, Some(args), expected, span),
+    }
+}
+
+/// `receiver.method(args)`. The receiver is borrowed for a method taking
+/// `&self` or `&mut self`, and looked through if it is already a reference.
+fn infer_method_call(
+    env: &mut TcEnv,
+    receiver: &ast::Expr,
+    method: &ast::Ident,
+    args: &[ast::Expr],
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
+    let give_up = |env: &mut TcEnv, span: Span| {
+        args.iter().for_each(|a| {
+            infer_expr(env, a);
+        });
+        error_expr(span)
+    };
+    // A place, so that it can be borrowed where it is, with its mutability.
+    let place = if is_place(receiver) {
+        let Some(place) = check_place(env, receiver) else {
+            return give_up(env, span);
+        };
+        Some(place)
+    } else {
+        None
+    };
+    let value = match &place {
+        Some(place) => place.expr.clone(),
+        None => infer_expr(env, receiver),
+    };
+    if value.ty.is_unknown() {
+        return give_up(env, span);
+    }
+    let (reference, target_ty) = match &value.ty {
+        Type::Ref(inner, mutable) => (Some(*mutable), (**inner).clone()),
+        other => (None, other.clone()),
+    };
+
+    let id = match env.method(&target_ty, &method.kind) {
+        Some(Some(id)) => id,
+        Some(None) => return give_up(env, span),
+        None => {
+            let mut error = Diagnostic::error("E0222", format!("`{}` has no method `{}`", target_ty, method.kind))
+                .primary(method.span.clone(), "not found");
+            let is_field = matches!(&target_ty, Type::Struct(named, _)
+                if env.types.structs[named.id].fields.iter().any(|f| f.name == method.kind));
+            if is_field {
+                error = error.note(format!("`{}` is a field, not a method", method.kind));
+            }
+            env.error(error);
+            return give_up(env, span);
+        }
+    };
+    let sig = env.signatures[id.0].clone();
+    let Some(mode) = sig.receiver else {
+        env.error(
+            Diagnostic::error("E0222", format!("`{}` has no `self`", sig.full_name))
+                .primary(method.span.clone(), "not a method")
+                .help(format!("call it as `{}(...)`", sig.full_name)),
+        );
+        return give_up(env, span);
+    };
+
+    let value_span = value.span.clone();
+    let self_arg = match (mode, reference) {
+        // A reference of the right kind is passed as it is.
+        (ParamMode::Ref, Some(_)) | (ParamMode::MutRef, Some(true)) => value,
+        (ParamMode::MutRef, Some(false)) => {
+            env.error(
+                Diagnostic::error("E0216", format!("`{}` needs `&mut self`", sig.full_name))
+                    .primary(receiver.span.clone(), "this is a `&` reference")
+                    .help("make it a `&mut` reference"),
+            );
+            return give_up(env, span);
+        }
+        (ParamMode::Value, Some(_)) => deref(value, target_ty.clone()),
+        (ParamMode::Value, None) => value,
+        (ParamMode::Ref | ParamMode::MutRef, None) => {
+            let mutable = mode == ParamMode::MutRef;
+            if let Some(place) = place.as_ref().filter(|_| mutable) {
+                require_writable(env, place, receiver, "borrow");
+            }
+            typed::Expr {
+                kind: typed::ExprKind::AddressOf(Box::new(value), mutable),
+                ty: Type::Ref(Box::new(target_ty.clone()), mutable),
+                span: value_span,
+            }
+        }
+    };
+    call_fn(env, id, vec![self_arg], args, expected, span)
 }
 
 /// `x |> f(a, b)` is `f(a, b, x)`, and `x |> f` is `f(x)`.
@@ -2500,7 +3339,7 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
     args.push(value.clone());
     // Checking it as a call gives the value its parameter's type, so that a
     // literal can be an i32.
-    let call = infer_call(env, &callee, &args, span);
+    let call = infer_call(env, &callee, &args, None, span);
     evaluate_last_first(env, call)
 }
 
@@ -2508,7 +3347,7 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
 /// arguments: move it into a `let` around the call.
 fn evaluate_last_first(env: &mut TcEnv, mut call: typed::Expr) -> typed::Expr {
     let last = match &mut call.kind {
-        typed::ExprKind::Call(_, args) if args.len() > 1 => args.last_mut(),
+        typed::ExprKind::Call(_, _, args) if args.len() > 1 => args.last_mut(),
         typed::ExprKind::Print(parts) => parts
             .iter_mut()
             .filter_map(|p| match p {
@@ -2561,7 +3400,7 @@ fn infer_print(env: &mut TcEnv, name: &str, args: &[ast::Expr], span: Span) -> t
     let values: Vec<typed::Expr> = values
         .iter()
         .map(|v| {
-            let value = infer_expr(env, v);
+            let value = deref_all(infer_expr(env, v));
             if value.ty == Type::Unit {
                 env.error(
                     Diagnostic::error("E0212", "cannot print `()`")
@@ -2837,4 +3676,42 @@ fn named(id: usize, name: &str) -> typed::Named {
         id,
         name: name.into(),
     }
+}
+
+/// The types standing for a list of type parameters: `T` is parameter 0.
+fn type_params(generics: &[ast::Ident]) -> Vec<Type> {
+    generics
+        .iter()
+        .enumerate()
+        .map(|(i, g)| Type::param(i, &g.kind))
+        .collect()
+}
+
+/// What a type's methods are recorded under: its name, whatever its type
+/// arguments. Only structs and enums have methods.
+fn method_key(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Struct(named, _) | Type::Enum(named, _) => Some(named.name.to_string()),
+        _ => None,
+    }
+}
+
+/// The names of a generic struct's or enum's type parameters, for messages.
+fn generic_names(type_names: &HashMap<String, Type>, name: &str) -> Vec<String> {
+    match type_names.get(name) {
+        Some(Type::Struct(_, args) | Type::Enum(_, args)) => args.iter().map(|t| t.to_string()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Stand-ins for a generic type's own parameters, numbered from 0. Names
+/// are not needed where only the numbers are matched.
+fn type_params_of(count: usize) -> Vec<Type> {
+    (0..count).map(|i| Type::param(i, "T")).collect()
+}
+
+/// Whether a value's type can only come from where it is used: `None`,
+/// `Ok(..)` or `Err(..)`, which do not show the whole of theirs.
+fn needs_context(expr: &ast::Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Variant(name, _) if name != "Some")
 }

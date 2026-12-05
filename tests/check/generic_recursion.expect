@@ -1,0 +1,13 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0235]: the calls to `grow` here would never end
+ --> generic_recursion.cblr:1:27
+  |
+1 | fn grow<T>(x: T) -> int { grow((x, 1)) }
+  |                           ^^^^^^^^^^^^ each call needs a larger type than the last
+  |
+  = note: a generic function cannot call itself with a type built from its own
+
+1 error in generic_recursion.cblr

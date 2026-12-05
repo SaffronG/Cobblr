@@ -37,10 +37,11 @@ impl<'a> Layout<'a> {
             Type::Float32 => "float".to_string(),
             Type::Float64 => "double".to_string(),
             Type::Bool => "i1".to_string(),
+            Type::Ref(..) => "ptr".to_string(),
             Type::Unit => "{}".to_string(),
             // Its only value is poison, which any type has.
             Type::Never => "i64".to_string(),
-            Type::Tuple(_) | Type::Struct(_) => self.structure(&self.types.fields(ty)),
+            Type::Tuple(_) | Type::Struct(..) => self.structure(&self.types.fields(ty)),
             Type::Enum(named, args) => {
                 format!("{{ i64, [{} x i8] }}", self.payload_size(named, args))
             }
@@ -76,9 +77,9 @@ impl<'a> Layout<'a> {
         match ty {
             Type::Bool => (1, 1),
             Type::Int32 | Type::Float32 => (4, 4),
-            Type::Int64 | Type::Float64 | Type::Never => (8, 8),
+            Type::Int64 | Type::Float64 | Type::Never | Type::Ref(..) => (8, 8),
             Type::Unit => (0, 1),
-            Type::Tuple(_) | Type::Struct(_) => self.struct_size(&self.types.fields(ty)),
+            Type::Tuple(_) | Type::Struct(..) => self.struct_size(&self.types.fields(ty)),
             Type::Enum(named, args) => (round_up(8 + self.payload_size(named, args), 8), 8),
             Type::Param(_) | Type::Error => unreachable!(),
         }

@@ -95,10 +95,10 @@ error[E0201]: cannot find `t`
 17 |     t.0 = 1;
    |     ^ not defined here
 
-error[E0301]: references are not supported yet
-  --> assignment.cblr:18:5
+error[E0201]: cannot find `r`
+  --> assignment.cblr:18:6
    |
 18 |     *r = 1;
-   |     ^^ cannot be compiled yet
+   |      ^ not defined here
 
 14 errors in assignment.cblr

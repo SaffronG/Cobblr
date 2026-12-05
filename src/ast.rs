@@ -41,7 +41,7 @@ pub enum DeclKind {
     Function(Ident, Vec<Ident>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
     AsyncFunction(Ident, Vec<Ident>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
     Struct(Ident, Vec<Ident>, Vec<StructMember>), // name, type_params, members
-    Enum(Ident, Vec<(Ident, Option<Vec<TypeExpr>>)>),
+    Enum(Ident, Vec<Ident>, Vec<(Ident, Option<Vec<TypeExpr>>)>), // name, type_params, variants
     Trait(Ident, Vec<TraitMethod>),
     Impl(Vec<Ident>, TypeExpr, Vec<Decl>), // type_params, target, methods
     ImplTrait(Vec<Ident>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods

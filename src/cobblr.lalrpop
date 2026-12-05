@@ -109,8 +109,8 @@ TraitKind: DeclKind = {
 EnumDecl: ast::Decl = Sp<EnumKind>;
 
 EnumKind: DeclKind = {
-    "enum" <id:Ident> "{" <variants:Comma<EnumVariant>> "}" =>
-        DeclKind::Enum(id, variants)
+    "enum" <id:Ident> <gps:Generics> "{" <variants:Comma<EnumVariant>> "}" =>
+        DeclKind::Enum(id, gps, variants)
 };
 
 EnumVariant: (ast::Ident, Option<Vec<ast::TypeExpr>>) = {
