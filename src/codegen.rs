@@ -2,8 +2,8 @@
 
 use crate::diagnostics::line_column;
 use crate::typed::{
-    BinaryOp, Block, CompareOp, Expr, ExprKind, For, Function, If, LocalId, PrintPart, Program,
-    Stmt, Type,
+    BinaryOp, Block, CompareOp, Expr, ExprKind, For, Function, If, LocalId, Match, Pattern,
+    PrintPart, Program, Stmt, Type,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -17,6 +17,7 @@ declare void @cobblr_print_text(ptr, i64)
 declare void @cobblr_print_int(i64)
 declare void @cobblr_print_bool(i1 zeroext)
 declare void @cobblr_print_float(double)
+declare void @cobblr_print_f32(float)
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
 
@@ -53,6 +54,7 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
                 "declare {{ {ty}, i1 }} @llvm.{op}.with.overflow.{ty}({ty}, {ty})\n"
             );
         }
+        out += &format!("declare {ty} @llvm.fptosi.sat.{ty}.f32(float)\n");
         out += &format!("declare {ty} @llvm.fptosi.sat.{ty}.f64(double)\n");
     }
     out.push('\n');
@@ -108,6 +110,11 @@ impl<'a> Codegen<'a> {
 
         let mut params = Vec::new();
         for &(id, ty) in &function.params {
+            // A unit parameter has nothing to pass, so LLVM never sees it.
+            if !ty.is_value() {
+                self.locals.insert(id, Storage::Value(String::new()));
+                continue;
+            }
             let value = format!("%p{}", id.0);
             params.push(format!("{} {}", llvm_type(ty), value));
             self.locals.insert(id, Storage::Value(value));
@@ -313,6 +320,79 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Try the arms in order: test the pattern, then the guard, and on failure
+    /// go on to the next arm. LLVM turns a chain of equality tests into a
+    /// `switch` when that is better.
+    fn match_expr(&mut self, m: &Match, ty: Type) -> String {
+        let value = self.expr(&m.value);
+        self.locals.insert(m.local, Storage::Value(value.clone()));
+        let id = self.fresh();
+        let end = format!("endmatch{id}");
+        let mut incoming = Vec::new();
+        for (i, arm) in m.arms.iter().enumerate() {
+            let next = format!("arm{id}.{}", i + 1);
+            let body = format!("body{id}.{i}");
+            let test = self.pattern_test(&arm.pattern, m.value.ty, &value);
+            self.bind(&arm.pattern, &value);
+
+            let after_test = match &arm.guard {
+                Some(_) => format!("guard{id}.{i}"),
+                None => body.clone(),
+            };
+            match test {
+                Some(matched) => self.branch(&matched, &after_test, &next),
+                None => self.jump(&after_test),
+            }
+            if let Some(guard) = &arm.guard {
+                self.start(&after_test);
+                let passed = self.expr(guard);
+                self.branch(&passed, &body, &next);
+            }
+
+            self.start(&body);
+            let value = self.block(&arm.body);
+            incoming.push(format!("[ {value}, %{} ]", self.label));
+            self.jump(&end);
+            self.start(&next);
+        }
+        // The type checker made sure that an arm matches.
+        self.line("unreachable");
+
+        self.start(&end);
+        if ty.is_value() {
+            self.assign(&format!("phi {} {}", llvm_type(ty), incoming.join(", ")))
+        } else {
+            String::new()
+        }
+    }
+
+    /// An i1 that is true if the pattern matches, or `None` if it always does.
+    fn pattern_test(&mut self, pattern: &Pattern, ty: Type, value: &str) -> Option<String> {
+        match pattern {
+            Pattern::Wildcard | Pattern::Bind(_) => None,
+            Pattern::Int(n) => Some(self.assign(&format!("icmp eq {} {value}, {n}", llvm_type(ty)))),
+            Pattern::Bool(true) => Some(value.to_string()),
+            Pattern::Bool(false) => Some(self.assign(&format!("xor i1 {value}, true"))),
+            Pattern::Or(alternatives) => {
+                let mut any: Option<String> = None;
+                for alternative in alternatives {
+                    let matched = self.pattern_test(alternative, ty, value)?;
+                    any = Some(match any {
+                        Some(before) => self.assign(&format!("or i1 {before}, {matched}")),
+                        None => matched,
+                    });
+                }
+                any
+            }
+        }
+    }
+
+    fn bind(&mut self, pattern: &Pattern, value: &str) {
+        if let Pattern::Bind(local) = pattern {
+            self.locals.insert(*local, Storage::Value(value.to_string()));
+        }
+    }
+
     /// `&&` and `||` only evaluate the right side if the left does not decide.
     fn logical(&mut self, l: &Expr, r: &Expr, is_and: bool) -> String {
         let id = self.fresh();
@@ -391,24 +471,27 @@ impl<'a> Codegen<'a> {
             // write the bits of the double in hex instead.
             ExprKind::Float(f) => format!("0x{:016X}", f.to_bits()),
             ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Unit => String::new(),
             ExprKind::Local(id) => match self.locals[id].clone() {
                 Storage::Value(value) => value,
                 Storage::Slot(slot) => self.assign(&format!("load {ty}, ptr {slot}")),
             },
+            // All ones: flips every bit, and for an i1 is `true`.
             ExprKind::Not(inner) => {
                 let value = self.expr(inner);
-                self.assign(&format!("xor i1 {value}, true"))
+                self.assign(&format!("xor {ty} {value}, -1"))
             }
             ExprKind::And(l, r) => self.logical(l, r, true),
             ExprKind::Or(l, r) => self.logical(l, r, false),
             ExprKind::If(s) => self.if_else(s, expr.ty),
+            ExprKind::Match(m) => self.match_expr(m, expr.ty),
             ExprKind::Compare(op, l, r) => {
                 // If one side is never reached, the other has the type.
                 let operand = if l.ty == Type::Never { r.ty } else { l.ty };
                 let ty = llvm_type(operand);
                 let l = self.expr(l);
                 let r = self.expr(r);
-                if operand == Type::Float64 {
+                if operand.is_float() {
                     self.assign(&format!("fcmp {} {ty} {l}, {r}", float_condition(*op)))
                 } else {
                     self.assign(&format!("icmp {} {ty} {l}, {r}", condition(*op)))
@@ -416,8 +499,8 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Neg(inner) => {
                 let value = self.expr(inner);
-                if expr.ty == Type::Float64 {
-                    self.assign(&format!("fneg double {value}"))
+                if expr.ty.is_float() {
+                    self.assign(&format!("fneg {ty} {value}"))
                 } else {
                     self.overflowing("ssub", ty, "0", &value, expr)
                 }
@@ -425,7 +508,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Binary(op, l, r) => {
                 let l = self.expr(l);
                 let r = self.expr(r);
-                if expr.ty == Type::Float64 {
+                if expr.ty.is_float() {
                     // Floats do not overflow or trap: 1.0 / 0.0 is inf.
                     let op = match op {
                         BinaryOp::Add => "fadd",
@@ -433,8 +516,9 @@ impl<'a> Codegen<'a> {
                         BinaryOp::Mul => "fmul",
                         BinaryOp::Div => "fdiv",
                         BinaryOp::Mod => "frem",
+                        _ => unreachable!("the type checker rejects bitwise operators on floats"),
                     };
-                    return self.assign(&format!("{op} double {l}, {r}"));
+                    return self.assign(&format!("{op} {ty} {l}, {r}"));
                 }
                 match op {
                     BinaryOp::Add => self.overflowing("sadd", ty, &l, &r, expr),
@@ -442,30 +526,44 @@ impl<'a> Codegen<'a> {
                     BinaryOp::Mul => self.overflowing("smul", ty, &l, &r, expr),
                     BinaryOp::Div => self.division("sdiv", &l, &r, expr),
                     BinaryOp::Mod => self.division("srem", &l, &r, expr),
+                    BinaryOp::BitAnd => self.assign(&format!("and {ty} {l}, {r}")),
+                    BinaryOp::BitOr => self.assign(&format!("or {ty} {l}, {r}")),
+                    BinaryOp::BitXor => self.assign(&format!("xor {ty} {l}, {r}")),
+                    BinaryOp::Shl => self.shift("shl", &l, &r, expr),
+                    BinaryOp::Shr => self.shift("ashr", &l, &r, expr),
                 }
             }
             ExprKind::Cast(inner) => {
                 let value = self.expr(inner);
-                match (inner.ty, expr.ty) {
-                    (Type::Int32, Type::Int64) => self.assign(&format!("sext i32 {value} to i64")),
-                    (Type::Int64, Type::Int32) => self.assign(&format!("trunc i64 {value} to i32")),
-                    (from, Type::Float64) if from.is_int() => {
-                        self.assign(&format!("sitofp {} {value} to double", llvm_type(from)))
-                    }
+                let from = llvm_type(inner.ty);
+                let instruction = match (inner.ty, expr.ty) {
+                    (a, b) if a == b || a == Type::Never => return value,
+                    (Type::Int32, Type::Int64) => "sext",
+                    (Type::Int64, Type::Int32) => "trunc",
+                    (Type::Float32, Type::Float64) => "fpext",
+                    (Type::Float64, Type::Float32) => "fptrunc",
+                    (a, b) if a.is_int() && b.is_float() => "sitofp",
                     // Plain fptosi is poison for NaN and out-of-range values;
                     // the saturating form gives 0 and the nearest limit, as Rust does.
-                    (Type::Float64, to) if to.is_int() => self.assign(&format!(
-                        "call {ty} @llvm.fptosi.sat.{ty}.f64(double {value})"
-                    )),
-                    _ => value,
-                }
+                    (a, _) => {
+                        let suffix = if a == Type::Float32 { "f32" } else { "f64" };
+                        return self.assign(&format!(
+                            "call {ty} @llvm.fptosi.sat.{ty}.{suffix}({from} {value})"
+                        ));
+                    }
+                };
+                self.assign(&format!("{instruction} {from} {value} to {ty}"))
             }
             ExprKind::Call(id, args) => {
                 let callee = &self.program.functions[id.0];
+                // Unit arguments are still evaluated, for their effects.
                 let args: Vec<String> = args
                     .iter()
                     .zip(&callee.params)
-                    .map(|(a, &(_, ty))| format!("{} {}", llvm_type(ty), self.expr(a)))
+                    .filter_map(|(a, &(_, ty))| {
+                        let value = self.expr(a);
+                        ty.is_value().then(|| format!("{} {}", llvm_type(ty), value))
+                    })
                     .collect();
                 let call = format!("call {} {}({})", ty, symbol(callee), args.join(", "));
                 if expr.ty == Type::Unit {
@@ -474,6 +572,11 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.assign(&call)
                 }
+            }
+            ExprKind::Let(local, value, body) => {
+                let value = self.expr(value);
+                self.locals.insert(*local, Storage::Value(value));
+                self.expr(body)
             }
             ExprKind::Print(parts) => {
                 // Evaluate everything first, so a panic prints none of it.
@@ -516,6 +619,7 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("call void @cobblr_print_int(i64 {value})"));
             }
             Type::Int64 => self.line(&format!("call void @cobblr_print_int(i64 {value})")),
+            Type::Float32 => self.line(&format!("call void @cobblr_print_f32(float {value})")),
             Type::Float64 => self.line(&format!("call void @cobblr_print_float(double {value})")),
             Type::Bool => self.line(&format!(
                 "call void @cobblr_print_bool(i1 zeroext {value})"
@@ -548,6 +652,19 @@ impl<'a> Codegen<'a> {
         let is_neg1 = self.assign(&format!("icmp eq {ty} {r}, -1"));
         let overflow = self.assign(&format!("and i1 {is_min}, {is_neg1}"));
         self.panic_if(&overflow, "integer overflow", at);
+        self.assign(&format!("{op} {ty} {l}, {r}"))
+    }
+
+    /// Shifting by the width or more, or by a negative amount, is poison in
+    /// LLVM. One unsigned comparison catches both, as a negative is huge.
+    fn shift(&mut self, op: &str, l: &str, r: &str, at: &Expr) -> String {
+        let ty = llvm_type(at.ty);
+        let bits = match at.ty {
+            Type::Int32 => 32,
+            _ => 64,
+        };
+        let out_of_range = self.assign(&format!("icmp uge {ty} {r}, {bits}"));
+        self.panic_if(&out_of_range, "shift amount out of range", at);
         self.assign(&format!("{op} {ty} {l}, {r}"))
     }
 
@@ -612,6 +729,7 @@ fn llvm_type(ty: Type) -> &'static str {
     match ty {
         Type::Int32 => "i32",
         Type::Int64 => "i64",
+        Type::Float32 => "float",
         Type::Float64 => "double",
         Type::Bool => "i1",
         Type::Unit => "void",

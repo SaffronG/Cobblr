@@ -38,12 +38,6 @@ error[E0212]: cannot use `..` on `f64`
 5 |     for i in 0.0..3.0 { }
   |                   ^^^ this is `f64`
 
-error[E0301]: 32-bit floats are not supported yet
- --> floats.cblr:6:12
-  |
-6 |     let d: f32 = 1.5;
-  |            ^^^ cannot be compiled yet
-
 error[E0212]: cannot convert `bool` to `f64`
  --> floats.cblr:7:13
   |
@@ -58,4 +52,4 @@ error[E0214]: expected `i64`, found `f64`
   |
   = help: convert it with `as i64`
 
-8 errors in floats.cblr
+7 errors in floats.cblr

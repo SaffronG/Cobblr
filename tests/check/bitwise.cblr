@@ -1,0 +1,8 @@
+fn main() {
+    let a = 1.5 & 2.5;
+    let b = !2.5;
+    let c = true << 1;
+    let x: i32 = 1;
+    let y: int = 2;
+    let d = x | y;
+}

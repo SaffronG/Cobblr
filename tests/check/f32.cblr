@@ -1,0 +1,8 @@
+fn main() {
+    let a: f32 = 1.5;
+    let b: f64 = 2.5;
+    let c = a + b;
+    let d: f32 = 1e300;
+    let e: f32 = 1;
+    let f = a << 1;
+}

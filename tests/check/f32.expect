@@ -1,0 +1,35 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0214]: expected `f32`, found `f64`
+ --> f32.cblr:4:17
+  |
+4 |     let c = a + b;
+  |                 ^ this is `f64`
+  |
+  = help: convert it with `as f32`
+
+error[E0213]: `1e300` does not fit in `f32`
+ --> f32.cblr:5:18
+  |
+5 |     let d: f32 = 1e300;
+  |                  ^^^^^ out of range
+  |
+  = note: `f32` holds up to about 3.4028235e38
+
+error[E0214]: expected `f32`, found `i64`
+ --> f32.cblr:6:18
+  |
+6 |     let e: f32 = 1;
+  |                  ^ this is `i64`
+  |
+  = help: write `1.0` for a float
+
+error[E0212]: cannot use `<<` on `f32`
+ --> f32.cblr:7:13
+  |
+7 |     let f = a << 1;
+  |             ^ this is `f32`
+
+4 errors in f32.cblr

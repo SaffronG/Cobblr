@@ -10,6 +10,7 @@ use std::ops::Range;
 pub enum Type {
     Int32,
     Int64,
+    Float32,
     Float64,
     Bool,
     Unit,
@@ -27,9 +28,13 @@ impl Type {
         matches!(self, Type::Int32 | Type::Int64)
     }
 
+    pub fn is_float(self) -> bool {
+        matches!(self, Type::Float32 | Type::Float64)
+    }
+
     /// Whether arithmetic works on it.
     pub fn is_number(self) -> bool {
-        self.is_int() || self == Type::Float64
+        self.is_int() || self.is_float()
     }
 
     /// Whether the type has values that exist at run time.
@@ -43,6 +48,7 @@ impl fmt::Display for Type {
         f.write_str(match self {
             Type::Int32 => "i32",
             Type::Int64 => "i64",
+            Type::Float32 => "f32",
             Type::Float64 => "f64",
             Type::Bool => "bool",
             Type::Unit => "()",
@@ -122,10 +128,14 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
+    /// An f32 holds the value rounded to f32.
     Float(f64),
     Bool(bool),
+    /// `()`, which has no value at run time.
+    Unit,
     Local(LocalId),
     Neg(Box<Expr>),
+    /// Logical on `bool`, bitwise on integers.
     Not(Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Compare(CompareOp, Box<Expr>, Box<Expr>),
@@ -133,9 +143,12 @@ pub enum ExprKind {
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     If(Box<If>),
+    Match(Box<Match>),
     /// Converts between number types.
     Cast(Box<Expr>),
     Call(FnId, Vec<Expr>),
+    /// Evaluates the value, names it, then evaluates the body.
+    Let(LocalId, Box<Expr>, Box<Expr>),
     Print(Vec<PrintPart>),
     /// Paired with `Type::Error`.
     Error,
@@ -148,6 +161,33 @@ pub struct If {
     pub else_block: Option<Block>,
 }
 
+/// The value is evaluated once, into `local`, and the arms are tried in order.
+/// The type checker has made sure that one of them matches.
+#[derive(Debug, Clone)]
+pub struct Match {
+    pub value: Expr,
+    pub local: LocalId,
+    pub arms: Vec<Arm>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    /// `_`, and `()`, which is the only unit value.
+    Wildcard,
+    /// A name, which matches anything and holds the value in the arm.
+    Bind(LocalId),
+    Int(i64),
+    Bool(bool),
+    Or(Vec<Pattern>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
     Add,
@@ -155,6 +195,22 @@ pub enum BinaryOp {
     Mul,
     Div,
     Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    /// Arithmetic: the sign bit is copied in.
+    Shr,
+}
+
+impl BinaryOp {
+    /// Whether it works on the bits, and so only on integers.
+    pub fn is_bitwise(self) -> bool {
+        matches!(
+            self,
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr
+        )
+    }
 }
 
 impl fmt::Display for BinaryOp {
@@ -165,6 +221,11 @@ impl fmt::Display for BinaryOp {
             BinaryOp::Mul => "*",
             BinaryOp::Div => "/",
             BinaryOp::Mod => "%",
+            BinaryOp::BitAnd => "&",
+            BinaryOp::BitOr => "|",
+            BinaryOp::BitXor => "^",
+            BinaryOp::Shl => "<<",
+            BinaryOp::Shr => ">>",
         })
     }
 }

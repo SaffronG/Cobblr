@@ -1,0 +1,91 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0219]: `match` does not cover every value
+ --> match.cblr:7:19
+  |
+7 |     let a = match n { 0 => 1, 1 => 2 };
+  |                   ^ `2` and others are not matched
+  |
+  = help: add an arm for the rest: `_ => ...`
+
+error[E0219]: `match` does not cover every value
+ --> match.cblr:8:19
+  |
+8 |     let c = match b { true => 1 };
+  |                   ^ `false` is not matched
+  |
+  = help: add an arm for the rest: `_ => ...`
+
+error[E0219]: `match` does not cover every value
+ --> match.cblr:9:19
+  |
+9 |     let d = match n { x if x > 0 => 1, 0 => 2 };
+  |                   ^ `1` and others are not matched
+  |
+  = note: arms with an `if` guard may not match, so they do not count
+  = help: add an arm for the rest: `_ => ...`
+
+error[E0220]: unreachable pattern
+  --> match.cblr:12:31
+   |
+12 |     let e = match n { _ => 1, 0 => 2 };
+   |                               ^ earlier arms match everything this does
+   |
+   = help: remove it, or move it before the arm that matches it
+
+error[E0220]: unreachable pattern
+  --> match.cblr:13:46
+   |
+13 |     let g = match b { true => 1, false => 2, _ => 3 };
+   |                                              ^ earlier arms match everything this does
+   |
+   = help: remove it, or move it before the arm that matches it
+
+error[E0220]: unreachable pattern
+  --> match.cblr:14:35
+   |
+14 |     let h = match n { 1 | 2 => 1, 2 | 3 => 2, _ => 3 };
+   |                                   ^ earlier arms match everything this does
+   |
+   = help: remove it, or move it before the arm that matches it
+
+error[E0214]: expected `bool`, found `i64`
+  --> match.cblr:17:23
+   |
+17 |     let i = match b { 1 => 1, _ => 2 };
+   |                       ^ this is `i64`
+   |
+   = note: the pattern is an integer
+
+error[E0214]: expected `i64`, found `bool`
+  --> match.cblr:18:23
+   |
+18 |     let j = match n { true => 1, _ => 2 };
+   |                       ^^^^ this is `bool`
+
+error[E0218]: a float cannot be a pattern
+  --> match.cblr:19:23
+   |
+19 |     let k = match f { 1.5 => 1, _ => 2 };
+   |                       ^^^ float pattern
+   |
+   = note: floats are rarely exactly equal, and NaN equals nothing
+   = help: use a guard instead: `x if x == 1.5 =>`
+
+error[E0214]: expected `bool`, found `i64`
+  --> match.cblr:20:28
+   |
+20 |     let l = match n { 0 => 1, _ => true };
+   |                            ^ this is `i64`
+
+error[E0213]: `3000000000` does not fit in `i32`
+  --> match.cblr:22:23
+   |
+22 |     let m = match x { 3000000000 => 1, _ => 2 };
+   |                       ^^^^^^^^^^ out of range
+   |
+   = note: `i32` holds -2147483648 to 2147483647
+
+11 errors in match.cblr

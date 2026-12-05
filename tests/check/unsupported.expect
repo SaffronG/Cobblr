@@ -3,63 +3,45 @@ exit: 1
 
 --- stderr
 error[E0301]: string values are not supported yet
- --> unsupported.cblr:3:13
+ --> unsupported.cblr:2:13
   |
-3 |     let b = "text";
+2 |     let b = "text";
   |             ^^^^^^ cannot be compiled yet
 
 error[E0301]: arrays are not supported yet
- --> unsupported.cblr:4:13
+ --> unsupported.cblr:3:13
   |
-4 |     let c = [1, 2];
+3 |     let c = [1, 2];
   |             ^^^^^^ cannot be compiled yet
 
 error[E0301]: tuples are not supported yet
- --> unsupported.cblr:5:13
+ --> unsupported.cblr:4:13
   |
-5 |     let d = (1, 2);
+4 |     let d = (1, 2);
   |             ^^^^^^ cannot be compiled yet
 
 error[E0301]: closures are not supported yet
- --> unsupported.cblr:6:13
+ --> unsupported.cblr:5:13
   |
-6 |     let e = |x| x end;
+5 |     let e = |x| x end;
   |             ^^^^^^^^^ cannot be compiled yet
 
-error[E0301]: bitwise operators are not supported yet
- --> unsupported.cblr:7:13
-  |
-7 |     let f = 1 & 2;
-  |             ^^^^^ cannot be compiled yet
-
-error[E0301]: bitwise operators are not supported yet
- --> unsupported.cblr:8:13
-  |
-8 |     let g = 1 << 2;
-  |             ^^^^^^ cannot be compiled yet
-
 error[E0301]: string values are not supported yet
- --> unsupported.cblr:9:13
+ --> unsupported.cblr:6:13
   |
-9 |     let h = "a" ++ "b";
+6 |     let h = "a" ++ "b";
   |             ^^^^^^^^^^ cannot be compiled yet
 
-error[E0301]: pipes are not supported yet
-  --> unsupported.cblr:10:13
-   |
-10 |     let i = 1 |> main;
-   |             ^^^^^^^^^ cannot be compiled yet
+error[E0301]: `Option` and `Result` are not supported yet
+ --> unsupported.cblr:7:13
+  |
+7 |     let i = Some(1);
+  |             ^^^^^^^ cannot be compiled yet
 
-error[E0301]: `match` expressions are not supported yet
-  --> unsupported.cblr:11:5
-   |
-11 |     match a { _ => 1 };
-   |     ^^^^^^^^^^^^^^^^^^ cannot be compiled yet
+error[E0301]: tuples are not supported yet
+ --> unsupported.cblr:8:23
+  |
+8 |     let j = match 1 { (1, 2) => 1, _ => 2 };
+  |                       ^^^^^^ cannot be compiled yet
 
-error[E0301]: `match` expressions are not supported yet
-  --> unsupported.cblr:12:5
-   |
-12 |     match a { _ => 1 }
-   |     ^^^^^^^^^^^^^^^^^^ cannot be compiled yet
-
-10 errors in unsupported.cblr
+7 errors in unsupported.cblr

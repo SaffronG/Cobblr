@@ -15,12 +15,6 @@ error[E0212]: cannot use `-` on `bool`
   |              ^^^^ this is `bool`
 
 error[E0214]: expected `bool`, found `i64`
- --> booleans.cblr:5:14
-  |
-5 |     let c = !1;
-  |              ^ this is `i64`
-
-error[E0214]: expected `bool`, found `i64`
  --> booleans.cblr:6:13
   |
 6 |     let d = 1 && true;
@@ -124,4 +118,4 @@ error[E0212]: cannot print `()`
 21 |     println("{}", unit());
    |                   ^^^^^^ has no value
 
-19 errors in booleans.cblr
+18 errors in booleans.cblr

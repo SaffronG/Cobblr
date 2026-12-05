@@ -100,6 +100,13 @@ impl TcEnv {
         id
     }
 
+    /// A local with no name, for values the compiler itself introduces.
+    fn fresh_local(&mut self) -> LocalId {
+        let id = LocalId(self.next_local);
+        self.next_local += 1;
+        id
+    }
+
     fn lookup(&self, name: &str) -> Option<Local> {
         self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
@@ -196,13 +203,7 @@ impl TcEnv {
             return Type::Error;
         }
         match &param.ty {
-            Some(ty) => match self.resolve_type(ty) {
-                Type::Unit => {
-                    self.unsupported("unit parameters", ty.span.clone());
-                    Type::Error
-                }
-                ty => ty,
-            },
+            Some(ty) => self.resolve_type(ty),
             None => {
                 self.error(
                     Diagnostic::error(
@@ -221,6 +222,7 @@ impl TcEnv {
         let what = match &ty.kind {
             TypeKind::Int32 => return Type::Int32,
             TypeKind::Int64 => return Type::Int64,
+            TypeKind::Float32 => return Type::Float32,
             TypeKind::Float64 => return Type::Float64,
             TypeKind::Bool => return Type::Bool,
             TypeKind::Tuple(items) if items.is_empty() => return Type::Unit,
@@ -235,7 +237,6 @@ impl TcEnv {
                 self.error(error);
                 return Type::Error;
             }
-            TypeKind::Float32 => "32-bit floats",
             TypeKind::String | TypeKind::BStr => "string values",
             TypeKind::Generic(..) => "generic types",
             TypeKind::Reference(_) | TypeKind::MutableReference(_) => "references",
@@ -413,9 +414,14 @@ fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt) -> (Option<typed::Stmt>, bool) 
             }
             (Some(typed::Stmt::Continue), true)
         }
-        StmtKind::Match(_) => {
-            env.unsupported("`match` statements", span);
-            (None, false)
+        // A `match` used as a statement, so its arms have no value.
+        StmtKind::Match(e) => {
+            let e = match &e.kind {
+                ExprKind::Match { value, arms } => check_match(env, value, arms, Some(Type::Unit), span),
+                _ => infer_expr(env, e),
+            };
+            let diverges = e.ty == Type::Never;
+            (Some(typed::Stmt::Expr(e)), diverges)
         }
     }
 }
@@ -459,7 +465,7 @@ fn check_for(
     // A range counts, so it needs integers.
     let (start, end) = infer_operands(env, start, end, |env, e| {
         let found = infer_operand(env, e, symbol);
-        if found.ty == Type::Float64 {
+        if found.ty.is_float() {
             return reject_operand(env, found, symbol);
         }
         found
@@ -610,15 +616,40 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: Type) -> typed::Expr 
     if let ExprKind::If(s) = &expr.kind {
         return check_if(env, s, Some(expected), expr.span.clone());
     }
-    if expected.is_int() {
-        if let Some(value) = literal(expr) {
+    if let ExprKind::Match { value, arms } = &expr.kind {
+        return check_match(env, value, arms, Some(expected), expr.span.clone());
+    }
+    // Literals take the expected type, and so do operands of operators that
+    // give their operands' type, so `let x: f32 = 2.0 * 1.5;` is all f32.
+    if expected.is_number() {
+        if let Some(value) = literal(expr).filter(|_| expected.is_int()) {
             return check_literal(env, value, expected, expr.span.clone());
+        }
+        if let Some(value) = float_literal(expr).filter(|_| expected.is_float()) {
+            if expected == Type::Float32 && (value as f32).is_infinite() {
+                env.error(
+                    Diagnostic::error("E0213", format!("`{:e}` does not fit in `f32`", value))
+                        .primary(expr.span.clone(), "out of range")
+                        .note(format!("`f32` holds up to about {:e}", f32::MAX)),
+                );
+                return error_expr(expr.span.clone());
+            }
+            return float_expr(value, expected, expr.span.clone());
         }
         if let ExprKind::Neg(inner) = &expr.kind {
             let inner = check_expr(env, inner, expected);
             return neg(inner, expr.span.clone());
         }
-        if let Some((op, l, r)) = arithmetic(expr) {
+        // So that `let x: i32 = !0;` makes the 0 an i32.
+        if let ExprKind::Not(inner) = &expr.kind {
+            if expected.is_int() {
+                let inner = check_expr(env, inner, expected);
+                return not(inner, expr.span.clone());
+            }
+        }
+        // Bitwise operators on a float are reported by `infer_expr`.
+        let pushes = |op: &BinaryOp| expected.is_int() || !op.is_bitwise();
+        if let Some((op, l, r)) = arithmetic(expr).filter(|(op, ..)| pushes(op)) {
             let l = check_expr(env, l, expected);
             let r = check_expr(env, r, expected);
             return binary(op, l, r, expected, expr.span.clone());
@@ -628,7 +659,7 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: Type) -> typed::Expr 
     let found = infer_expr(env, expr);
     if !compatible(found.ty, expected) {
         let mut error = mismatch(expected, found.ty, expr.span.clone());
-        if let Some(n) = literal(expr).filter(|_| expected == Type::Float64) {
+        if let Some(n) = literal(expr).filter(|_| expected.is_float()) {
             error = error.help(format!("write `{}.0` for a float", n));
         } else if found.ty.is_number() && expected.is_number() {
             error = error.help(format!("convert it with `as {}`", expected));
@@ -649,7 +680,13 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
     }
     if let Some((op, l, r)) = arithmetic(expr) {
         let symbol = op.to_string();
-        let (l, r) = infer_operands(env, l, r, |env, e| infer_operand(env, e, &symbol));
+        let (l, r) = infer_operands(env, l, r, |env, e| {
+            let found = infer_operand(env, e, &symbol);
+            if op.is_bitwise() && found.ty.is_float() {
+                return reject_operand(env, found, &symbol);
+            }
+            found
+        });
         let ty = join(l.ty, r.ty);
         return binary(op, l, r, ty, span);
     }
@@ -688,7 +725,9 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
             };
         }
         ExprKind::Call(callee, args) => return infer_call(env, callee, args, span),
+        ExprKind::Pipe(value, target) => return infer_pipe(env, value, target, span),
         ExprKind::If(s) => return check_if(env, s, None, span),
+        ExprKind::Match { value, arms } => return check_match(env, value, arms, None, span),
         ExprKind::Bool(b) => {
             return typed::Expr {
                 kind: typed::ExprKind::Bool(*b),
@@ -697,12 +736,11 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
             }
         }
         ExprKind::Not(inner) => {
-            let inner = Box::new(check_expr(env, inner, Type::Bool));
-            return typed::Expr {
-                kind: typed::ExprKind::Not(inner),
-                ty: Type::Bool,
-                span,
-            };
+            let inner = infer_expr(env, inner);
+            if !(inner.ty.is_int() || inner.ty == Type::Bool) {
+                return require_bool_or_int(env, inner, "!");
+            }
+            return not(inner, span);
         }
         ExprKind::LogicalAnd(l, r) | ExprKind::LogicalOr(l, r) => {
             let l = Box::new(check_expr(env, l, Type::Bool));
@@ -718,19 +756,18 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
             };
         }
         // Integer literals were handled above.
-        ExprKind::Number(ast::Number::Float64(f)) => {
+        ExprKind::Number(ast::Number::Float64(f)) => return float_expr(*f, Type::Float64, span),
+        ExprKind::Tuple(items) if items.is_empty() => {
             return typed::Expr {
-                kind: typed::ExprKind::Float(*f),
-                ty: Type::Float64,
+                kind: typed::ExprKind::Unit,
+                ty: Type::Unit,
                 span,
             }
         }
-        ExprKind::Tuple(items) if items.is_empty() => "unit values",
         ExprKind::String(_) => "string values",
         ExprKind::Deref(_) | ExprKind::Reference(_) | ExprKind::MutReference(_) => "references",
         ExprKind::Await(_) => "async functions",
         ExprKind::Try(_) | ExprKind::Variant(..) => "`Option` and `Result`",
-        ExprKind::Match { .. } => "`match` expressions",
         ExprKind::Tuple(_) | ExprKind::TupleIndex(..) => "tuples",
         ExprKind::Array(_) | ExprKind::Index(..) => "arrays",
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
@@ -738,7 +775,6 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::FieldAccess(..) | ExprKind::AssocCall(..) => "`::` paths",
         ExprKind::MethodCall(..) => "methods",
         ExprKind::Closure(..) => "closures",
-        ExprKind::Pipe(..) => "pipes",
         ExprKind::Concat(..) => "string values",
         _ => "bitwise operators",
     };
@@ -814,6 +850,248 @@ fn check_if(
         })),
         ty,
         span,
+    }
+}
+
+/// Check a `match`, with each arm's body against `expected` if there is one.
+fn check_match(
+    env: &mut TcEnv,
+    value: &ast::Expr,
+    arms: &[ast::MatchArm],
+    expected: Option<Type>,
+    span: Span,
+) -> typed::Expr {
+    let value = infer_expr(env, value);
+    let scrutinee = value.ty;
+
+    // With nothing expected, the first arm decides the type, unless it is
+    // only literals: the same rule as for `if`. Check that arm first.
+    let first = match expected {
+        Some(_) => 0,
+        None => arms.iter().position(|a| !literal_block(&a.body)).unwrap_or(0),
+    };
+    let order = (first..arms.len()).chain(0..first);
+    let mut reference = expected;
+    let mut checked: Vec<Option<(typed::Arm, bool)>> = vec![None; arms.len()];
+    for i in order {
+        let arm = &arms[i];
+        env.push_scope();
+        let pattern = check_pattern(env, &arm.pattern, scrutinee);
+        let guard = arm.guard.as_ref().map(|g| check_expr(env, g, Type::Bool));
+        let body = match (expected, reference) {
+            (Some(expected), _) => check_branch(env, &arm.body, expected),
+            (None, Some(first)) => check_other_branch(env, &arm.body, first),
+            (None, None) => check_block(env, &arm.body, None),
+        };
+        env.drop_scope();
+        // A later arm decides the type if this one never finishes.
+        if !matches!(reference, Some(t) if t != Type::Never && t != Type::Error) {
+            reference = Some(body.ty);
+        }
+        let ok = pattern.is_some();
+        let pattern = pattern.unwrap_or(typed::Pattern::Wildcard);
+        checked[i] = Some((typed::Arm { pattern, guard, body }, ok));
+    }
+    let checked: Vec<(typed::Arm, bool)> = checked.into_iter().flatten().collect();
+
+    if checked.iter().all(|(_, ok)| *ok) && !matches!(scrutinee, Type::Error | Type::Never) {
+        check_coverage(env, arms, scrutinee, &value.span);
+    }
+
+    let arms: Vec<typed::Arm> = checked.into_iter().map(|(arm, _)| arm).collect();
+    let ty = arms.iter().fold(Type::Never, |ty, arm| join(ty, arm.body.ty));
+    // An error in an arm has been reported; a statement has no value anyway.
+    let ty = match expected {
+        Some(expected) if ty != Type::Never => expected,
+        _ => ty,
+    };
+    typed::Expr {
+        kind: typed::ExprKind::Match(Box::new(typed::Match {
+            value,
+            local: env.fresh_local(),
+            arms,
+        })),
+        ty,
+        span,
+    }
+}
+
+/// Check a pattern against the type of the value it is matched with, and
+/// declare its names. `None` if it has an error, which has been reported.
+fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: Type) -> Option<typed::Pattern> {
+    use ast::PatternKind as P;
+    let span = pattern.span.clone();
+    // Literals are fine against a value that already had an error.
+    let unknown = matches!(ty, Type::Error | Type::Never);
+    let what = match &pattern.kind {
+        P::Wildcard => return Some(typed::Pattern::Wildcard),
+        P::Path(ast::PathExpr::Single(name)) => {
+            let id = env.push_name(&name.kind, ty, false, name.span.clone());
+            return Some(typed::Pattern::Bind(id));
+        }
+        P::Number(ast::Number::Float64(f)) => {
+            env.error(
+                Diagnostic::error("E0218", "a float cannot be a pattern")
+                    .primary(span, "float pattern")
+                    .note("floats are rarely exactly equal, and NaN equals nothing")
+                    .help(format!("use a guard instead: `x if x == {:?} =>`", f)),
+            );
+            return None;
+        }
+        P::Number(n) => {
+            let n = match n {
+                ast::Number::Int32(n) => i64::from(*n),
+                ast::Number::Int64(n) => *n,
+                ast::Number::Float64(_) => unreachable!(),
+            };
+            if !(ty.is_int() || unknown) {
+                env.error(mismatch(ty, Type::Int64, span).note("the pattern is an integer"));
+                return None;
+            }
+            if ty == Type::Int32 && i32::try_from(n).is_err() {
+                check_literal(env, n, ty, span);
+                return None;
+            }
+            return Some(typed::Pattern::Int(n));
+        }
+        P::Bool(b) => {
+            if !(ty == Type::Bool || unknown) {
+                env.error(mismatch(ty, Type::Bool, span));
+                return None;
+            }
+            return Some(typed::Pattern::Bool(*b));
+        }
+        // `()` matches the only unit value.
+        P::Tuple(items) if items.is_empty() => {
+            if !(ty == Type::Unit || unknown) {
+                env.error(mismatch(ty, Type::Unit, span));
+                return None;
+            }
+            return Some(typed::Pattern::Wildcard);
+        }
+        P::Or(alternatives) => {
+            if let Some(name) = alternatives.iter().find(|a| matches!(a.kind, P::Path(ast::PathExpr::Single(_)))) {
+                env.unsupported("names in `|` patterns", name.span.clone());
+                return None;
+            }
+            let checked: Vec<_> = alternatives.iter().map(|a| check_pattern(env, a, ty)).collect();
+            return checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Or);
+        }
+        P::Some(_) | P::None => "`Option` and `Result`",
+        P::Variant(ast::PathExpr::Single(name), _)
+            if matches!(name.kind.as_str(), "Some" | "Ok" | "Err") =>
+        {
+            "`Option` and `Result`"
+        }
+        P::Path(_) | P::Variant(..) => "enums",
+        P::Tuple(_) => "tuples",
+        P::String(_) => "string values",
+        P::Expr(_) => "closures",
+    };
+    env.unsupported(what, span);
+    None
+}
+
+/// What one alternative of a pattern matches, for checking coverage.
+#[derive(Clone, Copy)]
+enum Matches {
+    Everything,
+    Int(i64),
+    Bool(bool),
+}
+
+fn alternatives(pattern: &ast::Pattern, out: &mut Vec<(Matches, Span)>) {
+    use ast::PatternKind as P;
+    let matches = match &pattern.kind {
+        P::Or(items) => return items.iter().for_each(|p| alternatives(p, out)),
+        P::Number(ast::Number::Int32(n)) => Matches::Int(i64::from(*n)),
+        P::Number(ast::Number::Int64(n)) => Matches::Int(*n),
+        P::Bool(b) => Matches::Bool(*b),
+        // `_`, a name, or `()`: the patterns have been checked.
+        _ => Matches::Everything,
+    };
+    out.push((matches, pattern.span.clone()));
+}
+
+/// The values matched by the arms so far, not counting arms with a guard,
+/// which may not match.
+#[derive(Default)]
+struct Coverage {
+    everything: bool,
+    ints: HashSet<i64>,
+    bools: [bool; 2],
+}
+
+impl Coverage {
+    fn covers(&self, m: Matches) -> bool {
+        self.everything
+            || match m {
+                Matches::Everything => false,
+                Matches::Int(n) => self.ints.contains(&n),
+                Matches::Bool(b) => self.bools[b as usize],
+            }
+    }
+
+    fn add(&mut self, m: Matches) {
+        match m {
+            Matches::Everything => self.everything = true,
+            Matches::Int(n) => {
+                self.ints.insert(n);
+            }
+            Matches::Bool(b) => {
+                self.bools[b as usize] = true;
+                self.everything |= self.bools == [true, true];
+            }
+        }
+    }
+
+    /// A value that is not covered, to show in the error.
+    fn missing(&self, ty: Type) -> String {
+        match ty {
+            Type::Bool if !self.bools[0] => "false".to_string(),
+            Type::Bool => "true".to_string(),
+            ty if ty.is_int() => {
+                let n = (0..).find(|n| !self.ints.contains(n)).unwrap_or(0);
+                format!("`{}` and others", n)
+            }
+            _ => "some values".to_string(),
+        }
+    }
+}
+
+/// Every value must match an arm, and every pattern must be able to match
+/// something an earlier arm does not.
+fn check_coverage(env: &mut TcEnv, arms: &[ast::MatchArm], ty: Type, value: &Span) {
+    let mut coverage = Coverage::default();
+    for arm in arms {
+        let mut alts = Vec::new();
+        alternatives(&arm.pattern, &mut alts);
+        for &(m, ref span) in &alts {
+            if coverage.covers(m) {
+                env.error(
+                    Diagnostic::error("E0220", "unreachable pattern")
+                        .primary(span.clone(), "earlier arms match everything this does")
+                        .help("remove it, or move it before the arm that matches it"),
+                );
+            }
+        }
+        if arm.guard.is_none() {
+            alts.into_iter().for_each(|(m, _)| coverage.add(m));
+        }
+    }
+    if !coverage.everything {
+        let missing = coverage.missing(ty);
+        let missing = if ty == Type::Bool {
+            format!("`{}` is", missing)
+        } else {
+            format!("{} are", missing)
+        };
+        let mut error = Diagnostic::error("E0219", "`match` does not cover every value")
+            .primary(value.clone(), format!("{} not matched", missing));
+        if arms.iter().any(|a| a.guard.is_some()) {
+            error = error.note("arms with an `if` guard may not match, so they do not count");
+        }
+        env.error(error.help("add an arm for the rest: `_ => ...`"));
     }
 }
 
@@ -1032,6 +1310,63 @@ fn infer_call(
     }
 }
 
+/// `x |> f(a, b)` is `f(a, b, x)`, and `x |> f` is `f(x)`.
+fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span) -> typed::Expr {
+    let (callee, mut args) = match &target.kind {
+        ExprKind::Call(callee, args) => ((**callee).clone(), args.clone()),
+        ExprKind::Identifier(_) => (target.clone(), vec![]),
+        _ => {
+            infer_expr(env, value);
+            env.error(
+                Diagnostic::error("E0217", "the right side of `|>` must be a function or a call")
+                    .primary(target.span.clone(), "not a function")
+                    .help("write `x |> f` or `x |> f(a)`, which call `f(x)` and `f(a, x)`"),
+            );
+            return error_expr(span);
+        }
+    };
+    args.push(value.clone());
+    // Checking it as a call gives the value its parameter's type, so that a
+    // literal can be an i32.
+    let call = infer_call(env, &callee, &args, span);
+    evaluate_last_first(env, call)
+}
+
+/// The piped value is written first, so evaluate it first, before the other
+/// arguments: move it into a `let` around the call.
+fn evaluate_last_first(env: &mut TcEnv, mut call: typed::Expr) -> typed::Expr {
+    let last = match &mut call.kind {
+        typed::ExprKind::Call(_, args) if args.len() > 1 => args.last_mut(),
+        typed::ExprKind::Print(parts) => parts
+            .iter_mut()
+            .filter_map(|p| match p {
+                PrintPart::Value(e) => Some(e),
+                PrintPart::Text(_) => None,
+            })
+            .last(),
+        _ => None,
+    };
+    let Some(last) = last else {
+        return call;
+    };
+    let local = env.fresh_local();
+    let name = typed::Expr {
+        kind: typed::ExprKind::Local(local),
+        ty: last.ty,
+        span: last.span.clone(),
+    };
+    let value = std::mem::replace(last, name);
+    let (ty, span) = match value.ty {
+        Type::Never => (Type::Never, call.span.clone()),
+        _ => (call.ty, call.span.clone()),
+    };
+    typed::Expr {
+        kind: typed::ExprKind::Let(local, Box::new(value), Box::new(call)),
+        ty,
+        span,
+    }
+}
+
 fn is_print(name: &str) -> bool {
     name == "print" || name == "println"
 }
@@ -1169,6 +1504,30 @@ fn literal(expr: &ast::Expr) -> Option<i64> {
     }
 }
 
+/// The value of a float literal, which may have a minus sign.
+fn float_literal(expr: &ast::Expr) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Number(ast::Number::Float64(f)) => Some(*f),
+        ExprKind::Neg(inner) => match &inner.kind {
+            ExprKind::Number(ast::Number::Float64(f)) => Some(-f),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn float_expr(value: f64, ty: Type, span: Span) -> typed::Expr {
+    let value = match ty {
+        Type::Float32 => f64::from(value as f32),
+        _ => value,
+    };
+    typed::Expr {
+        kind: typed::ExprKind::Float(value),
+        ty,
+        span,
+    }
+}
+
 fn check_literal(env: &mut TcEnv, value: i64, ty: Type, span: Span) -> typed::Expr {
     if ty == Type::Int32 && i32::try_from(value).is_err() {
         env.error(
@@ -1192,6 +1551,11 @@ fn arithmetic(expr: &ast::Expr) -> Option<(BinaryOp, &ast::Expr, &ast::Expr)> {
         ExprKind::Mul(l, r) => Some((BinaryOp::Mul, l, r)),
         ExprKind::Div(l, r) => Some((BinaryOp::Div, l, r)),
         ExprKind::Mod(l, r) => Some((BinaryOp::Mod, l, r)),
+        ExprKind::And(l, r) => Some((BinaryOp::BitAnd, l, r)),
+        ExprKind::Or(l, r) => Some((BinaryOp::BitOr, l, r)),
+        ExprKind::Xor(l, r) => Some((BinaryOp::BitXor, l, r)),
+        ExprKind::Shl(l, r) => Some((BinaryOp::Shl, l, r)),
+        ExprKind::Shr(l, r) => Some((BinaryOp::Shr, l, r)),
         _ => None,
     }
 }
@@ -1214,16 +1578,32 @@ fn only_literals(expr: &ast::Expr) -> bool {
         return only_literals(l) && only_literals(r);
     }
     match &expr.kind {
-        ExprKind::Neg(inner) => only_literals(inner),
+        ExprKind::Neg(inner) | ExprKind::Not(inner) => only_literals(inner),
         ExprKind::If(s) => {
             literal_block(&s.then_branch) && s.else_branch.as_ref().is_some_and(literal_block)
         }
-        _ => literal(expr).is_some(),
+        _ => literal(expr).is_some() || float_literal(expr).is_some(),
     }
 }
 
 fn literal_block(block: &ast::Block) -> bool {
     block.kind.implicit_return.as_ref().is_some_and(only_literals)
+}
+
+fn not(inner: typed::Expr, span: Span) -> typed::Expr {
+    typed::Expr {
+        ty: inner.ty,
+        kind: typed::ExprKind::Not(Box::new(inner)),
+        span,
+    }
+}
+
+/// Report an operand of `!`, unless it is already an error or never reached.
+fn require_bool_or_int(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr {
+    match found.ty {
+        Type::Error | Type::Never => found,
+        _ => reject_operand(env, found, op),
+    }
 }
 
 fn neg(inner: typed::Expr, span: Span) -> typed::Expr {

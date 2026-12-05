@@ -1,0 +1,20 @@
+fn main() {
+    println("{} {} {}", 12 & 10, 12 | 10, 12 ^ 10); //= 8 14 6
+    println("{} {} {}", 1 << 10, -16 >> 2, 1 << 63); //= 1024 -4 -9223372036854775808
+    println("{} {} {}", !0, !5, !true); //= -1 -6 false
+
+    // Bitwise binds tighter than comparison: (x & 1) == 0.
+    let x: i32 = 6;
+    println("{}", x & 1 == 0); //= true
+
+    // Literals take the other operand's type, so this is an i32 shift.
+    let y: i32 = 1 << 31;
+    let z: i32 = !0;
+    println("{} {}", y, z); //= -2147483648 -1
+
+    let mut flags = 0;
+    for bit in 0..4 {
+        flags = flags | (1 << bit);
+    }
+    println("{}", flags); //= 15
+}

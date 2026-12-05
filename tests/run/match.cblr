@@ -1,0 +1,54 @@
+fn name(n: int) -> int {
+    match n {
+        0 => 100,
+        1 | 2 | 3 => 200,
+        -1 => 300,
+        x if x > 1000 => x / 1000,
+        x => x,
+    }
+}
+
+fn classify(b: bool, n: i32) -> i32 {
+    // An i32 value: the literal patterns are i32 too.
+    match b {
+        true => match n { 2147483647 => 1, _ => 2 },
+        false => 3,
+    }
+}
+
+fn early(n: int) -> int {
+    let doubled = match n {
+        0 => { return -1; }
+        n => n * 2,
+    };
+    doubled + 1
+}
+
+fn say(n: int) -> int { print("said "); n }
+
+fn main() {
+    println("{} {} {} {}", name(0), name(2), name(-1), name(5000)); //= 100 200 300 5
+    println("{}", name(42)); //= 42
+    println("{} {} {}", classify(true, 2147483647), classify(true, 0), classify(false, 0)); //= 1 2 3
+    println("{} {}", early(0), early(5)); //= -1 11
+
+    // As a statement, whose arms have no value.
+    for i in 0..4 {
+        match i % 3 {
+            0 => print("zero "),
+            1 => { print("one "); }
+            _ => print("other "),
+        }
+    }
+    println(); //= zero one other zero
+
+    // The value is evaluated once, however many arms test it.
+    let r = match say(7) { 5 => 1, 6 => 2, 7 => 3, _ => 4 };
+    println("{}", r); //= said 3
+
+    // Unit and floats can only be matched by `_`, a name, or `()`.
+    match () { () => println("unit") } //= unit
+    let f = 2.5;
+    let half = match f { x if x > 1.0 => x / 2.0, _ => 0.0 };
+    println("{}", half); //= 1.25
+}

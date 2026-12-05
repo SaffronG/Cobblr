@@ -1,0 +1,33 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0217]: the right side of `|>` must be a function or a call
+ --> pipes.cblr:4:18
+  |
+4 |     let a = 1 |> 2;
+  |                  ^ not a function
+  |
+  = help: write `x |> f` or `x |> f(a)`, which call `f(x)` and `f(a, x)`
+
+error[E0205]: `x` is not a function
+ --> pipes.cblr:5:18
+  |
+5 |     let b = 1 |> x;
+  |                  ^ this is `i64`
+
+error[E0206]: `add` takes 2 arguments, but 1 was given
+ --> pipes.cblr:6:13
+  |
+1 | fn add(a: int, b: int) -> int { a + b }
+  |    --- defined here
+6 |     let c = 1 |> add;
+  |             ^^^^^^^^ in this call
+
+error[E0214]: expected `i64`, found `bool`
+ --> pipes.cblr:7:13
+  |
+7 |     let d = true |> add(1);
+  |             ^^^^ this is `bool`
+
+4 errors in pipes.cblr

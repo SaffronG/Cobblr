@@ -1,0 +1,12 @@
+fn log(msg: (), n: int) -> () { println("log {}", n); () }
+fn nothing() {}
+
+fn main() {
+    let u = ();
+    let v: () = nothing();
+    log(u, 1); //= log 1
+    log(v, 2); //= log 2
+    // A unit argument is still evaluated.
+    log(log((), 3), 4); //= log 3
+    //= log 4
+}

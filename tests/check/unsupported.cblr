@@ -1,13 +1,9 @@
 fn main() {
-    let a = 1.5;
     let b = "text";
     let c = [1, 2];
     let d = (1, 2);
     let e = |x| x end;
-    let f = 1 & 2;
-    let g = 1 << 2;
     let h = "a" ++ "b";
-    let i = 1 |> main;
-    match a { _ => 1 };
-    match a { _ => 1 }
+    let i = Some(1);
+    let j = match 1 { (1, 2) => 1, _ => 2 };
 }
