@@ -1,9 +1,13 @@
+struct P { x: int }
+impl P { fn get(&self) -> int { self.x } }
+async fn later() {}
+
 fn main() {
     let b = "text";
     let c = [1, 2];
-    let d = (1, 2);
+    let d = &c;
     let e = |x| x end;
     let h = "a" ++ "b";
-    let i = Some(1);
-    let j = match 1 { (1, 2) => 1, _ => 2 };
+    let p = P <- (x: 1);
+    let m = p.get();
 }

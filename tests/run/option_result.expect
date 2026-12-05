@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+Some(5) None
+Some(3) None None
+Ok(7) Err(false)
+Err(true)
+false true
+Some(1)
+-2
+Some(Some((1, true)))
+yes 1
+--- stderr
+

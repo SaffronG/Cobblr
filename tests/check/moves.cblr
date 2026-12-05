@@ -1,0 +1,49 @@
+struct Pos { x: int, y: int }
+struct Line { from: Pos, to: Pos }
+enum Shape { Dot(Pos), Empty }
+
+fn take(p: Pos) -> int { p.x }
+fn take_line(l: Line) -> int { 0 }
+
+fn main() {
+    // Used after being passed on.
+    let a = Pos <- (x: 1, y: 2);
+    take(a);
+    take(a);
+
+    // Reading a field of something moved.
+    let b = Pos <- (x: 1, y: 2);
+    let b2 = b;
+    let n = b.x;
+
+    // Part moved, then the whole used.
+    let l = Line <- (from: Pos <- (x: 0, y: 0), to: Pos <- (x: 1, y: 1));
+    let from = l.from;
+    take_line(l);
+
+    // Moved in one branch only.
+    let c = Pos <- (x: 1, y: 2);
+    if n > 0 { take(c); }
+    take(c);
+
+    // Moved each time around a loop.
+    let d = Pos <- (x: 1, y: 2);
+    for i in 0..3 {
+        take(d);
+    }
+
+    // Matching with a binding moves.
+    let s = Shape::Dot(Pos <- (x: 1, y: 2));
+    let m = match s { Shape::Dot(p) => p.x, Shape::Empty => 0 };
+    let again = s;
+
+    // Assigning into a moved value.
+    let mut e = Line <- (from: Pos <- (x: 0, y: 0), to: Pos <- (x: 1, y: 1));
+    take_line(e);
+    e.from = Pos <- (x: 5, y: 5);
+
+    // Option<Pos> is not Copy, as Pos is not.
+    let o = Some(Pos <- (x: 1, y: 1));
+    let o2 = o;
+    let o3 = o;
+}

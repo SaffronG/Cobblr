@@ -1,0 +1,48 @@
+struct Point { x: f64, y: f64 }
+
+struct Rect {
+    corner: Point,
+    width: f64 = 10.0,
+    height: f64 = 20.0,
+}
+
+#derive(PartialEq)
+struct Pair { a: int, b: i32 }
+
+struct Empty {}
+
+fn area(r: Rect) -> f64 { r.width * r.height }
+
+fn moved(p: Point, dx: f64) -> Point {
+    let mut p = p;
+    p.x += dx;
+    p
+}
+
+fn main() {
+    let p = Point <- (x: 1.0, y: 2.0);
+    println("{} {}", p.x, p.y); //= 1 2
+    println("{}", p); //= Point { x: 1, y: 2 }
+
+    // Defaults fill the fields left out.
+    let r = Rect <- (corner: Point <- (x: 0.0, y: 0.0), height: 5.0);
+    println("{}", r); //= Rect { corner: Point { x: 0, y: 0 }, width: 10, height: 5 }
+    println("{}", area(r)); //= 50
+
+    // Fields can be written in any order, and are evaluated in that order.
+    let q = Point <- (y: say(1.0), x: say(2.0));
+    println("= {}", q); //= 1 2 = Point { x: 2, y: 1 }
+
+    // Assigning to a field, and through nested fields.
+    let mut box = Rect <- (corner: moved(p, 10.0));
+    box.corner.y = -3.5;
+    box.width *= 2.0;
+    println("{}", box); //= Rect { corner: Point { x: 11, y: -3.5 }, width: 20, height: 20 }
+
+    // `==` with #derive(PartialEq).
+    let one = Pair <- (a: 1, b: 2);
+    println("{} {}", one == Pair <- (a: 1, b: 2), one != Pair <- (a: 1, b: 3)); //= true true
+    println("{}", Empty <- ()); //= Empty
+}
+
+fn say(x: f64) -> f64 { print("{} ", x); x }

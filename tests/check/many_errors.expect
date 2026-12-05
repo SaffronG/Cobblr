@@ -18,12 +18,6 @@ error[E0204]: parameter `x` has no type
   |
   = help: write `x: int`, for example
 
-error[E0301]: structs are not supported yet
- --> many_errors.cblr:4:1
-  |
-4 | struct P { x: int }
-  | ^^^^^^^^^^^^^^^^^^^ cannot be compiled yet
-
 error[E0203]: unknown type `string`
  --> many_errors.cblr:5:15
   |
@@ -140,4 +134,4 @@ error[E0214]: expected `()`, found `i64`
    |
    = help: add `;` to discard the value
 
-19 errors in many_errors.cblr
+18 errors in many_errors.cblr

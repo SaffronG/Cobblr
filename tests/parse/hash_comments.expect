@@ -3,7 +3,7 @@ exit: 0
 --- Lexing & Parsing ---
 Program {
     decls: [
-        DerivedStruct(
+        Derived(
             [
                 "A",
                 "B",

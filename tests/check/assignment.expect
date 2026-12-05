@@ -83,17 +83,17 @@ error[E0301]: arrays are not supported yet
 15 |     a[0] = 1;
    |     ^^^^ cannot be compiled yet
 
-error[E0301]: structs are not supported yet
+error[E0201]: cannot find `s`
   --> assignment.cblr:16:5
    |
 16 |     s.x = 1;
-   |     ^^^ cannot be compiled yet
+   |     ^ not defined here
 
-error[E0301]: tuples are not supported yet
+error[E0201]: cannot find `t`
   --> assignment.cblr:17:5
    |
 17 |     t.0 = 1;
-   |     ^^^ cannot be compiled yet
+   |     ^ not defined here
 
 error[E0301]: references are not supported yet
   --> assignment.cblr:18:5

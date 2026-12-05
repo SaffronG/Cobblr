@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+6 6 true
+0 4
+Line { from: Pos { x: 0, y: 0 }, to: Pos { x: 3, y: 4 } }
+Pos { x: 0, y: 0 } Pos { x: 3, y: 4 }
+2
+10
+Pos { x: 7, y: 8 }
+Pos { x: 1, y: 2 }
+true Some(Pos { x: 9, y: 9 })
+--- stderr
+

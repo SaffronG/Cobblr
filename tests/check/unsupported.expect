@@ -2,46 +2,52 @@ exit: 1
 --- stdout
 
 --- stderr
-error[E0301]: string values are not supported yet
- --> unsupported.cblr:2:13
+error[E0301]: `impl` blocks are not supported yet
+ --> unsupported.cblr:2:1
   |
-2 |     let b = "text";
-  |             ^^^^^^ cannot be compiled yet
+2 | impl P { fn get(&self) -> int { self.x } }
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot be compiled yet
 
-error[E0301]: arrays are not supported yet
- --> unsupported.cblr:3:13
+error[E0301]: async functions are not supported yet
+ --> unsupported.cblr:3:10
   |
-3 |     let c = [1, 2];
-  |             ^^^^^^ cannot be compiled yet
-
-error[E0301]: tuples are not supported yet
- --> unsupported.cblr:4:13
-  |
-4 |     let d = (1, 2);
-  |             ^^^^^^ cannot be compiled yet
-
-error[E0301]: closures are not supported yet
- --> unsupported.cblr:5:13
-  |
-5 |     let e = |x| x end;
-  |             ^^^^^^^^^ cannot be compiled yet
+3 | async fn later() {}
+  |          ^^^^^ cannot be compiled yet
 
 error[E0301]: string values are not supported yet
  --> unsupported.cblr:6:13
   |
-6 |     let h = "a" ++ "b";
-  |             ^^^^^^^^^^ cannot be compiled yet
+6 |     let b = "text";
+  |             ^^^^^^ cannot be compiled yet
 
-error[E0301]: `Option` and `Result` are not supported yet
+error[E0301]: arrays are not supported yet
  --> unsupported.cblr:7:13
   |
-7 |     let i = Some(1);
-  |             ^^^^^^^ cannot be compiled yet
+7 |     let c = [1, 2];
+  |             ^^^^^^ cannot be compiled yet
 
-error[E0301]: tuples are not supported yet
- --> unsupported.cblr:8:23
+error[E0301]: references are not supported yet
+ --> unsupported.cblr:8:13
   |
-8 |     let j = match 1 { (1, 2) => 1, _ => 2 };
-  |                       ^^^^^^ cannot be compiled yet
+8 |     let d = &c;
+  |             ^^ cannot be compiled yet
 
-7 errors in unsupported.cblr
+error[E0301]: closures are not supported yet
+ --> unsupported.cblr:9:13
+  |
+9 |     let e = |x| x end;
+  |             ^^^^^^^^^ cannot be compiled yet
+
+error[E0301]: string values are not supported yet
+  --> unsupported.cblr:10:13
+   |
+10 |     let h = "a" ++ "b";
+   |             ^^^^^^^^^^ cannot be compiled yet
+
+error[E0301]: methods are not supported yet
+  --> unsupported.cblr:12:13
+   |
+12 |     let m = p.get();
+   |             ^^^^^ cannot be compiled yet
+
+8 errors in unsupported.cblr

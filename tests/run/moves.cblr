@@ -1,0 +1,49 @@
+struct Pos { x: int, y: int }
+struct Line { from: Pos, to: Pos }
+#derive(Copy, PartialEq)
+struct Size { w: int, h: int }
+
+fn length(l: Line) -> int { (l.to.x - l.from.x) + (l.to.y - l.from.y) }
+fn area(s: Size) -> int { s.w * s.h }
+
+fn main() {
+    // A Copy type can be used again and again.
+    let s = Size <- (w: 2, h: 3);
+    println("{} {} {}", area(s), area(s), s == s); //= 6 6 true
+
+    // Printing, comparing and reading Copy fields do not move.
+    let l = Line <- (from: Pos <- (x: 0, y: 0), to: Pos <- (x: 3, y: 4));
+    println("{} {}", l.from.x, l.to.y); //= 0 4
+    println("{}", l); //= Line { from: Pos { x: 0, y: 0 }, to: Pos { x: 3, y: 4 } }
+
+    // Moving one field leaves the others usable.
+    let start = l.from;
+    println("{} {}", start, l.to); //= Pos { x: 0, y: 0 } Pos { x: 3, y: 4 }
+
+    // Assigning a moved variable makes it usable again.
+    let mut line = Line <- (from: Pos <- (x: 1, y: 1), to: Pos <- (x: 2, y: 2));
+    println("{}", length(line)); //= 2
+    line = Line <- (from: Pos <- (x: 0, y: 0), to: Pos <- (x: 5, y: 5));
+    println("{}", length(line)); //= 10
+
+    // Moved in a branch that returns: still usable after the `if`.
+    let p = Pos <- (x: 7, y: 8);
+    if p.x > 100 {
+        let gone = p;
+        return;
+    }
+    println("{}", p); //= Pos { x: 7, y: 8 }
+
+    // Moved in a loop, but only on the way out.
+    let q = Pos <- (x: 1, y: 2);
+    loop {
+        let taken = q;
+        println("{}", taken); //= Pos { x: 1, y: 2 }
+        break;
+    }
+
+    // A match that only tests does not move; one that binds does.
+    let o: Option<Pos> = Some(Pos <- (x: 9, y: 9));
+    let has = match o { Some(_) => true, None => false };
+    println("{} {}", has, o); //= true Some(Pos { x: 9, y: 9 })
+}

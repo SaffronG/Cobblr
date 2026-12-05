@@ -48,7 +48,7 @@ pub enum DeclKind {
     Let(Binding, Option<TypeExpr>, Expr),
     LetMut(Binding, Option<TypeExpr>, Expr),
     Import(Path),
-    DerivedStruct(Vec<Ident>, Box<Decl>),
+    Derived(Vec<Ident>, Box<Decl>),
 }
 
 impl Decl {

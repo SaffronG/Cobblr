@@ -1,0 +1,184 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0202]: type `Point` is defined twice
+ --> structs.cblr:6:8
+  |
+1 | struct Point { x: f64, y: f64 }
+  |        ----- first defined here
+6 | struct Point { z: int }
+  |        ^^^^^ defined again here
+
+error[E0225]: cannot derive `Hash`
+ --> structs.cblr:7:26
+  |
+7 | #derive(Copy, PartialEq, Hash)
+  |                          ^^^^ unknown
+  |
+  = note: `Copy`, `PartialEq`, `Clone` and `Debug` can be derived
+
+error[E0202]: type `Option` is defined twice
+ --> structs.cblr:9:8
+  |
+9 | struct Option { x: int }
+  |        ^^^^^^ defined again here
+  |
+  = note: it is a built-in type
+
+error[E0202]: field `a` is defined twice
+ --> structs.cblr:5:24
+  |
+5 | struct Twice { a: int, a: int }
+  |                - first defined here
+  |                        ^ defined again here
+
+error[E0221]: `Node` contains itself
+ --> structs.cblr:2:8
+  |
+2 | struct Node { value: int, next: Node }
+  |        ^^^^ would have infinite size
+  |
+  = note: a type can only hold itself through a reference, which Cobblr does not have yet
+
+error[E0221]: `Loop1` contains itself
+ --> structs.cblr:3:8
+  |
+3 | struct Loop1 { other: Loop2 }
+  |        ^^^^^ would have infinite size
+  |
+  = note: a type can only hold itself through a reference, which Cobblr does not have yet
+
+error[E0221]: `Loop2` contains itself
+ --> structs.cblr:4:8
+  |
+4 | struct Loop2 { back: (int, Loop1) }
+  |        ^^^^^ would have infinite size
+  |
+  = note: a type can only hold itself through a reference, which Cobblr does not have yet
+
+error[E0225]: `Holder` cannot derive `Copy`
+ --> structs.cblr:8:8
+  |
+8 | struct Holder { p: Point }
+  |        ^^^^^^ `p` holds a `Point`
+  |
+  = note: every field must be `Copy` too
+
+error[E0225]: `Holder` cannot derive `PartialEq`
+ --> structs.cblr:8:8
+  |
+8 | struct Holder { p: Point }
+  |        ^^^^^^ `p` holds a `Point`
+  |
+  = note: every field must be `PartialEq` too
+
+error[E0223]: missing field `y` in `Point`
+  --> structs.cblr:12:13
+   |
+12 |     let p = Point <- (x: 1.0);
+   |             ^^^^^^^^^^^^^^^^^ not given
+   |
+   = help: give it a value: `y: ...`
+
+error[E0222]: `Point` has no field `z`
+  --> structs.cblr:13:39
+   |
+13 |     let q = Point <- (x: 1.0, y: 2.0, z: 3.0);
+   |                                       ^ no such field
+   |
+   = note: its fields are `x`, `y`
+
+error[E0202]: field `x` is given twice
+  --> structs.cblr:14:31
+   |
+14 |     let r = Point <- (x: 1.0, x: 2.0, y: 3.0);
+   |                               ^ given again here
+
+error[E0214]: expected `f64`, found `i64`
+  --> structs.cblr:15:26
+   |
+15 |     let s = Point <- (x: 1, y: 2.0);
+   |                          ^ this is `i64`
+   |
+   = help: write `1.0` for a float
+
+error[E0203]: unknown struct `Nope`
+  --> structs.cblr:16:13
+   |
+16 |     let u = Nope <- (a: 1);
+   |             ^^^^ not found
+
+error[E0222]: `Point` has no field `z`
+  --> structs.cblr:18:18
+   |
+18 |     let a = fine.z;
+   |                  ^ no such field
+   |
+   = note: its fields are `x`, `y`
+
+error[E0222]: `Point` has no field `0`
+  --> structs.cblr:19:13
+   |
+19 |     let b = fine.0;
+   |             ^^^^^^ no such field
+   |
+   = help: a struct's fields have names: write `p.x`
+
+error[E0222]: `(i64, i64)` has no field `2`
+  --> structs.cblr:21:13
+   |
+21 |     let c = t.2;
+   |             ^^^ no such field
+   |
+   = note: its fields are numbered 0 to 1
+
+error[E0222]: `(i64, i64)` has no field `x`
+  --> structs.cblr:22:15
+   |
+22 |     let d = t.x;
+   |               ^ no such field
+   |
+   = help: a tuple's fields are numbered: write `t.0`
+
+error[E0216]: cannot assign to `fine`
+  --> structs.cblr:23:5
+   |
+17 |     let fine = Point <- (x: 1.0, y: 2.0);
+   |         ---- defined here
+23 |     fine.x = 5.0;
+   |     ^^^^^^ is not mutable
+   |
+   = help: declare it with `let mut fine`
+
+error[E0224]: cannot compare `Point` with `==`
+  --> structs.cblr:24:13
+   |
+24 |     let e = fine == fine;
+   |             ^^^^ this is `Point`
+   |
+   = help: add `#derive(PartialEq)` before `Point`'s declaration
+
+error[E0224]: cannot compare `(i64, i64)` with `<`
+  --> structs.cblr:25:13
+   |
+25 |     let f = t < t;
+   |             ^ this is `(i64, i64)`
+   |
+   = note: only `==` and `!=` work on tuples, structs and enums
+
+error[E0214]: expected a tuple of 3 items, found `(i64, i64)`
+  --> structs.cblr:26:9
+   |
+26 |     let (g, h, i) = t;
+   |         ^^^^^^^^^ this pattern
+   |
+   = note: the value is `(i64, i64)`
+
+error[E0214]: expected `bool`, found `i64`
+  --> structs.cblr:27:30
+   |
+27 |     let j: (i32, bool) = (1, 2);
+   |                              ^ this is `i64`
+
+23 errors in structs.cblr

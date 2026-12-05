@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+12 12 0
+Shape::Rect(1.5, 2)
+Color::Green true
+true false
+(1, 2, 42) -7 0
+Mixed::Big(1, 2, 3.5) Mixed::Tiny(5)
+11
+--- stderr
+

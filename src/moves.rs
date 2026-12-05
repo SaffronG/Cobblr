@@ -1,0 +1,399 @@
+//! Checks that no value is used after it has been moved.
+//!
+//! Using a value whose type is not `Copy` moves it: passing it to a function,
+//! storing it in a variable, a tuple, a struct or a variant, or returning it.
+//! Printing it, comparing it, and reading a `Copy` field of it do not. After a
+//! move, the place it was in cannot be used until it is assigned again.
+//!
+//! Places are variables with paths of field indexes, so moving `p.a` leaves
+//! `p.b` usable, but not `p` as a whole. The pass follows control flow: after
+//! an `if` or `match`, a place moved in any branch that finishes counts as
+//! moved, and a loop is followed until what it moves stops changing, so that a
+//! move in one iteration is caught when the next uses the value.
+
+use crate::diagnostics::{Diagnostic, Span};
+use crate::typed::{
+    Block, Expr, ExprKind, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+    OPTION, RESULT,
+};
+use std::collections::{HashMap, HashSet};
+
+pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for function in &program.functions {
+        let mut moves = Moves {
+            types: &program.types,
+            names: &function.names,
+            state: Some(Vec::new()),
+            loops: Vec::new(),
+            errors: Vec::new(),
+            reported: HashSet::new(),
+        };
+        moves.function(function);
+        errors.extend(moves.errors);
+    }
+    errors
+}
+
+/// A place that has been moved, and where.
+#[derive(Clone)]
+struct Moved {
+    local: LocalId,
+    path: Vec<usize>,
+    name: String,
+    span: Span,
+    ty: Type,
+}
+
+/// What has been moved at a point in the code, or `None` where the code
+/// cannot be reached, such as after a `return`.
+type State = Option<Vec<Moved>>;
+
+/// Where the branches that leave a loop take what has been moved.
+struct LoopFlow {
+    breaks: State,
+    continues: State,
+}
+
+struct Moves<'a> {
+    types: &'a Types,
+    names: &'a HashMap<LocalId, String>,
+    state: State,
+    loops: Vec<LoopFlow>,
+    errors: Vec<Diagnostic>,
+    /// The uses already reported, as a loop is followed more than once.
+    reported: HashSet<(usize, usize)>,
+}
+
+/// What may have been moved after either of two paths.
+fn union(a: State, b: State) -> State {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some(mut a), Some(b)) => {
+            for moved in b {
+                if !a.iter().any(|m| m.local == moved.local && m.path == moved.path) {
+                    a.push(moved);
+                }
+            }
+            Some(a)
+        }
+    }
+}
+
+fn same_places(a: &State, b: &State) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|m| b.iter().any(|n| n.local == m.local && n.path == m.path))
+        }
+        _ => false,
+    }
+}
+
+/// Whether one path is the other or leads into it.
+fn overlaps(a: &[usize], b: &[usize]) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+impl Moves<'_> {
+    fn function(&mut self, function: &Function) {
+        self.block(&function.body, true);
+    }
+
+    fn block(&mut self, block: &Block, consume: bool) {
+        for stmt in &block.stmts {
+            self.stmt(stmt);
+        }
+        if let Some(value) = &block.value {
+            self.expr(value, consume);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { value, .. } => self.expr(value, true),
+            Stmt::LetPattern { pattern, value, .. } => {
+                let consume = self.binds_moved(pattern, &value.ty);
+                self.expr(value, consume);
+            }
+            Stmt::Assign(place, value) => {
+                self.expr(value, true);
+                self.assign(place.local, &place.path, value);
+            }
+            Stmt::Expr(e) => self.expr(e, true),
+            Stmt::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(value, true);
+                }
+                self.state = None;
+            }
+            Stmt::While(cond, body) => self.loop_body(Some(cond), body),
+            Stmt::Loop(body) => self.loop_body(None, body),
+            Stmt::For(f) => {
+                self.expr(&f.start, true);
+                self.expr(&f.end, true);
+                // The loop's own test needs nothing moved; any body exit is like `while`.
+                let cond = Expr {
+                    kind: ExprKind::Bool(true),
+                    ty: Type::Bool,
+                    span: f.start.span.clone(),
+                };
+                self.loop_body(Some(&cond), &f.body);
+            }
+            Stmt::Break => {
+                if let Some(flow) = self.loops.last_mut() {
+                    flow.breaks = union(flow.breaks.take(), self.state.take());
+                }
+            }
+            Stmt::Continue => {
+                if let Some(flow) = self.loops.last_mut() {
+                    flow.continues = union(flow.continues.take(), self.state.take());
+                }
+            }
+        }
+    }
+
+    /// Follow a loop until what is moved when it starts again stops changing.
+    /// `cond` is `None` for `loop`, which only leaves through `break`.
+    fn loop_body(&mut self, cond: Option<&Expr>, body: &Block) {
+        let before = self.state.clone();
+        let mut entry = before.clone();
+        loop {
+            self.state = entry.clone();
+            if let Some(cond) = cond {
+                self.expr(cond, false);
+            }
+            let exit = self.state.clone();
+            self.loops.push(LoopFlow {
+                breaks: None,
+                continues: None,
+            });
+            self.block(body, true);
+            let flow = self.loops.pop().expect("pushed above");
+            let again = union(before.clone(), union(self.state.take(), flow.continues));
+            if same_places(&again, &entry) {
+                self.state = match cond {
+                    Some(_) => union(exit, flow.breaks),
+                    None => flow.breaks,
+                };
+                return;
+            }
+            entry = again;
+        }
+    }
+
+    /// `consume` is whether the value is taken, rather than only looked at.
+    fn expr(&mut self, e: &Expr, consume: bool) {
+        if let Some((local, path)) = place(e) {
+            self.use_place(e, local, &path, consume);
+            return;
+        }
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Error => {}
+            ExprKind::Neg(inner) | ExprKind::Not(inner) | ExprKind::Cast(inner) => {
+                self.expr(inner, true)
+            }
+            ExprKind::Binary(_, l, r) => {
+                self.expr(l, true);
+                self.expr(r, true);
+            }
+            // Comparing only looks at the values.
+            ExprKind::Compare(_, l, r) | ExprKind::And(l, r) | ExprKind::Or(l, r) => {
+                self.expr(l, false);
+                self.expr(r, false);
+            }
+            ExprKind::Call(_, args) | ExprKind::Tuple(args) | ExprKind::Struct(args) => {
+                args.iter().for_each(|a| self.expr(a, true))
+            }
+            ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
+            // A field of something that is not a place: the whole is a temporary.
+            ExprKind::Field(base, _) => self.expr(base, true),
+            ExprKind::Let(_, value, body) => {
+                self.expr(value, true);
+                self.expr(body, consume);
+            }
+            ExprKind::Print(parts) => {
+                for part in parts {
+                    if let PrintPart::Value(value) = part {
+                        self.expr(value, false);
+                    }
+                }
+            }
+            ExprKind::If(s) => {
+                self.expr(&s.cond, false);
+                let before = self.state.clone();
+                self.block(&s.then_block, true);
+                let after_then = self.state.take();
+                self.state = before;
+                if let Some(other) = &s.else_block {
+                    self.block(other, true);
+                }
+                self.state = union(after_then, self.state.take());
+            }
+            ExprKind::Match(m) => {
+                // Binding part of the value by name takes that part.
+                let consume = m.arms.iter().any(|a| self.binds_moved(&a.pattern, &m.value.ty));
+                self.expr(&m.value, consume);
+                let before = self.state.clone();
+                let mut after = None;
+                for arm in &m.arms {
+                    self.state = before.clone();
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard, false);
+                    }
+                    self.block(&arm.body, true);
+                    after = union(after, self.state.take());
+                }
+                self.state = after;
+            }
+        }
+    }
+
+    /// Use a variable or a field of one: check that none of it has been moved,
+    /// then move it if it is taken and cannot be copied.
+    fn use_place(&mut self, e: &Expr, local: LocalId, path: &[usize], consume: bool) {
+        let Some(moved) = &self.state else {
+            return;
+        };
+        if let Some(earlier) = moved
+            .iter()
+            .find(|m| m.local == local && overlaps(&m.path, path))
+            .cloned()
+        {
+            self.report_moved(e, &earlier);
+            return;
+        }
+        if consume && !self.types.is_copy(&e.ty) {
+            let name = self.name(e);
+            if let Some(moved) = &mut self.state {
+                moved.push(Moved {
+                    local,
+                    path: path.to_vec(),
+                    name,
+                    span: e.span.clone(),
+                    ty: e.ty.clone(),
+                });
+            }
+        }
+    }
+
+    /// Assigning a whole place makes it usable again; assigning into a part
+    /// of one that was moved is an error, as the rest of it is gone.
+    fn assign(&mut self, local: LocalId, path: &[usize], value: &Expr) {
+        let Some(moved) = &mut self.state else {
+            return;
+        };
+        if let Some(earlier) = moved
+            .iter()
+            .find(|m| m.local == local && path.starts_with(&m.path) && path.len() > m.path.len())
+            .cloned()
+        {
+            let key = (value.span.start, value.span.end);
+            if self.reported.insert(key) {
+                self.errors.push(
+                    Diagnostic::error(
+                        "E0229",
+                        format!("cannot assign into `{}`, which was moved", earlier.name),
+                    )
+                    .primary(value.span.clone(), "assigned here")
+                    .secondary(earlier.span.clone(), "moved here")
+                    .help(format!("assign the whole of `{}` instead", earlier.name)),
+                );
+            }
+            return;
+        }
+        moved.retain(|m| !(m.local == local && m.path.starts_with(path)));
+    }
+
+    fn report_moved(&mut self, e: &Expr, earlier: &Moved) {
+        if !self.reported.insert((e.span.start, e.span.end)) {
+            return;
+        }
+        let name = self.name(e);
+        let message = if earlier.name == name || !earlier.name.starts_with(&name) {
+            format!("`{}` was moved", earlier.name)
+        } else {
+            format!("part of `{}` was moved: `{}`", name, earlier.name)
+        };
+        // A move later in the code than the use must be from an earlier
+        // time around a loop.
+        let where_moved = if earlier.span.start >= e.span.start {
+            "moved here, the time before around the loop"
+        } else {
+            "moved here"
+        };
+        let mut error = Diagnostic::error("E0228", message)
+            .primary(e.span.clone(), "used here after the move")
+            .secondary(earlier.span.clone(), where_moved);
+        let moved_ty = &earlier.ty;
+        error = error.note(format!("`{}` is not `Copy`, so using it moves it", moved_ty));
+        // Option and Result are `Copy` when what they hold is.
+        let declared = match moved_ty {
+            Type::Struct(named) => Some(named),
+            Type::Enum(named, _) if named.id != OPTION && named.id != RESULT => Some(named),
+            _ => None,
+        };
+        if let Some(named) = declared {
+            error = error.help(format!(
+                "to copy it instead, add `#derive(Copy)` before `{}`'s declaration",
+                named.name
+            ));
+        }
+        self.errors.push(error);
+    }
+
+    /// How a place is written: `p`, `p.pos` or `t.0`.
+    fn name(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Local(id) => self.names.get(id).cloned().unwrap_or_else(|| "value".to_string()),
+            ExprKind::Field(base, index) => {
+                let field = match &base.ty {
+                    Type::Struct(named) => self.types.structs[named.id].fields[*index].name.clone(),
+                    _ => index.to_string(),
+                };
+                format!("{}.{}", self.name(base), field)
+            }
+            _ => "value".to_string(),
+        }
+    }
+
+    /// Whether a pattern binds by name a part of the value that is not
+    /// `Copy`, which takes that part.
+    fn binds_moved(&self, pattern: &Pattern, ty: &Type) -> bool {
+        match pattern {
+            Pattern::Bind(_) => !self.types.is_copy(ty),
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => false,
+            Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
+            Pattern::Tuple(items) => {
+                let fields = self.types.fields(ty);
+                items.iter().zip(&fields).any(|(p, t)| self.binds_moved(p, t))
+            }
+            Pattern::Variant(v, items) => match ty {
+                Type::Enum(named, args) => {
+                    let fields = self.types.variant_fields(named, args, *v);
+                    items.iter().zip(&fields).any(|(p, t)| self.binds_moved(p, t))
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// The variable and field path an expression names, if it is a place.
+fn place(e: &Expr) -> Option<(LocalId, Vec<usize>)> {
+    match &e.kind {
+        ExprKind::Local(id) => Some((*id, Vec::new())),
+        ExprKind::Field(base, index) => {
+            let (local, mut path) = place(base)?;
+            path.push(*index);
+            Some((local, path))
+        }
+        _ => None,
+    }
+}

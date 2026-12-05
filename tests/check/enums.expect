@@ -1,0 +1,170 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0202]: variant `A` is defined twice
+ --> enums.cblr:3:17
+  |
+3 | enum Twice { A, A }
+  |              - first defined here
+  |                 ^ defined again here
+
+error[E0227]: `?` on an `Option` needs a function that returns an `Option`
+ --> enums.cblr:9:13
+  |
+8 | fn plain() -> int {
+  |               --- the function returns `i64`
+9 |     let a = opt()?;
+  |             ^^^^^^ here
+
+error[E0227]: `?` would return `Err` of `bool`, which the function cannot
+  --> enums.cblr:13:13
+   |
+12 | fn wrong_err() -> Result<int, i32> {
+   |                   ---------------- the function returns `Result<i64, i32>`
+13 |     let b = res()?;
+   |             ^^^^^^ here
+   |
+   = note: there is no conversion between error types yet
+
+error[E0219]: `match` does not cover every value
+  --> enums.cblr:20:19
+   |
+20 |     let a = match s { Shape::Circle(_) => 1, Shape::Dot => 2 };
+   |                   ^ `Shape::Rect(_, _)` is not matched
+   |
+   = help: add an arm for it, or `_ => ...` for the rest
+
+error[E0219]: `match` does not cover every value
+  --> enums.cblr:21:19
+   |
+21 |     let b = match (true, Color::Red) { (true, _) => 1, (false, Color::Red) => 2, (false, Color::Green) => 3 };
+   |                   ^^^^^^^^^^^^^^^^^^ `(false, Color::Blue)` is not matched
+   |
+   = help: add an arm for it, or `_ => ...` for the rest
+
+error[E0219]: `match` does not cover every value
+  --> enums.cblr:22:19
+   |
+22 |     let c = match opt() { Some(1) => 1, None => 2 };
+   |                   ^^^^^ `Some(0)` is not matched
+   |
+   = help: add an arm for it, or `_ => ...` for the rest
+
+error[E0219]: `match` does not cover every value
+  --> enums.cblr:23:19
+   |
+23 |     let d = match res() { Ok(_) => 1, Err(true) => 2 };
+   |                   ^^^^^ `Err(false)` is not matched
+   |
+   = help: add an arm for it, or `_ => ...` for the rest
+
+error[E0220]: unreachable pattern
+  --> enums.cblr:24:55
+   |
+24 |     let e = match s { Shape::Rect(_, _) => 1, _ => 2, Shape::Dot => 3 };
+   |                                                       ^^^^^^^^^^ earlier patterns match everything this does
+   |
+   = help: remove it, or move it before the arm that matches it
+
+error[E0220]: unreachable pattern
+  --> enums.cblr:25:64
+   |
+25 |     let f = match Color::Red { Color::Red | Color::Green => 1, Color::Green | Color::Blue => 2 };
+   |                                                                ^^^^^^^^^^^^ earlier patterns match everything this does
+   |
+   = help: remove it, or move it before the arm that matches it
+
+error[E0222]: `Shape` has no variant `Square`
+  --> enums.cblr:28:20
+   |
+28 |     let g = Shape::Square(1.0);
+   |                    ^^^^^^ no such variant
+   |
+   = note: its variants are `Circle`, `Rect`, `Dot`
+
+error[E0206]: `Shape::Circle` has 1 field, but 0 were given
+  --> enums.cblr:29:13
+   |
+29 |     let h = Shape::Circle;
+   |             ^^^^^^^^^^^^^ in this value
+   |
+   = help: write `Shape::Circle(...)`
+
+error[E0206]: `Shape::Rect` has 2 fields, but 1 was given
+  --> enums.cblr:30:13
+   |
+30 |     let i = Shape::Rect(1.0);
+   |             ^^^^^^^^^^^^^^^^ in this value
+   |
+   = help: write `Shape::Rect(..., ...)`
+
+error[E0206]: `Shape::Dot` has 0 fields, but 1 was given
+  --> enums.cblr:31:13
+   |
+31 |     let j = Shape::Dot(1);
+   |             ^^^^^^^^^^^^^ in this value
+   |
+   = help: write `Shape::Dot` alone
+
+error[E0205]: `Point` is not an enum
+  --> enums.cblr:32:13
+   |
+32 |     let k = Point::Origin;
+   |             ^^^^^ a struct
+   |
+   = help: build one with `Point <- (...)`
+
+error[E0203]: unknown enum `Nope`
+  --> enums.cblr:33:13
+   |
+33 |     let l = Nope::Thing;
+   |             ^^^^ not found
+
+error[E0214]: expected `Shape`, found `Color`
+  --> enums.cblr:34:23
+   |
+34 |     let m = match s { Color::Red => 1, _ => 2 };
+   |                       ^^^^^^^^^^ this pattern
+
+error[E0206]: `Shape::Rect` has 2 fields, but the pattern has 1
+  --> enums.cblr:35:23
+   |
+35 |     let n = match s { Shape::Rect(w) => 1, _ => 2 };
+   |                       ^^^^^^^^^^^^^^ this pattern
+
+error[E0226]: cannot tell which `Option` `None` is
+  --> enums.cblr:38:13
+   |
+38 |     let o = None;
+   |             ^^^^ its type is not known here
+   |
+   = help: give it a type: `let x: Option<int> = None;`
+
+error[E0226]: cannot tell which `Result` `Ok` is
+  --> enums.cblr:39:13
+   |
+39 |     let p = Ok(1);
+   |             ^^^^^ its type is not known here
+   |
+   = help: give it a type: `let r: Result<int, bool> = Ok(1);`
+
+error[E0214]: expected `i64`, found `Option<i64>`
+  --> enums.cblr:40:18
+   |
+40 |     let q: int = Some(1);
+   |                  ^^^^^^^ this is `Option<i64>`
+
+error[E0214]: expected `i64`, found `Option<_>`
+  --> enums.cblr:41:18
+   |
+41 |     let r: int = None;
+   |                  ^^^^ this is `Option<_>`
+
+error[E0227]: `?` needs an `Option` or a `Result`
+  --> enums.cblr:42:13
+   |
+42 |     let t = 5?;
+   |             ^ this is `i64`
+
+22 errors in enums.cblr

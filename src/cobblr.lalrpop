@@ -38,7 +38,9 @@ pub DeriveAttrStruct: ast::Decl = Sp<DeriveKind>;
 
 DeriveKind: DeclKind = {
     "#derive" "(" <ids:IdentifierList> ")" <s:StructDecl> =>
-        DeclKind::DerivedStruct(ids, Box::new(s))
+        DeclKind::Derived(ids, Box::new(s)),
+    "#derive" "(" <ids:IdentifierList> ")" <e:EnumDecl> =>
+        DeclKind::Derived(ids, Box::new(e)),
 };
 
 pub Declarations: Vec<ast::Decl> = {

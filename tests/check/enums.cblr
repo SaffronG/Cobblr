@@ -1,0 +1,43 @@
+enum Shape { Circle(f64), Rect(f64, f64), Dot }
+enum Color { Red, Green, Blue }
+enum Twice { A, A }
+struct Point { x: int }
+
+fn opt() -> Option<int> { None }
+fn res() -> Result<int, bool> { Ok(1) }
+fn plain() -> int {
+    let a = opt()?;
+    a
+}
+fn wrong_err() -> Result<int, i32> {
+    let b = res()?;
+    Ok(b)
+}
+
+fn main() {
+    // Coverage, with what is missing.
+    let s = Shape::Dot;
+    let a = match s { Shape::Circle(_) => 1, Shape::Dot => 2 };
+    let b = match (true, Color::Red) { (true, _) => 1, (false, Color::Red) => 2, (false, Color::Green) => 3 };
+    let c = match opt() { Some(1) => 1, None => 2 };
+    let d = match res() { Ok(_) => 1, Err(true) => 2 };
+    let e = match s { Shape::Rect(_, _) => 1, _ => 2, Shape::Dot => 3 };
+    let f = match Color::Red { Color::Red | Color::Green => 1, Color::Green | Color::Blue => 2 };
+
+    // Unknown and wrong variants.
+    let g = Shape::Square(1.0);
+    let h = Shape::Circle;
+    let i = Shape::Rect(1.0);
+    let j = Shape::Dot(1);
+    let k = Point::Origin;
+    let l = Nope::Thing;
+    let m = match s { Color::Red => 1, _ => 2 };
+    let n = match s { Shape::Rect(w) => 1, _ => 2 };
+
+    // Option and Result need to know their types.
+    let o = None;
+    let p = Ok(1);
+    let q: int = Some(1);
+    let r: int = None;
+    let t = 5?;
+}

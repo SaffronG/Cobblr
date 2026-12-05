@@ -1,0 +1,90 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0228]: `a` was moved
+  --> moves.cblr:12:10
+   |
+11 |     take(a);
+   |          - moved here
+12 |     take(a);
+   |          ^ used here after the move
+   |
+   = note: `Pos` is not `Copy`, so using it moves it
+   = help: to copy it instead, add `#derive(Copy)` before `Pos`'s declaration
+
+error[E0228]: `b` was moved
+  --> moves.cblr:17:13
+   |
+16 |     let b2 = b;
+   |              - moved here
+17 |     let n = b.x;
+   |             ^^^ used here after the move
+   |
+   = note: `Pos` is not `Copy`, so using it moves it
+   = help: to copy it instead, add `#derive(Copy)` before `Pos`'s declaration
+
+error[E0228]: part of `l` was moved: `l.from`
+  --> moves.cblr:22:15
+   |
+21 |     let from = l.from;
+   |                ------ moved here
+22 |     take_line(l);
+   |               ^ used here after the move
+   |
+   = note: `Pos` is not `Copy`, so using it moves it
+   = help: to copy it instead, add `#derive(Copy)` before `Pos`'s declaration
+
+error[E0228]: `c` was moved
+  --> moves.cblr:27:10
+   |
+26 |     if n > 0 { take(c); }
+   |                     - moved here
+27 |     take(c);
+   |          ^ used here after the move
+   |
+   = note: `Pos` is not `Copy`, so using it moves it
+   = help: to copy it instead, add `#derive(Copy)` before `Pos`'s declaration
+
+error[E0228]: `d` was moved
+  --> moves.cblr:32:14
+   |
+32 |         take(d);
+   |              ^ used here after the move
+   |              - moved here, the time before around the loop
+   |
+   = note: `Pos` is not `Copy`, so using it moves it
+   = help: to copy it instead, add `#derive(Copy)` before `Pos`'s declaration
+
+error[E0228]: `s` was moved
+  --> moves.cblr:38:17
+   |
+37 |     let m = match s { Shape::Dot(p) => p.x, Shape::Empty => 0 };
+   |                   - moved here
+38 |     let again = s;
+   |                 ^ used here after the move
+   |
+   = note: `Shape` is not `Copy`, so using it moves it
+   = help: to copy it instead, add `#derive(Copy)` before `Shape`'s declaration
+
+error[E0229]: cannot assign into `e`, which was moved
+  --> moves.cblr:43:14
+   |
+42 |     take_line(e);
+   |               - moved here
+43 |     e.from = Pos <- (x: 5, y: 5);
+   |              ^^^^^^^^^^^^^^^^^^^ assigned here
+   |
+   = help: assign the whole of `e` instead
+
+error[E0228]: `o` was moved
+  --> moves.cblr:48:14
+   |
+47 |     let o2 = o;
+   |              - moved here
+48 |     let o3 = o;
+   |              ^ used here after the move
+   |
+   = note: `Option<Pos>` is not `Copy`, so using it moves it
+
+8 errors in moves.cblr
