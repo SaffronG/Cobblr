@@ -1,0 +1,27 @@
+exit: 0
+--- stdout
+--- Lexing & Parsing ---
+Program {
+    decls: [
+        Let(
+            Name(
+                "s",
+            ),
+            None,
+            String(
+                "a\n\t\r\0\"\\ é #x // y",
+            ),
+        ),
+        Let(
+            Name(
+                "e",
+            ),
+            None,
+            String(
+                "",
+            ),
+        ),
+    ],
+}
+--- stderr
+

@@ -1,0 +1,1 @@
+fn main() { let x: i32 = 5; let y = x + 7; let _ = y; print("{} {}", y, x); }

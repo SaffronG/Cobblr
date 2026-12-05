@@ -24,6 +24,7 @@ impl<K: fmt::Debug> fmt::Debug for Node<K> {
 pub type Ident = Node<String>;
 pub type Decl = Node<DeclKind>;
 pub type Binding = Node<BindingKind>;
+pub type Block = Node<BlockKind>;
 pub type Stmt = Node<StmtKind>;
 pub type Expr = Node<ExprKind>;
 pub type Pattern = Node<PatternKind>;
@@ -133,13 +134,22 @@ impl TraitMethod {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Block {
+#[derive(Clone)]
+pub struct BlockKind {
     pub statements: Vec<Stmt>,
     pub implicit_return: Option<Expr>,
 }
 
-impl Block {
+impl fmt::Debug for BlockKind {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Block")
+            .field("statements", &self.statements)
+            .field("implicit_return", &self.implicit_return)
+            .finish()
+    }
+}
+
+impl BlockKind {
     /// A trailing `match`, or `if` with an `else`, parses as a statement but is
     /// the block's value, so it becomes the implicit return.
     pub fn new(mut statements: Vec<Stmt>, mut implicit_return: Option<Expr>) -> Self {
@@ -159,7 +169,7 @@ impl Block {
                 }
             };
         }
-        Block {
+        BlockKind {
             statements,
             implicit_return,
         }
@@ -270,6 +280,14 @@ pub enum ExprKind {
     Shl(Box<Expr>, Box<Expr>),
     Shr(Box<Expr>, Box<Expr>),
     Nor(Box<Expr>, Box<Expr>),
+}
+
+impl Block {
+    /// A block holding just an expression, which may not have had braces.
+    pub fn of(e: Expr) -> Self {
+        let span = e.span.clone();
+        Node::new(BlockKind::new(vec![], Some(e)), span)
+    }
 }
 
 impl Expr {

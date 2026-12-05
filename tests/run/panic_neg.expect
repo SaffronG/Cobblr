@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+
+--- stderr
+panic: integer overflow
+ --> panic_neg.cblr:1:23

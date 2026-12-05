@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0001]: unexpected character `@`
+ --> tab_and_utf8.cblr:2:14
+  |
+2 |     let x = "é" @ 3;
+  |                 ^ not valid here

@@ -1,0 +1,16 @@
+fn bump(x: int) -> int {
+    let mut x = x;
+    x += 1;
+    x
+}
+fn main() {
+    let mut a: i32 = 20;
+    a += 5; a -= 1; a *= 3; a /= 5; a %= 10;
+    println("{}", a); //= 4
+    let mut b = 1;
+    if true { b = b + bump(b); let b = 100; println("{}", b); } //= 100
+    println("{}", b); //= 3
+    let mut outer = 0;
+    for i in 0..1000000 { let mut inner = i; inner += 1; outer += inner % 2; }
+    println("{}", outer); //= 500000
+}

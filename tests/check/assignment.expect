@@ -1,0 +1,104 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0216]: cannot assign to `p`
+ --> assignment.cblr:2:5
+  |
+1 | fn f(p: int) {
+  |      - defined here
+2 |     p = 1;
+  |     ^ is not mutable
+  |
+  = help: make a mutable copy with `let mut p = p;`
+
+error[E0216]: cannot assign to `x`
+ --> assignment.cblr:4:5
+  |
+3 |     let x = 1;
+  |         - defined here
+4 |     x += 1;
+  |     ^ is not mutable
+  |
+  = help: declare it with `let mut x`
+
+error[E0214]: expected `i32`, found `bool`
+ --> assignment.cblr:6:9
+  |
+6 |     y = true;
+  |         ^^^^ this is `bool`
+
+error[E0213]: `5000000000` does not fit in `i32`
+ --> assignment.cblr:7:10
+  |
+7 |     y += 5000000000;
+  |          ^^^^^^^^^^ out of range
+  |
+  = note: `i32` holds -2147483648 to 2147483647
+
+error[E0214]: expected `i32`, found `i64`
+ --> assignment.cblr:8:10
+  |
+8 |     y *= x;
+  |          ^ this is `i64`
+  |
+  = help: convert it with `as i32`
+
+error[E0212]: cannot use `+=` on `bool`
+  --> assignment.cblr:10:5
+   |
+10 |     b += 1;
+   |     ^ this is `bool`
+
+error[E0214]: expected `bool`, found `i64`
+  --> assignment.cblr:11:9
+   |
+11 |     b = 3;
+   |         ^ this is `i64`
+
+error[E0216]: cannot assign to `i`
+  --> assignment.cblr:12:21
+   |
+12 |     for i in 0..3 { i = 1; }
+   |         - defined here
+   |                     ^ is not mutable
+   |
+   = help: make a mutable copy with `let mut i = i;`
+
+error[E0201]: cannot find `missing`
+  --> assignment.cblr:13:5
+   |
+13 |     missing = 1;
+   |     ^^^^^^^ not defined here
+
+error[E0301]: functions as values are not supported yet
+  --> assignment.cblr:14:5
+   |
+14 |     main = 1;
+   |     ^^^^ cannot be compiled yet
+
+error[E0301]: arrays are not supported yet
+  --> assignment.cblr:15:5
+   |
+15 |     a[0] = 1;
+   |     ^^^^ cannot be compiled yet
+
+error[E0301]: structs are not supported yet
+  --> assignment.cblr:16:5
+   |
+16 |     s.x = 1;
+   |     ^^^ cannot be compiled yet
+
+error[E0301]: tuples are not supported yet
+  --> assignment.cblr:17:5
+   |
+17 |     t.0 = 1;
+   |     ^^^ cannot be compiled yet
+
+error[E0301]: references are not supported yet
+  --> assignment.cblr:18:5
+   |
+18 |     *r = 1;
+   |     ^^ cannot be compiled yet
+
+14 errors in assignment.cblr

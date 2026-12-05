@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0102]: unexpected end of file
+ --> eof.cblr:2:15
+  |
+2 |     let x = 4;
+  |               ^ the file ends after this
+  |
+  = note: possible continuations include `let`, `await`, `if`, `for`, `while`, `loop`, `break`, `continue`, and 21 more

@@ -1,0 +1,1 @@
+fn main() { print("{}", f(1)); } fn f(x: int) -> int { return g(x) + 1; } fn g(x: int) -> int { x * 2 }

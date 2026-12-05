@@ -1,0 +1,101 @@
+exit: 0
+--- stdout
+--- Lexing & Parsing ---
+Program {
+    decls: [
+        Function(
+            "f",
+            [
+                "T",
+            ],
+            [
+                [
+                    Param {
+                        name: "x",
+                        ty: Some(
+                            Custom(
+                                "T",
+                            ),
+                        ),
+                        mode: Value,
+                    },
+                ],
+            ],
+            Some(
+                Custom(
+                    "T",
+                ),
+            ),
+            Block {
+                statements: [],
+                implicit_return: Some(
+                    Identifier(
+                        "x",
+                    ),
+                ),
+            },
+        ),
+        ImplTrait(
+            [
+                "T",
+            ],
+            Generic(
+                "Show",
+                [
+                    Custom(
+                        "T",
+                    ),
+                ],
+            ),
+            Generic(
+                "Stack",
+                [
+                    Custom(
+                        "T",
+                    ),
+                ],
+            ),
+            [
+                Function(
+                    "a",
+                    [],
+                    [
+                        [
+                            Param {
+                                name: "self",
+                                ty: None,
+                                mode: Ref,
+                            },
+                            Param {
+                                name: "b",
+                                ty: Some(
+                                    Int32,
+                                ),
+                                mode: MutRef,
+                            },
+                        ],
+                    ],
+                    None,
+                    Block {
+                        statements: [],
+                        implicit_return: None,
+                    },
+                ),
+            ],
+        ),
+        Trait(
+            "Q",
+            [
+                TraitMethod {
+                    name: "r",
+                    params: [],
+                    ret: Some(
+                        Int32,
+                    ),
+                },
+            ],
+        ),
+    ],
+}
+--- stderr
+

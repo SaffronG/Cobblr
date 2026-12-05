@@ -1,0 +1,127 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0212]: cannot use `+` on `bool`
+ --> booleans.cblr:3:13
+  |
+3 |     let a = true + 1;
+  |             ^^^^ this is `bool`
+
+error[E0212]: cannot use `-` on `bool`
+ --> booleans.cblr:4:14
+  |
+4 |     let b = -true;
+  |              ^^^^ this is `bool`
+
+error[E0214]: expected `bool`, found `i64`
+ --> booleans.cblr:5:14
+  |
+5 |     let c = !1;
+  |              ^ this is `i64`
+
+error[E0214]: expected `bool`, found `i64`
+ --> booleans.cblr:6:13
+  |
+6 |     let d = 1 && true;
+  |             ^ this is `i64`
+
+error[E0214]: expected `bool`, found `i64`
+ --> booleans.cblr:7:21
+  |
+7 |     let e = true || 0;
+  |                     ^ this is `i64`
+
+error[E0212]: cannot use `<` on `bool`
+ --> booleans.cblr:8:13
+  |
+8 |     let f = 1 < 2 < 3;
+  |             ^^^^^ this is `bool`
+  |
+  = help: comparisons do not chain: write `a < b && b < c`
+
+error[E0212]: cannot use `<` on `bool`
+ --> booleans.cblr:9:13
+  |
+9 |     let g = true < false;
+  |             ^^^^ this is `bool`
+
+error[E0212]: cannot use `<` on `bool`
+ --> booleans.cblr:9:20
+  |
+9 |     let g = true < false;
+  |                    ^^^^^ this is `bool`
+
+error[E0214]: expected `bool`, found `i64`
+  --> booleans.cblr:10:13
+   |
+10 |     let h = 1 == true;
+   |             ^ this is `i64`
+
+error[E0212]: cannot use `==` on `()`
+  --> booleans.cblr:11:13
+   |
+11 |     let i = unit() == unit();
+   |             ^^^^^^ this is `()`
+
+error[E0212]: cannot use `==` on `()`
+  --> booleans.cblr:11:23
+   |
+11 |     let i = unit() == unit();
+   |                       ^^^^^^ this is `()`
+
+error[E0212]: cannot convert `bool` to `i64`
+  --> booleans.cblr:12:13
+   |
+12 |     let j = true as int;
+   |             ^^^^^^^^^^^ only integers can be converted
+
+error[E0212]: cannot convert `i64` to `bool`
+  --> booleans.cblr:13:13
+   |
+13 |     let k = 1 as bool;
+   |             ^^^^^^^^^ only integers can be converted
+
+error[E0214]: expected `i32`, found `i64`
+  --> booleans.cblr:16:17
+   |
+16 |     let n = l < m;
+   |                 ^ this is `i64`
+   |
+   = help: convert it with `as i32`
+
+error[E0213]: `5000000000` does not fit in `i32`
+  --> booleans.cblr:17:18
+   |
+17 |     let o = l == 5000000000;
+   |                  ^^^^^^^^^^ out of range
+   |
+   = note: `i32` holds -2147483648 to 2147483647
+
+error[E0214]: expected `bool`, found `i64`
+  --> booleans.cblr:18:19
+   |
+18 |     let p: bool = 1;
+   |                   ^ this is `i64`
+
+error[E0214]: expected `i64`, found `bool`
+  --> booleans.cblr:19:18
+   |
+19 |     let q: int = true;
+   |                  ^^^^ this is `bool`
+
+error[E0209]: the first argument of `println` must be a string literal
+  --> booleans.cblr:20:13
+   |
+20 |     println(a);
+   |             ^ not a string literal
+   |
+   = help: write `println("{}", x)`, for example
+
+error[E0212]: cannot print `()`
+  --> booleans.cblr:21:19
+   |
+21 |     println("{}", unit());
+   |                   ^^^^^^ has no value
+
+19 errors in booleans.cblr

@@ -1,0 +1,1 @@
+fn a() { print("a"); } fn b() -> () { a(); print("b") } fn main() { b() }

@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0006]: unknown escape `\q`
+ --> bad_escape.cblr:1:11
+  |
+1 | let s = "a\qb";
+  |           ^^ not a valid escape
+  |
+  = help: valid escapes are \n, \t, \r, \0, \\ and \"

@@ -1,0 +1,15 @@
+fn main() {
+    a == 1 && b == 2 || c;
+    a + b * c % d - e;
+    a & 1 == 0;
+    a + b << 2 & c;
+    a >> b > c;
+    -a.b + !c[0];
+    &a.b;
+    -a as i64 * b;
+    if a as i64 < b {}
+    if a<-1 {}
+    0..n + 1;
+    xs ++ ys |> f |> g;
+    await f()?;
+}

@@ -1,0 +1,1 @@
+fn f() -> int { return 1; print("no"); return 2; } fn main() { print("{}", f()); return; print("no"); }

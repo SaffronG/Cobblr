@@ -1,0 +1,481 @@
+exit: 0
+--- stdout
+--- Lexing & Parsing ---
+Program {
+    decls: [
+        Function(
+            "main",
+            [],
+            [
+                [],
+            ],
+            None,
+            Block {
+                statements: [
+                    LetDecl(
+                        Let(
+                            Tuple(
+                                [
+                                    Name(
+                                        "a",
+                                    ),
+                                    Tuple(
+                                        [
+                                            Name(
+                                                "b",
+                                            ),
+                                            Wildcard,
+                                        ],
+                                    ),
+                                ],
+                            ),
+                            None,
+                            Identifier(
+                                "t",
+                            ),
+                        ),
+                    ),
+                    LetDecl(
+                        LetMut(
+                            Name(
+                                "x",
+                            ),
+                            Some(
+                                Generic(
+                                    "Vec",
+                                    [
+                                        Generic(
+                                            "Vec",
+                                            [
+                                                Tuple(
+                                                    [
+                                                        Int32,
+                                                        Function(
+                                                            [
+                                                                Bool,
+                                                            ],
+                                                            Some(
+                                                                Tuple(
+                                                                    [],
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ],
+                                                ),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ),
+                            Array(
+                                [],
+                            ),
+                        ),
+                    ),
+                    Assign {
+                        target: Deref(
+                            DotAccess(
+                                Identifier(
+                                    "p",
+                                ),
+                                "x",
+                            ),
+                        ),
+                        op: Assign,
+                        value: Number(
+                            Int32(
+                                1,
+                            ),
+                        ),
+                    },
+                    Assign {
+                        target: TupleIndex(
+                            TupleIndex(
+                                Identifier(
+                                    "t",
+                                ),
+                                0,
+                            ),
+                            1,
+                        ),
+                        op: Assign,
+                        value: Number(
+                            Int32(
+                                2,
+                            ),
+                        ),
+                    },
+                    Assign {
+                        target: DotAccess(
+                            Index(
+                                DotAccess(
+                                    Identifier(
+                                        "a",
+                                    ),
+                                    "b",
+                                ),
+                                Number(
+                                    Int32(
+                                        0,
+                                    ),
+                                ),
+                            ),
+                            "c",
+                        ),
+                        op: Mod,
+                        value: Number(
+                            Int32(
+                                3,
+                            ),
+                        ),
+                    },
+                    If(
+                        IfStmt {
+                            cond: Identifier(
+                                "a",
+                            ),
+                            then_branch: Block {
+                                statements: [
+                                    ExprStmt(
+                                        Call(
+                                            Identifier(
+                                                "b",
+                                            ),
+                                            [],
+                                        ),
+                                    ),
+                                ],
+                                implicit_return: None,
+                            },
+                            else_branch: None,
+                        },
+                    ),
+                    ExprStmt(
+                        Neg(
+                            Number(
+                                Int32(
+                                    1,
+                                ),
+                            ),
+                        ),
+                    ),
+                    ExprStmt(
+                        If(
+                            IfStmt {
+                                cond: Identifier(
+                                    "a",
+                                ),
+                                then_branch: Block {
+                                    statements: [],
+                                    implicit_return: Some(
+                                        Number(
+                                            Int32(
+                                                1,
+                                            ),
+                                        ),
+                                    ),
+                                },
+                                else_branch: Some(
+                                    Block {
+                                        statements: [],
+                                        implicit_return: Some(
+                                            If(
+                                                IfStmt {
+                                                    cond: Identifier(
+                                                        "b",
+                                                    ),
+                                                    then_branch: Block {
+                                                        statements: [],
+                                                        implicit_return: Some(
+                                                            Number(
+                                                                Int32(
+                                                                    2,
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    },
+                                                    else_branch: Some(
+                                                        Block {
+                                                            statements: [],
+                                                            implicit_return: Some(
+                                                                Number(
+                                                                    Int32(
+                                                                        3,
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        },
+                                                    ),
+                                                },
+                                            ),
+                                        ),
+                                    },
+                                ),
+                            },
+                        ),
+                    ),
+                    ExprStmt(
+                        Match {
+                            value: Identifier(
+                                "v",
+                            ),
+                            arms: [
+                                MatchArm {
+                                    pattern: Or(
+                                        [
+                                            Number(
+                                                Int32(
+                                                    1,
+                                                ),
+                                            ),
+                                            Number(
+                                                Int32(
+                                                    2,
+                                                ),
+                                            ),
+                                        ],
+                                    ),
+                                    guard: Some(
+                                        Identifier(
+                                            "g",
+                                        ),
+                                    ),
+                                    body: Block {
+                                        statements: [],
+                                        implicit_return: Some(
+                                            Number(
+                                                Int32(
+                                                    3,
+                                                ),
+                                            ),
+                                        ),
+                                    },
+                                },
+                                MatchArm {
+                                    pattern: Tuple(
+                                        [
+                                            Path(
+                                                Single(
+                                                    "a",
+                                                ),
+                                            ),
+                                            Wildcard,
+                                        ],
+                                    ),
+                                    guard: None,
+                                    body: Block {
+                                        statements: [],
+                                        implicit_return: Some(
+                                            Number(
+                                                Int32(
+                                                    4,
+                                                ),
+                                            ),
+                                        ),
+                                    },
+                                },
+                                MatchArm {
+                                    pattern: Variant(
+                                        Nested(
+                                            Single(
+                                                "Error",
+                                            ),
+                                            "Foo",
+                                        ),
+                                        [
+                                            Path(
+                                                Single(
+                                                    "x",
+                                                ),
+                                            ),
+                                            Number(
+                                                Int32(
+                                                    -1,
+                                                ),
+                                            ),
+                                        ],
+                                    ),
+                                    guard: None,
+                                    body: Block {
+                                        statements: [],
+                                        implicit_return: Some(
+                                            Number(
+                                                Int32(
+                                                    5,
+                                                ),
+                                            ),
+                                        ),
+                                    },
+                                },
+                                MatchArm {
+                                    pattern: Tuple(
+                                        [],
+                                    ),
+                                    guard: None,
+                                    body: Block {
+                                        statements: [],
+                                        implicit_return: Some(
+                                            Number(
+                                                Int32(
+                                                    6,
+                                                ),
+                                            ),
+                                        ),
+                                    },
+                                },
+                            ],
+                        },
+                    ),
+                    LetDecl(
+                        Let(
+                            Name(
+                                "f",
+                            ),
+                            None,
+                            Closure(
+                                [],
+                                Block {
+                                    statements: [
+                                        LetDecl(
+                                            Let(
+                                                Name(
+                                                    "y",
+                                                ),
+                                                None,
+                                                Number(
+                                                    Int32(
+                                                        1,
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ],
+                                    implicit_return: Some(
+                                        Identifier(
+                                            "y",
+                                        ),
+                                    ),
+                                },
+                            ),
+                        ),
+                    ),
+                    LetDecl(
+                        Let(
+                            Name(
+                                "g",
+                            ),
+                            None,
+                            Closure(
+                                [
+                                    Param {
+                                        name: "x",
+                                        ty: None,
+                                        mode: Value,
+                                    },
+                                    Param {
+                                        name: "y",
+                                        ty: Some(
+                                            Int64,
+                                        ),
+                                        mode: MutRef,
+                                    },
+                                ],
+                                Block {
+                                    statements: [],
+                                    implicit_return: Some(
+                                        Identifier(
+                                            "x",
+                                        ),
+                                    ),
+                                },
+                            ),
+                        ),
+                    ),
+                    For(
+                        Tuple(
+                            [
+                                Name(
+                                    "i",
+                                ),
+                                Wildcard,
+                            ],
+                        ),
+                        RangeInclusive(
+                            Number(
+                                Int32(
+                                    0,
+                                ),
+                            ),
+                            Number(
+                                Int32(
+                                    9,
+                                ),
+                            ),
+                        ),
+                        Block {
+                            statements: [
+                                Continue,
+                            ],
+                            implicit_return: None,
+                        },
+                    ),
+                ],
+                implicit_return: Some(
+                    Match {
+                        value: Identifier(
+                            "v",
+                        ),
+                        arms: [
+                            MatchArm {
+                                pattern: Variant(
+                                    Single(
+                                        "Some",
+                                    ),
+                                    [
+                                        Variant(
+                                            Single(
+                                                "Ok",
+                                            ),
+                                            [
+                                                Path(
+                                                    Single(
+                                                        "n",
+                                                    ),
+                                                ),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                guard: None,
+                                body: Block {
+                                    statements: [],
+                                    implicit_return: Some(
+                                        Identifier(
+                                            "n",
+                                        ),
+                                    ),
+                                },
+                            },
+                            MatchArm {
+                                pattern: Wildcard,
+                                guard: None,
+                                body: Block {
+                                    statements: [],
+                                    implicit_return: Some(
+                                        Number(
+                                            Int32(
+                                                0,
+                                            ),
+                                        ),
+                                    ),
+                                },
+                            },
+                        ],
+                    },
+                ),
+            },
+        ),
+    ],
+}
+--- stderr
+

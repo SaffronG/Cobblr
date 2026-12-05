@@ -1,6 +1,7 @@
 use crate::ast;
 use crate::ast::{
     BindingKind,
+    BlockKind,
     DeclKind,
     ExprKind,
     Node,
@@ -223,8 +224,10 @@ OtherBinding: BindingKind = {
     }
 };
 
-pub Block: ast::Block = {
-    "{" <stmts:StatementList> <ret:MaybeImplicitReturn> "}" => ast::Block::new(stmts, ret)
+pub Block: ast::Block = Sp<BlockBody>;
+
+BlockBody: BlockKind = {
+    "{" <stmts:StatementList> <ret:MaybeImplicitReturn> "}" => BlockKind::new(stmts, ret)
 };
 
 pub StatementList: Vec<ast::Stmt> = {
@@ -304,7 +307,10 @@ IfStmt: ast::IfStmt = {
 // `else if` is an `else` block holding only the nested `if`.
 ElseBody: ast::Block = {
     Block,
-    <is:Sp<IfStmt>> => ast::Block::new(vec![Node::new(StmtKind::If(is.kind), is.span)], None)
+    <is:Sp<IfStmt>> => {
+        let span = is.span.clone();
+        Node::new(BlockKind::new(vec![Node::new(StmtKind::If(is.kind), is.span)], None), span)
+    }
 };
 
 pub MaybeImplicitReturn: Option<ast::Expr> = {
@@ -334,7 +340,7 @@ MatchArm: ast::MatchArm = {
 
 LastMatchArm: ast::MatchArm = {
     <head:MatchHead> <e:Expr> =>
-        ast::MatchArm { pattern: head.0, guard: head.1, body: ast::Block::new(vec![], Some(e)) }
+        ast::MatchArm { pattern: head.0, guard: head.1, body: ast::Block::of(e) }
 };
 
 MatchHead: (ast::Pattern, Option<ast::Expr>) = {
@@ -570,7 +576,7 @@ Closure: ast::Expr = Sp<ClosureKind>;
 ClosureKind: ExprKind = {
     <params:ClosureParams> <body:Block> => ExprKind::Closure(params, Box::new(body)),
     <params:ClosureParams> <body:Expr> "end" =>
-        ExprKind::Closure(params, Box::new(ast::Block::new(vec![], Some(body)))),
+        ExprKind::Closure(params, Box::new(ast::Block::of(body))),
 };
 
 ClosureParams: Vec<ast::Param> = {

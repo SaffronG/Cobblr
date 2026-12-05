@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+Hello 127
+{1} {} "q" \ é
+--- stderr
+

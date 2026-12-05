@@ -1,0 +1,143 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0202]: `f` is defined twice
+ --> many_errors.cblr:2:4
+  |
+1 | fn f(a: i32, a: int) -> int { a; }
+  |    - first defined here
+2 | fn f() {}
+  |    ^ defined again here
+
+error[E0204]: parameter `x` has no type
+ --> many_errors.cblr:3:6
+  |
+3 | fn g(x) -> bool { true }
+  |      ^ needs a type
+  |
+  = help: write `x: int`, for example
+
+error[E0301]: structs are not supported yet
+ --> many_errors.cblr:4:1
+  |
+4 | struct P { x: int }
+  | ^^^^^^^^^^^^^^^^^^^ cannot be compiled yet
+
+error[E0203]: unknown type `string`
+ --> many_errors.cblr:5:15
+  |
+5 | fn h(p: P, s: string) -> i32 { undefined(1) + q }
+  |               ^^^^^^ not found
+  |
+  = help: use `BStr` for borrowed text or `String` for owned text
+
+error[E0202]: `a` is defined twice
+ --> many_errors.cblr:1:14
+  |
+1 | fn f(a: i32, a: int) -> int { a; }
+  |      - first used here
+  |              ^ used again here
+
+error[E0211]: `f` does not return a value
+ --> many_errors.cblr:1:4
+  |
+1 | fn f(a: i32, a: int) -> int { a; }
+  |    ^ the body ends without a value
+  |                         --- expected `i64`
+  |
+  = help: remove the last `;` to return that expression
+
+error[E0201]: cannot find function `undefined`
+ --> many_errors.cblr:5:32
+  |
+5 | fn h(p: P, s: string) -> i32 { undefined(1) + q }
+  |                                ^^^^^^^^^ not defined
+
+error[E0201]: cannot find `q`
+ --> many_errors.cblr:5:47
+  |
+5 | fn h(p: P, s: string) -> i32 { undefined(1) + q }
+  |                                               ^ not defined here
+
+error[E0213]: `5000000000` does not fit in `i32`
+ --> many_errors.cblr:7:18
+  |
+7 |     let x: i32 = 5000000000;
+  |                  ^^^^^^^^^^ out of range
+  |
+  = note: `i32` holds -2147483648 to 2147483647
+
+error[E0214]: expected `i64`, found `i32`
+ --> many_errors.cblr:9:18
+  |
+9 |     let z: int = y;
+  |                  ^ this is `i32`
+  |
+  = help: convert it with `as i64`
+
+error[E0206]: `h` takes 2 arguments, but 1 was given
+  --> many_errors.cblr:10:5
+   |
+ 5 | fn h(p: P, s: string) -> i32 { undefined(1) + q }
+   |    - defined here
+10 |     h(1);
+   |     ^^^^ in this call
+
+error[E0210]: the format string has 2 placeholders, but 1 value was given
+  --> many_errors.cblr:11:11
+   |
+11 |     print("{} {}", z);
+   |           ^^^^^^^ in this format string
+
+error[E0209]: only `{}` placeholders are supported
+  --> many_errors.cblr:12:11
+   |
+12 |     print("{0}", z);
+   |           ^^^^^ in this format string
+   |
+   = help: use `{}` for a value, and `{{` or `}}` for a brace
+
+error[E0209]: the first argument of `print` must be a string literal
+  --> many_errors.cblr:13:11
+   |
+13 |     print(z);
+   |           ^ not a string literal
+   |
+   = help: write `print("{}", x)`, for example
+
+error[E0214]: expected `bool`, found `i64`
+  --> many_errors.cblr:16:8
+   |
+16 |     if z { }
+   |        ^ this is `i64`
+
+error[E0205]: `y` is not a function
+  --> many_errors.cblr:17:5
+   |
+17 |     y();
+   |     ^ this is `i32`
+
+error[E0214]: expected `i32`, found `i64`
+  --> many_errors.cblr:18:9
+   |
+18 |     y + z;
+   |         ^ this is `i64`
+   |
+   = help: convert it with `as i32`
+
+error[E0212]: cannot print `()`
+  --> many_errors.cblr:19:17
+   |
+19 |     print("{}", print("a"));
+   |                 ^^^^^^^^^^ has no value
+
+error[E0214]: expected `()`, found `i64`
+  --> many_errors.cblr:20:5
+   |
+20 |     z
+   |     ^ this is `i64`
+   |
+   = help: add `;` to discard the value
+
+19 errors in many_errors.cblr

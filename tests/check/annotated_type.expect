@@ -1,0 +1,21 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0214]: expected `i64`, found `i32`
+ --> annotated_type.cblr:1:46
+  |
+1 | fn f() -> i32 { 1 } fn main() { let z: int = f(); let y: i32 = 1; y + z; }
+  |                                              ^^^ this is `i32`
+  |
+  = help: convert it with `as i64`
+
+error[E0214]: expected `i32`, found `i64`
+ --> annotated_type.cblr:1:71
+  |
+1 | fn f() -> i32 { 1 } fn main() { let z: int = f(); let y: i32 = 1; y + z; }
+  |                                                                       ^ this is `i64`
+  |
+  = help: convert it with `as i32`
+
+2 errors in annotated_type.cblr

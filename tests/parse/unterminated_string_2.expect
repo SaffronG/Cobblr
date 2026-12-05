@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0002]: unterminated string
+ --> unterminated_string_2.cblr:1:9
+  |
+1 | let x = "abc;
+  |         ^^^^^ this string is never closed
+  |
+  = help: add a closing `"`

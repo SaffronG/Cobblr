@@ -1,0 +1,8 @@
+# a comment
+#derived comment
+#
+#derive(A, B)
+struct P {
+ x: i32,
+}
+# last

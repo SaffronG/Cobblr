@@ -10,7 +10,11 @@ use std::ops::Range;
 pub enum Type {
     Int32,
     Int64,
+    Bool,
     Unit,
+    /// The type of code that never finishes, such as a block ending in
+    /// `return`. It is compatible with everything.
+    Never,
     /// Stands in after an error, and is compatible with everything so that one
     /// mistake is not reported again by everything that uses it. Never reaches
     /// codegen.
@@ -21,6 +25,11 @@ impl Type {
     pub fn is_int(self) -> bool {
         matches!(self, Type::Int32 | Type::Int64)
     }
+
+    /// Whether the type has values that exist at run time.
+    pub fn is_value(self) -> bool {
+        self.is_int() || self == Type::Bool
+    }
 }
 
 impl fmt::Display for Type {
@@ -28,7 +37,9 @@ impl fmt::Display for Type {
         f.write_str(match self {
             Type::Int32 => "i32",
             Type::Int64 => "i64",
+            Type::Bool => "bool",
             Type::Unit => "()",
+            Type::Never => "!",
             Type::Error => "<error>",
         })
     }
@@ -38,7 +49,7 @@ impl fmt::Display for Type {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FnId(pub usize);
 
-/// A parameter or `let`, unique within its function.
+/// A parameter or variable, unique within its function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalId(pub usize);
 
@@ -61,13 +72,37 @@ pub struct Block {
     pub stmts: Vec<Stmt>,
     /// The implicit return.
     pub value: Option<Expr>,
+    /// `Never` if the end is not reached, even when there is a value.
+    pub ty: Type,
 }
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    Let(LocalId, Expr),
+    Let {
+        local: LocalId,
+        ty: Type,
+        mutable: bool,
+        value: Expr,
+    },
+    Assign(LocalId, Expr),
     Expr(Expr),
     Return(Option<Expr>),
+    While(Expr, Block),
+    Loop(Block),
+    For(Box<For>),
+    Break,
+    Continue,
+}
+
+/// A loop over a range of integers.
+#[derive(Debug, Clone)]
+pub struct For {
+    pub local: LocalId,
+    pub ty: Type,
+    pub start: Expr,
+    pub end: Expr,
+    pub inclusive: bool,
+    pub body: Block,
 }
 
 #[derive(Debug, Clone)]
@@ -80,15 +115,29 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
+    Bool(bool),
     Local(LocalId),
     Neg(Box<Expr>),
+    Not(Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    Compare(CompareOp, Box<Expr>, Box<Expr>),
+    /// Short-circuiting `&&` and `||`.
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    If(Box<If>),
     /// Converts between integer types.
     Cast(Box<Expr>),
     Call(FnId, Vec<Expr>),
     Print(Vec<PrintPart>),
     /// Paired with `Type::Error`.
     Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct If {
+    pub cond: Expr,
+    pub then_block: Block,
+    pub else_block: Option<Block>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +157,36 @@ impl fmt::Display for BinaryOp {
             BinaryOp::Mul => "*",
             BinaryOp::Div => "/",
             BinaryOp::Mod => "%",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOp {
+    Equal,
+    NotEqual,
+    Less,
+    LessEq,
+    Greater,
+    GreaterEq,
+}
+
+impl CompareOp {
+    /// Whether it only tests equality, which works on every type.
+    pub fn is_equality(self) -> bool {
+        matches!(self, CompareOp::Equal | CompareOp::NotEqual)
+    }
+}
+
+impl fmt::Display for CompareOp {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            CompareOp::Equal => "==",
+            CompareOp::NotEqual => "!=",
+            CompareOp::Less => "<",
+            CompareOp::LessEq => "<=",
+            CompareOp::Greater => ">",
+            CompareOp::GreaterEq => ">=",
         })
     }
 }

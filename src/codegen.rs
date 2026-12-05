@@ -2,15 +2,20 @@
 
 use crate::diagnostics::line_column;
 use crate::typed::{
-    BinaryOp, Block, Expr, ExprKind, Function, LocalId, PrintPart, Program, Stmt, Type,
+    BinaryOp, Block, CompareOp, Expr, ExprKind, For, Function, If, LocalId, PrintPart, Program,
+    Stmt, Type,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
+
+/// The value of code that is never reached.
+const POISON: &str = "poison";
 
 /// Functions defined in runtime/cobblr_rt.c.
 const RUNTIME: &str = "\
 declare void @cobblr_print_text(ptr, i64)
 declare void @cobblr_print_int(i64)
+declare void @cobblr_print_bool(i1 zeroext)
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
 
@@ -24,6 +29,10 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
         file_name,
         next_id: 0,
         locals: HashMap::new(),
+        allocas: String::new(),
+        label: String::new(),
+        loops: Vec::new(),
+        ret: Type::Unit,
     };
     let mut functions = String::new();
     for function in &program.functions {
@@ -63,8 +72,27 @@ struct Codegen<'a> {
     // The function being emitted.
     body: String,
     next_id: usize,
-    /// The value of each local. Locals are immutable, so they need no storage.
-    locals: HashMap<LocalId, String>,
+    locals: HashMap<LocalId, Storage>,
+    /// Stack slots go at the start of the function, so that loops reuse them.
+    allocas: String,
+    /// The basic block being emitted.
+    label: String,
+    /// The loops being emitted, innermost last.
+    loops: Vec<LoopLabels>,
+    ret: Type,
+}
+
+#[derive(Clone)]
+enum Storage {
+    /// An immutable local is just its value.
+    Value(String),
+    /// A mutable one is a stack slot, which LLVM turns back into a value.
+    Slot(String),
+}
+
+struct LoopLabels {
+    on_continue: String,
+    on_break: String,
 }
 
 impl<'a> Codegen<'a> {
@@ -72,56 +100,310 @@ impl<'a> Codegen<'a> {
         self.body.clear();
         self.next_id = 0;
         self.locals.clear();
+        self.allocas.clear();
+        self.label = "entry".to_string();
+        self.ret = function.ret;
 
         let mut params = Vec::new();
         for &(id, ty) in &function.params {
             let value = format!("%p{}", id.0);
             params.push(format!("{} {}", llvm_type(ty), value));
-            self.locals.insert(id, value);
+            self.locals.insert(id, Storage::Value(value));
         }
-        self.block(&function.body, function.ret);
+        let value = self.block(&function.body);
+        self.ret(&value);
 
         format!(
-            "define internal {} {}({}) {{\nentry:\n{}}}\n\n",
+            "define internal {} {}({}) {{\nentry:\n{}{}}}\n\n",
             llvm_type(function.ret),
             symbol(function),
             params.join(", "),
+            self.allocas,
             self.body
         )
     }
 
-    fn block(&mut self, block: &Block, ret: Type) {
+    /// Emit a block and return its value, as for `expr`.
+    fn block(&mut self, block: &Block) -> String {
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Let(id, value) => {
-                    let value = self.expr(value);
-                    self.locals.insert(*id, value);
+            self.stmt(stmt);
+        }
+        let value = match &block.value {
+            Some(e) => self.expr(e),
+            None => String::new(),
+        };
+        if block.ty == Type::Never {
+            return POISON.to_string();
+        }
+        value
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let {
+                local,
+                ty,
+                mutable,
+                value,
+            } => {
+                let value = self.expr(value);
+                let storage = if *mutable && ty.is_value() {
+                    let slot = self.slot(*ty);
+                    self.store(*ty, &value, &slot);
+                    Storage::Slot(slot)
+                } else {
+                    Storage::Value(value)
+                };
+                self.locals.insert(*local, storage);
+            }
+            Stmt::Assign(local, value) => {
+                let ty = value.ty;
+                let value = self.expr(value);
+                // A unit variable has no slot, and nothing to store in one.
+                if let Storage::Slot(slot) = self.locals[local].clone() {
+                    self.store(ty, &value, &slot);
                 }
-                Stmt::Expr(e) => {
-                    self.expr(e);
+            }
+            Stmt::Expr(e) => {
+                self.expr(e);
+            }
+            Stmt::Return(value) => {
+                let value = match value {
+                    Some(e) => self.expr(e),
+                    None => String::new(),
+                };
+                self.ret(&value);
+                self.unreachable();
+            }
+            Stmt::While(cond, body) => {
+                let id = self.fresh();
+                let (head, start, end) = (
+                    format!("while{id}"),
+                    format!("do{id}"),
+                    format!("done{id}"),
+                );
+                self.jump(&head);
+                self.start(&head);
+                let cond = self.expr(cond);
+                self.branch(&cond, &start, &end);
+                self.start(&start);
+                self.loop_body(body, &head, &end);
+                self.jump(&head);
+                self.start(&end);
+            }
+            Stmt::Loop(body) => {
+                let id = self.fresh();
+                let (head, end) = (format!("loop{id}"), format!("done{id}"));
+                self.jump(&head);
+                self.start(&head);
+                self.loop_body(body, &head, &end);
+                self.jump(&head);
+                self.start(&end);
+            }
+            Stmt::For(f) => self.for_loop(f),
+            Stmt::Break => {
+                if let Some(to) = self.loops.last().map(|l| l.on_break.clone()) {
+                    self.jump(&to);
+                    self.unreachable();
                 }
-                // Anything after a return is unreachable.
-                Stmt::Return(value) => return self.ret(value.as_ref(), ret),
+            }
+            Stmt::Continue => {
+                if let Some(to) = self.loops.last().map(|l| l.on_continue.clone()) {
+                    self.jump(&to);
+                    self.unreachable();
+                }
             }
         }
-        self.ret(block.value.as_ref(), ret)
     }
 
-    fn ret(&mut self, value: Option<&Expr>, ty: Type) {
-        let value = value.map(|e| self.expr(e)).unwrap_or_default();
-        if ty == Type::Unit {
-            self.line("ret void");
+    fn loop_body(&mut self, body: &Block, on_continue: &str, on_break: &str) {
+        self.loops.push(LoopLabels {
+            on_continue: on_continue.to_string(),
+            on_break: on_break.to_string(),
+        });
+        self.block(body);
+        self.loops.pop();
+    }
+
+    /// The counter cannot overflow: it is only incremented below the end.
+    fn for_loop(&mut self, f: &For) {
+        let ty = llvm_type(f.ty);
+        let start = self.expr(&f.start);
+        let end_value = self.expr(&f.end);
+        let id = self.fresh();
+        let (head, body, step, end) = (
+            format!("for{id}"),
+            format!("do{id}"),
+            format!("next{id}"),
+            format!("done{id}"),
+        );
+
+        let slot = self.slot(f.ty);
+        self.store(f.ty, &start, &slot);
+        self.jump(&head);
+
+        self.start(&head);
+        let counter = self.assign(&format!("load {ty}, ptr {slot}"));
+        let op = if f.inclusive { "sle" } else { "slt" };
+        let more = self.assign(&format!("icmp {op} {ty} {counter}, {end_value}"));
+        self.branch(&more, &body, &end);
+
+        self.start(&body);
+        self.locals
+            .insert(f.local, Storage::Value(counter.clone()));
+        self.loop_body(&f.body, &step, &end);
+        self.jump(&step);
+
+        self.start(&step);
+        if f.inclusive {
+            // The end may be the largest integer, so stop before passing it.
+            let last = self.assign(&format!("icmp eq {ty} {counter}, {end_value}"));
+            let increment = format!("more{id}");
+            self.branch(&last, &end, &increment);
+            self.start(&increment);
+        }
+        let next = self.assign(&format!("add {ty} {counter}, 1"));
+        self.store(f.ty, &next, &slot);
+        self.jump(&head);
+
+        self.start(&end);
+    }
+
+    fn if_else(&mut self, s: &If, ty: Type) -> String {
+        let id = self.fresh();
+        let (then_label, else_label, end) = (
+            format!("then{id}"),
+            format!("else{id}"),
+            format!("endif{id}"),
+        );
+        let cond = self.expr(&s.cond);
+        let otherwise = if s.else_block.is_some() {
+            &else_label
         } else {
-            self.line(&format!("ret {} {}", llvm_type(ty), value));
+            &end
+        };
+        self.branch(&cond, &then_label, otherwise);
+
+        // Nested blocks may end elsewhere than where they started, so the
+        // labels for the phi are taken at the end of each branch.
+        self.start(&then_label);
+        let then_value = self.block(&s.then_block);
+        let then_end = self.label.clone();
+        self.jump(&end);
+
+        let mut else_end = String::new();
+        let mut else_value = String::new();
+        if let Some(block) = &s.else_block {
+            self.start(&else_label);
+            else_value = self.block(block);
+            else_end = self.label.clone();
+            self.jump(&end);
+        }
+
+        self.start(&end);
+        if ty.is_value() {
+            self.assign(&format!(
+                "phi {} [ {then_value}, %{then_end} ], [ {else_value}, %{else_end} ]",
+                llvm_type(ty)
+            ))
+        } else {
+            String::new()
         }
     }
 
-    /// Emit an expression and return its LLVM value, which is empty for unit.
+    /// `&&` and `||` only evaluate the right side if the left does not decide.
+    fn logical(&mut self, l: &Expr, r: &Expr, is_and: bool) -> String {
+        let id = self.fresh();
+        let (right, end) = (format!("right{id}"), format!("logic{id}"));
+        let l = self.expr(l);
+        let l_end = self.label.clone();
+        if is_and {
+            self.branch(&l, &right, &end);
+        } else {
+            self.branch(&l, &end, &right);
+        }
+        self.start(&right);
+        let r = self.expr(r);
+        let r_end = self.label.clone();
+        self.jump(&end);
+        self.start(&end);
+        self.assign(&format!(
+            "phi i1 [ {}, %{l_end} ], [ {r}, %{r_end} ]",
+            !is_and
+        ))
+    }
+
+    fn ret(&mut self, value: &str) {
+        if self.ret.is_value() {
+            self.line(&format!("ret {} {}", llvm_type(self.ret), value));
+        } else {
+            self.line("ret void");
+        }
+    }
+
+    /// Start a block for the code after a `return`, `break` or `continue`. It
+    /// is never reached, and LLVM deletes it.
+    fn unreachable(&mut self) {
+        let label = format!("dead{}", self.fresh());
+        self.start(&label);
+    }
+
+    fn start(&mut self, label: &str) {
+        let _ = writeln!(self.body, "{label}:");
+        self.label = label.to_string();
+    }
+
+    fn jump(&mut self, label: &str) {
+        self.line(&format!("br label %{label}"));
+    }
+
+    fn branch(&mut self, cond: &str, yes: &str, no: &str) {
+        self.line(&format!("br i1 {cond}, label %{yes}, label %{no}"));
+    }
+
+    fn slot(&mut self, ty: Type) -> String {
+        let slot = format!("%s{}", self.fresh());
+        let _ = writeln!(self.allocas, "  {slot} = alloca {}", llvm_type(ty));
+        slot
+    }
+
+    fn store(&mut self, ty: Type, value: &str, slot: &str) {
+        self.line(&format!("store {} {value}, ptr {slot}", llvm_type(ty)));
+    }
+
+    /// Emit an expression and return its LLVM value, which is empty for unit and
+    /// poison if it is never reached.
     fn expr(&mut self, expr: &Expr) -> String {
+        let value = self.expr_value(expr);
+        if expr.ty == Type::Never {
+            return POISON.to_string();
+        }
+        value
+    }
+
+    fn expr_value(&mut self, expr: &Expr) -> String {
         let ty = llvm_type(expr.ty);
         match &expr.kind {
             ExprKind::Int(n) => n.to_string(),
-            ExprKind::Local(id) => self.locals[id].clone(),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Local(id) => match self.locals[id].clone() {
+                Storage::Value(value) => value,
+                Storage::Slot(slot) => self.assign(&format!("load {ty}, ptr {slot}")),
+            },
+            ExprKind::Not(inner) => {
+                let value = self.expr(inner);
+                self.assign(&format!("xor i1 {value}, true"))
+            }
+            ExprKind::And(l, r) => self.logical(l, r, true),
+            ExprKind::Or(l, r) => self.logical(l, r, false),
+            ExprKind::If(s) => self.if_else(s, expr.ty),
+            ExprKind::Compare(op, l, r) => {
+                // If one side is never reached, the other has the type.
+                let ty = llvm_type(if l.ty == Type::Never { r.ty } else { l.ty });
+                let l = self.expr(l);
+                let r = self.expr(r);
+                self.assign(&format!("icmp {} {ty} {l}, {r}", condition(*op)))
+            }
             ExprKind::Neg(inner) => {
                 let value = self.expr(inner);
                 self.overflowing("ssub", ty, "0", &value, expr)
@@ -149,7 +431,8 @@ impl<'a> Codegen<'a> {
                 let callee = &self.program.functions[id.0];
                 let args: Vec<String> = args
                     .iter()
-                    .map(|a| format!("{} {}", llvm_type(a.ty), self.expr(a)))
+                    .zip(&callee.params)
+                    .map(|(a, &(_, ty))| format!("{} {}", llvm_type(ty), self.expr(a)))
                     .collect();
                 let call = format!("call {} {}({})", ty, symbol(callee), args.join(", "));
                 if expr.ty == Type::Unit {
@@ -174,7 +457,7 @@ impl<'a> Codegen<'a> {
                         PrintPart::Text(text) => self.print_text(text),
                         PrintPart::Value(_) => {
                             if let Some((ty, value)) = values.next() {
-                                self.print_int(ty, value);
+                                self.print_value(ty, &value);
                             }
                         }
                     }
@@ -193,12 +476,19 @@ impl<'a> Codegen<'a> {
         ));
     }
 
-    fn print_int(&mut self, ty: Type, value: String) {
-        let value = match ty {
-            Type::Int32 => self.assign(&format!("sext i32 {value} to i64")),
-            _ => value,
-        };
-        self.line(&format!("call void @cobblr_print_int(i64 {value})"));
+    fn print_value(&mut self, ty: Type, value: &str) {
+        match ty {
+            Type::Int32 => {
+                let value = self.assign(&format!("sext i32 {value} to i64"));
+                self.line(&format!("call void @cobblr_print_int(i64 {value})"));
+            }
+            Type::Int64 => self.line(&format!("call void @cobblr_print_int(i64 {value})")),
+            Type::Bool => self.line(&format!(
+                "call void @cobblr_print_bool(i1 zeroext {value})"
+            )),
+            // Never reached.
+            Type::Unit | Type::Never | Type::Error => {}
+        }
     }
 
     /// An operation that panics instead of wrapping around.
@@ -232,15 +522,13 @@ impl<'a> Codegen<'a> {
         let message = self.constant(&c_string(message));
         let file = self.constant(&c_string(self.file_name));
         let (line, column) = line_column(self.source, at.span.start);
-        self.line(&format!(
-            "br i1 {condition}, label %panic{id}, label %ok{id}"
-        ));
-        let _ = writeln!(self.body, "panic{id}:");
+        self.branch(condition, &format!("panic{id}"), &format!("ok{id}"));
+        self.start(&format!("panic{id}"));
         self.line(&format!(
             "call void @cobblr_panic(ptr {message}, ptr {file}, i32 {line}, i32 {column})"
         ));
         self.line("unreachable");
-        let _ = writeln!(self.body, "ok{id}:");
+        self.start(&format!("ok{id}"));
     }
 
     /// The name of a constant with these bytes.
@@ -290,8 +578,22 @@ fn llvm_type(ty: Type) -> &'static str {
     match ty {
         Type::Int32 => "i32",
         Type::Int64 => "i64",
+        Type::Bool => "i1",
         Type::Unit => "void",
+        // Its only value is poison, which any type has.
+        Type::Never => "i64",
         Type::Error => unreachable!("the type checker rejects programs with errors"),
+    }
+}
+
+fn condition(op: CompareOp) -> &'static str {
+    match op {
+        CompareOp::Equal => "eq",
+        CompareOp::NotEqual => "ne",
+        CompareOp::Less => "slt",
+        CompareOp::LessEq => "sle",
+        CompareOp::Greater => "sgt",
+        CompareOp::GreaterEq => "sge",
     }
 }
 

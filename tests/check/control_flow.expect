@@ -1,0 +1,158 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0214]: an `if` without an `else` cannot have a value
+ --> control_flow.cblr:2:16
+  |
+2 |     if x > 0 { 1 }
+  |                ^ this is `i64`
+  |
+  = help: add an `else`, or `;` to discard the value
+
+error[E0211]: `missing_else` does not return a value
+ --> control_flow.cblr:1:4
+  |
+1 | fn missing_else(x: int) -> int {
+  |    ^^^^^^^^^^^^ the body ends without a value
+  |                            --- expected `i64`
+  |
+  = help: add an `else`, or a value after the `if`
+
+error[E0214]: an `if` without an `else` cannot have a value
+ --> control_flow.cblr:5:36
+  |
+5 |     if x > 0 { 1 } else if x < 0 { 2 }
+  |                                    ^ this is `i64`
+  |
+  = help: add an `else`, or `;` to discard the value
+
+error[E0214]: expected `i64`, found `()`
+ --> control_flow.cblr:5:25
+  |
+5 |     if x > 0 { 1 } else if x < 0 { 2 }
+  |                         ^^^^^^^^^^^^^^ this is `()`
+  |
+  = help: end the block with a value of type `i64`
+
+error[E0214]: expected `i64`, found `()`
+ --> control_flow.cblr:8:25
+  |
+8 |     if x > 0 { 1 } else { }
+  |                         ^^^ this is `()`
+  |
+  = help: end the block with a value of type `i64`
+
+error[E0214]: expected `i64`, found `bool`
+  --> control_flow.cblr:11:35
+   |
+11 |     let y = if x > 0 { x } else { true };
+   |                                   ^^^^ this is `bool`
+
+error[E0214]: expected `i64`, found `()`
+  --> control_flow.cblr:12:18
+   |
+12 |     let z: int = if x > 0 { 1 };
+   |                  ^^^^^^^^^^^^^^ this is `()`
+   |
+   = help: add an `else`, so that there is always a value
+
+error[E0214]: expected `i64`, found `bool`
+  --> control_flow.cblr:13:27
+   |
+13 |     if x > 0 { 1 } else { x < 3 }
+   |                           ^^^^^ this is `bool`
+
+error[E0211]: `ends_in_loop` does not return a value
+  --> control_flow.cblr:15:4
+   |
+15 | fn ends_in_loop() -> int {
+   |    ^^^^^^^^^^^^ the body ends without a value
+   |                      --- expected `i64`
+
+error[E0211]: `ends_in_broken_loop` does not return a value
+  --> control_flow.cblr:18:4
+   |
+18 | fn ends_in_broken_loop() -> int {
+   |    ^^^^^^^^^^^^^^^^^^^ the body ends without a value
+   |                             --- expected `i64`
+
+error[E0215]: `break` outside of a loop
+  --> control_flow.cblr:24:5
+   |
+24 |     break;
+   |     ^^^^^^ not in a loop
+
+error[E0215]: `continue` outside of a loop
+  --> control_flow.cblr:25:5
+   |
+25 |     continue;
+   |     ^^^^^^^^^ not in a loop
+
+error[E0214]: expected `bool`, found `i64`
+  --> control_flow.cblr:26:8
+   |
+26 |     if 1 { }
+   |        ^ this is `i64`
+
+error[E0214]: expected `bool`, found `i64`
+  --> control_flow.cblr:27:11
+   |
+27 |     while 0 { }
+   |           ^ this is `i64`
+
+error[E0214]: expected `()`, found `i64`
+  --> control_flow.cblr:28:12
+   |
+28 |     loop { 5 }
+   |            ^ this is `i64`
+   |
+   = help: add `;` to discard the value
+
+error[E0212]: cannot use `..` on `bool`
+  --> control_flow.cblr:29:17
+   |
+29 |     for i in 0..true { }
+   |                 ^^^^ this is `bool`
+
+error[E0301]: loops over anything but a range are not supported yet
+  --> control_flow.cblr:30:14
+   |
+30 |     for i in 5 { i; }
+   |              ^ cannot be compiled yet
+
+error[E0301]: tuples are not supported yet
+  --> control_flow.cblr:31:9
+   |
+31 |     for (a, b) in 0..3 { a + b; }
+   |         ^^^^^^ cannot be compiled yet
+
+error[E0214]: expected `()`, found `i64`
+  --> control_flow.cblr:32:15
+   |
+32 |     if true { 1 } else { 2 }
+   |               ^ this is `i64`
+   |
+   = help: add `;` to discard the value
+
+error[E0214]: expected `()`, found `i64`
+  --> control_flow.cblr:32:26
+   |
+32 |     if true { 1 } else { 2 }
+   |                          ^ this is `i64`
+   |
+   = help: add `;` to discard the value
+
+error[E0301]: ranges are not supported yet
+  --> control_flow.cblr:33:13
+   |
+33 |     let r = 0..5;
+   |             ^^^^ cannot be compiled yet
+
+error[E0201]: cannot find `inner`
+  --> control_flow.cblr:35:5
+   |
+35 |     inner;
+   |     ^^^^^ not defined here
+
+22 errors in control_flow.cblr

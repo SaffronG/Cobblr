@@ -8,10 +8,10 @@
 //! cannot be compiled yet.
 
 use crate::ast;
-use crate::ast::{BindingKind, DeclKind, ExprKind, ParamMode, StmtKind, TypeKind};
+use crate::ast::{AssignOp, BindingKind, DeclKind, ExprKind, ParamMode, StmtKind, TypeKind};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed;
-use crate::typed::{BinaryOp, FnId, LocalId, PrintPart, Type};
+use crate::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Check a whole program, reporting every error found rather than just the first.
@@ -31,7 +31,7 @@ pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>
     }
 }
 
-/// A function declaration that M1 can compile.
+/// A function declaration that can be compiled.
 struct FnDecl<'a> {
     name: &'a ast::Ident,
     params: &'a [ast::Param],
@@ -48,6 +48,16 @@ struct Signature {
     ret_span: Option<Span>,
 }
 
+#[derive(Clone)]
+struct Local {
+    id: LocalId,
+    ty: Type,
+    mutable: bool,
+    /// Declared by `let`, rather than as a parameter or loop variable.
+    is_let: bool,
+    span: Span,
+}
+
 #[derive(Default)]
 struct TcEnv {
     /// `None` marks a function that exists but could not be declared.
@@ -55,8 +65,12 @@ struct TcEnv {
     signatures: Vec<Signature>,
     /// Names of user types, none of which are supported yet.
     user_types: HashSet<String>,
-    scopes: Vec<HashMap<String, (LocalId, Type)>>,
+    scopes: Vec<HashMap<String, Local>>,
     next_local: usize,
+    /// The return type of the function being checked.
+    ret: Option<Type>,
+    /// The loops being checked, and whether each has a `break`.
+    loops: Vec<bool>,
     errors: Vec<Diagnostic>,
 }
 
@@ -70,17 +84,24 @@ impl TcEnv {
     }
 
     /// Add a local to the innermost scope. A repeated name shadows the old one.
-    fn push_name(&mut self, name: &str, ty: Type) -> LocalId {
+    fn push_name(&mut self, name: &str, ty: Type, mutable: bool, span: Span) -> LocalId {
         let id = LocalId(self.next_local);
         self.next_local += 1;
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), (id, ty));
+            let local = Local {
+                id,
+                ty,
+                mutable,
+                is_let: false,
+                span,
+            };
+            scope.insert(name.to_string(), local);
         }
         id
     }
 
-    fn lookup(&self, name: &str) -> Option<(LocalId, Type)> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+    fn lookup(&self, name: &str) -> Option<Local> {
+        self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
 
     fn error(&mut self, diagnostic: Diagnostic) {
@@ -200,6 +221,7 @@ impl TcEnv {
         let what = match &ty.kind {
             TypeKind::Int32 => return Type::Int32,
             TypeKind::Int64 => return Type::Int64,
+            TypeKind::Bool => return Type::Bool,
             TypeKind::Tuple(items) if items.is_empty() => return Type::Unit,
             // The declaration itself has already been reported.
             TypeKind::Custom(name) if self.user_types.contains(name) => return Type::Error,
@@ -213,7 +235,6 @@ impl TcEnv {
                 return Type::Error;
             }
             TypeKind::Float32 | TypeKind::Float64 => "floats",
-            TypeKind::Bool => "booleans",
             TypeKind::String | TypeKind::BStr => "string values",
             TypeKind::Generic(..) => "generic types",
             TypeKind::Reference(_) | TypeKind::MutableReference(_) => "references",
@@ -241,7 +262,7 @@ fn check_main(env: &mut TcEnv) -> Option<FnId> {
                 .primary(sig.name.span, "must be `main()`"),
         );
     }
-    if sig.ret.is_int() {
+    if sig.ret.is_value() {
         env.error(
             Diagnostic::error("E0208", "`main` cannot return a value")
                 .primary(sig.ret_span.unwrap_or_default(), "remove this"),
@@ -252,6 +273,7 @@ fn check_main(env: &mut TcEnv) -> Option<FnId> {
 
 fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     env.next_local = 0;
+    env.ret = Some(decl.sig.ret);
     env.push_scope();
 
     let mut seen: HashMap<&str, Span> = HashMap::new();
@@ -265,7 +287,8 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
                     .secondary(first, "first used here"),
             );
         }
-        params.push((env.push_name(&name.kind, ty), ty));
+        let id = env.push_name(&name.kind, ty, false, name.span.clone());
+        params.push((id, ty));
     }
 
     let body = check_body(env, decl);
@@ -280,23 +303,8 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
 
 fn check_body(env: &mut TcEnv, decl: &FnDecl) -> typed::Block {
     let ret = decl.sig.ret;
-    let mut stmts = Vec::new();
-    for stmt in &decl.body.statements {
-        stmts.extend(check_stmt(env, stmt, ret));
-    }
-
-    let value = decl
-        .body
-        .implicit_return
-        .as_ref()
-        .map(|e| check_expr(env, e, ret));
-
-    let returns = value.is_some()
-        || matches!(
-            decl.body.statements.last().map(|s| &s.kind),
-            Some(StmtKind::Return(_))
-        );
-    if !returns && ret.is_int() {
+    let body = check_block(env, decl.body, Some(ret));
+    if body.value.is_none() && body.ty == Type::Unit && ret.is_value() {
         let mut error = Diagnostic::error(
             "E0211",
             format!("`{}` does not return a value", decl.name.kind),
@@ -305,47 +313,239 @@ fn check_body(env: &mut TcEnv, decl: &FnDecl) -> typed::Block {
         if let Some(ty) = decl.ret {
             error = error.secondary(ty.span.clone(), format!("expected `{}`", ret));
         }
-        // The usual cause: `x + y;` where `x + y` was meant.
-        if let Some(StmtKind::ExprStmt(_)) = decl.body.statements.last().map(|s| &s.kind) {
-            error = error.help("remove the last `;` to return that expression");
-        }
+        error = match decl.body.kind.statements.last().map(|s| &s.kind) {
+            // The usual cause: `x + y;` where `x + y` was meant.
+            Some(StmtKind::ExprStmt(_)) => {
+                error.help("remove the last `;` to return that expression")
+            }
+            Some(StmtKind::If(_)) => error.help("add an `else`, or a value after the `if`"),
+            _ => error,
+        };
         env.error(error);
     }
-    typed::Block { stmts, value }
+    body
 }
 
-fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt, ret: Type) -> Option<typed::Stmt> {
-    let what = match &stmt.kind {
-        StmtKind::LetDecl(decl) => return check_let(env, decl),
-        StmtKind::ExprStmt(e) => return Some(typed::Stmt::Expr(infer_expr(env, e))),
-        StmtKind::Return(Some(e)) => {
-            return Some(typed::Stmt::Return(Some(check_expr(env, e, ret))))
-        }
-        StmtKind::Return(None) => {
-            if ret.is_int() {
-                env.error(mismatch(ret, Type::Unit, stmt.span.clone()));
-            }
-            return Some(typed::Stmt::Return(None));
-        }
-        StmtKind::Assign { .. } => "assignments",
-        StmtKind::If(_) => "`if` statements",
-        StmtKind::While(..) | StmtKind::Loop(_) | StmtKind::For(..) => "loops",
-        StmtKind::Break | StmtKind::Continue => "loops",
-        StmtKind::Match(_) => "`match` statements",
+/// Check a block in its own scope. Its value is checked against `expected`, but
+/// when there is no value it is up to the caller whether one was needed.
+fn check_block(env: &mut TcEnv, block: &ast::Block, expected: Option<Type>) -> typed::Block {
+    env.push_scope();
+    let mut stmts = Vec::new();
+    let mut diverges = false;
+    for stmt in &block.kind.statements {
+        let (stmt, stmt_diverges) = check_stmt(env, stmt);
+        stmts.extend(stmt);
+        diverges |= stmt_diverges;
+    }
+    let value = block.kind.implicit_return.as_ref().map(|e| match expected {
+        Some(expected) => check_expr(env, e, expected),
+        None => infer_expr(env, e),
+    });
+    env.drop_scope();
+
+    let ty = match &value {
+        _ if diverges => Type::Never,
+        Some(value) => value.ty,
+        None => Type::Unit,
     };
-    env.unsupported(what, stmt.span.clone());
-    None
+    typed::Block { stmts, value, ty }
 }
 
-fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> Option<typed::Stmt> {
-    let (binding, ty, value) = match &decl.kind {
-        DeclKind::Let(b, ty, e) => (b, ty, e),
-        DeclKind::LetMut(b, ty, e) => {
-            // Still declare the name below, so its uses are not errors as well.
-            env.unsupported("mutable variables", decl.span.clone());
-            (b, ty, e)
+/// Check a block that must have a value of type `expected`.
+fn check_branch(env: &mut TcEnv, block: &ast::Block, expected: Type) -> typed::Block {
+    let checked = check_block(env, block, Some(expected));
+    if checked.value.is_none() && checked.ty == Type::Unit && expected.is_value() {
+        env.error(
+            mismatch(expected, Type::Unit, block.span.clone())
+                .help(format!("end the block with a value of type `{}`", expected)),
+        );
+    }
+    checked
+}
+
+/// Returns the statement, unless it had an error, and whether it diverges:
+/// whether the statement after it can never be reached.
+fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt) -> (Option<typed::Stmt>, bool) {
+    let span = stmt.span.clone();
+    match &stmt.kind {
+        StmtKind::LetDecl(decl) => check_let(env, decl),
+        StmtKind::ExprStmt(e) => {
+            let e = infer_expr(env, e);
+            let diverges = e.ty == Type::Never;
+            (Some(typed::Stmt::Expr(e)), diverges)
         }
-        _ => return None,
+        // An `if` used as a statement, so its branches have no value.
+        StmtKind::If(s) => {
+            let e = check_if(env, s, Some(Type::Unit), span);
+            let diverges = e.ty == Type::Never;
+            (Some(typed::Stmt::Expr(e)), diverges)
+        }
+        StmtKind::Assign { target, op, value } => (check_assign(env, target, *op, value, span), false),
+        StmtKind::Return(value) => {
+            let ret = env.ret.unwrap_or(Type::Error);
+            let value = value.as_ref().map(|e| check_expr(env, e, ret));
+            if value.is_none() && ret.is_value() {
+                env.error(mismatch(ret, Type::Unit, span));
+            }
+            (Some(typed::Stmt::Return(value)), true)
+        }
+        StmtKind::While(cond, body) => {
+            let cond = check_expr(env, cond, Type::Bool);
+            let (body, _) = check_loop(env, body);
+            (Some(typed::Stmt::While(cond, body)), false)
+        }
+        StmtKind::Loop(body) => {
+            let (body, has_break) = check_loop(env, body);
+            (Some(typed::Stmt::Loop(body)), !has_break)
+        }
+        StmtKind::For(binding, iter, body) => (check_for(env, binding, iter, body), false),
+        StmtKind::Break => {
+            match env.loops.last_mut() {
+                Some(has_break) => *has_break = true,
+                None => outside_loop(env, "break", span),
+            }
+            (Some(typed::Stmt::Break), true)
+        }
+        StmtKind::Continue => {
+            if env.loops.is_empty() {
+                outside_loop(env, "continue", span);
+            }
+            (Some(typed::Stmt::Continue), true)
+        }
+        StmtKind::Match(_) => {
+            env.unsupported("`match` statements", span);
+            (None, false)
+        }
+    }
+}
+
+fn outside_loop(env: &mut TcEnv, keyword: &str, span: Span) {
+    env.error(
+        Diagnostic::error("E0215", format!("`{}` outside of a loop", keyword))
+            .primary(span, "not in a loop"),
+    );
+}
+
+/// Check a loop's body. Also returns whether it has a `break`.
+fn check_loop(env: &mut TcEnv, body: &ast::Block) -> (typed::Block, bool) {
+    env.loops.push(false);
+    let body = check_block(env, body, Some(Type::Unit));
+    let has_break = env.loops.pop().unwrap_or(false);
+    (body, has_break)
+}
+
+fn check_for(
+    env: &mut TcEnv,
+    binding: &ast::Binding,
+    iter: &ast::Expr,
+    body: &ast::Block,
+) -> Option<typed::Stmt> {
+    let range = match &iter.kind {
+        ExprKind::Range(start, end) => Some((start, end, false)),
+        ExprKind::RangeInclusive(start, end) => Some((start, end, true)),
+        _ => None,
+    };
+    let Some((start, end, inclusive)) = range else {
+        env.unsupported("loops over anything but a range", iter.span.clone());
+        env.push_scope();
+        push_unknown(env, binding);
+        check_loop(env, body);
+        env.drop_scope();
+        return None;
+    };
+
+    let symbol = if inclusive { "..=" } else { ".." };
+    let (start, end) = infer_operands(env, start, end, |env, e| infer_operand(env, e, symbol));
+    let ty = join(start.ty, end.ty);
+
+    env.push_scope();
+    let name = match &binding.kind {
+        BindingKind::Name(name) => name.as_str(),
+        BindingKind::Wildcard => "_",
+        BindingKind::Tuple(_) => {
+            env.unsupported("tuples", binding.span.clone());
+            push_unknown(env, binding);
+            "_"
+        }
+    };
+    let local = env.push_name(name, ty, false, binding.span.clone());
+    let (body, _) = check_loop(env, body);
+    env.drop_scope();
+
+    Some(typed::Stmt::For(Box::new(typed::For {
+        local,
+        ty,
+        start,
+        end,
+        inclusive,
+        body,
+    })))
+}
+
+fn check_assign(
+    env: &mut TcEnv,
+    target: &ast::Expr,
+    op: AssignOp,
+    value: &ast::Expr,
+    span: Span,
+) -> Option<typed::Stmt> {
+    let ExprKind::Identifier(name) = &target.kind else {
+        let what = match &target.kind {
+            ExprKind::Index(..) => "arrays",
+            ExprKind::TupleIndex(..) => "tuples",
+            ExprKind::Deref(_) => "references",
+            _ => "structs",
+        };
+        env.unsupported(what, target.span.clone());
+        infer_expr(env, value);
+        return None;
+    };
+    let Some(local) = env.lookup(name) else {
+        // Reports the name as undefined, or as a function.
+        infer_name(env, name, target.span.clone());
+        infer_expr(env, value);
+        return None;
+    };
+
+    if !local.mutable && local.ty != Type::Error {
+        env.error(
+            Diagnostic::error("E0216", format!("cannot assign to `{}`", name))
+                .primary(target.span.clone(), "is not mutable")
+                .secondary(local.span.clone(), "defined here")
+                .help(if local.is_let {
+                    format!("declare it with `let mut {}`", name)
+                } else {
+                    format!("make a mutable copy with `let mut {0} = {0};`", name)
+                }),
+        );
+    }
+
+    let op = match op {
+        AssignOp::Assign => {
+            let value = check_expr(env, value, local.ty);
+            return Some(typed::Stmt::Assign(local.id, value));
+        }
+        AssignOp::Add => BinaryOp::Add,
+        AssignOp::Sub => BinaryOp::Sub,
+        AssignOp::Mul => BinaryOp::Mul,
+        AssignOp::Div => BinaryOp::Div,
+        AssignOp::Mod => BinaryOp::Mod,
+    };
+    // `x += e` is `x = x + e`.
+    let current = infer_operand(env, target, &format!("{}=", op));
+    let value = check_operand(env, value, current.ty, &format!("{}=", op));
+    let ty = join(current.ty, value.ty);
+    Some(typed::Stmt::Assign(
+        local.id,
+        binary(op, current, value, ty, span),
+    ))
+}
+
+fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> (Option<typed::Stmt>, bool) {
+    let (binding, ty, value, mutable) = match &decl.kind {
+        DeclKind::Let(b, ty, e) => (b, ty, e, false),
+        DeclKind::LetMut(b, ty, e) => (b, ty, e, true),
+        _ => return (None, false),
     };
 
     // The value is checked first, so `let x = x + 1` uses the previous `x`.
@@ -361,11 +561,20 @@ fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> Option<typed::Stmt> {
             (value, ty)
         }
     };
+    let diverges = value.ty == Type::Never;
 
-    match &binding.kind {
+    let stmt = match &binding.kind {
         BindingKind::Name(name) => {
-            let id = env.push_name(name, ty);
-            Some(typed::Stmt::Let(id, value))
+            let local = env.push_name(name, ty, mutable, binding.span.clone());
+            if let Some(local) = env.scopes.last_mut().and_then(|s| s.get_mut(name)) {
+                local.is_let = true;
+            }
+            Some(typed::Stmt::Let {
+                local,
+                ty,
+                mutable,
+                value,
+            })
         }
         BindingKind::Wildcard => Some(typed::Stmt::Expr(value)),
         BindingKind::Tuple(_) => {
@@ -373,14 +582,15 @@ fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> Option<typed::Stmt> {
             push_unknown(env, binding);
             None
         }
-    }
+    };
+    (stmt, diverges)
 }
 
 /// Declare the names in an unsupported binding, so their uses are not errors.
 fn push_unknown(env: &mut TcEnv, binding: &ast::Binding) {
     match &binding.kind {
         BindingKind::Name(name) => {
-            env.push_name(name, Type::Error);
+            env.push_name(name, Type::Error, true, binding.span.clone());
         }
         BindingKind::Wildcard => {}
         BindingKind::Tuple(items) => items.iter().for_each(|b| push_unknown(env, b)),
@@ -389,6 +599,9 @@ fn push_unknown(env: &mut TcEnv, binding: &ast::Binding) {
 
 /// Γ ⊢ expr ⇐ expected
 fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: Type) -> typed::Expr {
+    if let ExprKind::If(s) = &expr.kind {
+        return check_if(env, s, Some(expected), expr.span.clone());
+    }
     if expected.is_int() {
         if let Some(value) = literal(expr) {
             return check_literal(env, value, expected, expr.span.clone());
@@ -405,7 +618,7 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: Type) -> typed::Expr 
     }
 
     let found = infer_expr(env, expr);
-    if found.ty != expected && found.ty != Type::Error && expected != Type::Error {
+    if !compatible(found.ty, expected) {
         let mut error = mismatch(expected, found.ty, expr.span.clone());
         if found.ty.is_int() && expected.is_int() {
             error = error.help(format!("convert it with `as {}`", expected));
@@ -425,7 +638,13 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         return check_literal(env, value, Type::Int64, span);
     }
     if let Some((op, l, r)) = arithmetic(expr) {
-        return infer_arithmetic(env, op, l, r, span);
+        let symbol = op.to_string();
+        let (l, r) = infer_operands(env, l, r, |env, e| infer_operand(env, e, &symbol));
+        let ty = join(l.ty, r.ty);
+        return binary(op, l, r, ty, span);
+    }
+    if let Some((op, l, r)) = comparison(expr) {
+        return infer_comparison(env, op, l, r, span);
     }
 
     let what = match &expr.kind {
@@ -437,13 +656,19 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Cast(inner, ty) => {
             let inner = infer_expr(env, inner);
             let target = env.resolve_type(ty);
-            if inner.ty == Type::Unit {
-                env.error(
-                    Diagnostic::error("E0212", format!("cannot convert `()` to `{}`", target))
-                        .primary(inner.span.clone(), "has no value"),
-                );
-            }
             if !inner.ty.is_int() || !target.is_int() {
+                if !matches!(inner.ty, Type::Error | Type::Never) && target != Type::Error {
+                    env.error(
+                        Diagnostic::error(
+                            "E0212",
+                            format!("cannot convert `{}` to `{}`", inner.ty, target),
+                        )
+                        .primary(span.clone(), "only integers can be converted"),
+                    );
+                }
+                if inner.ty == Type::Never {
+                    return inner;
+                }
                 return error_expr(span);
             }
             return typed::Expr {
@@ -453,15 +678,42 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
             };
         }
         ExprKind::Call(callee, args) => return infer_call(env, callee, args, span),
+        ExprKind::If(s) => return check_if(env, s, None, span),
+        ExprKind::Bool(b) => {
+            return typed::Expr {
+                kind: typed::ExprKind::Bool(*b),
+                ty: Type::Bool,
+                span,
+            }
+        }
+        ExprKind::Not(inner) => {
+            let inner = Box::new(check_expr(env, inner, Type::Bool));
+            return typed::Expr {
+                kind: typed::ExprKind::Not(inner),
+                ty: Type::Bool,
+                span,
+            };
+        }
+        ExprKind::LogicalAnd(l, r) | ExprKind::LogicalOr(l, r) => {
+            let l = Box::new(check_expr(env, l, Type::Bool));
+            let r = Box::new(check_expr(env, r, Type::Bool));
+            let kind = match &expr.kind {
+                ExprKind::LogicalAnd(..) => typed::ExprKind::And(l, r),
+                _ => typed::ExprKind::Or(l, r),
+            };
+            return typed::Expr {
+                kind,
+                ty: Type::Bool,
+                span,
+            };
+        }
         ExprKind::Tuple(items) if items.is_empty() => "unit values",
         ExprKind::Number(_) => "floats",
-        ExprKind::Bool(_) | ExprKind::Not(_) => "booleans",
         ExprKind::String(_) => "string values",
         ExprKind::Deref(_) | ExprKind::Reference(_) | ExprKind::MutReference(_) => "references",
         ExprKind::Await(_) => "async functions",
         ExprKind::Try(_) | ExprKind::Variant(..) => "`Option` and `Result`",
         ExprKind::Match { .. } => "`match` expressions",
-        ExprKind::If(_) => "`if` expressions",
         ExprKind::Tuple(_) | ExprKind::TupleIndex(..) => "tuples",
         ExprKind::Array(_) | ExprKind::Index(..) => "arrays",
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
@@ -471,13 +723,6 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Closure(..) => "closures",
         ExprKind::Pipe(..) => "pipes",
         ExprKind::Concat(..) => "string values",
-        ExprKind::LogicalOr(..) | ExprKind::LogicalAnd(..) => "booleans",
-        ExprKind::Equal(..)
-        | ExprKind::NotEqual(..)
-        | ExprKind::Less(..)
-        | ExprKind::LessEq(..)
-        | ExprKind::Greater(..)
-        | ExprKind::GreaterEq(..) => "comparisons",
         _ => "bitwise operators",
     };
     env.unsupported(what, span.clone());
@@ -485,14 +730,14 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
 }
 
 fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
-    if let Some((id, ty)) = env.lookup(name) {
+    if let Some(local) = env.lookup(name) {
         return typed::Expr {
-            kind: typed::ExprKind::Local(id),
-            ty,
+            kind: typed::ExprKind::Local(local.id),
+            ty: local.ty,
             span,
         };
     }
-    if env.functions.contains_key(name) || name == "print" {
+    if env.functions.contains_key(name) || is_print(name) {
         env.unsupported("functions as values", span.clone());
     } else {
         env.error(
@@ -503,25 +748,157 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
     error_expr(span)
 }
 
-fn infer_arithmetic(
+/// Check an `if`, with each branch against `expected` if there is one.
+fn check_if(
     env: &mut TcEnv,
-    op: BinaryOp,
+    s: &ast::IfStmt,
+    expected: Option<Type>,
+    span: Span,
+) -> typed::Expr {
+    let cond = check_expr(env, &s.cond, Type::Bool);
+
+    let (then_block, else_block) = match (&s.else_branch, expected) {
+        (None, _) => {
+            if let Some(expected) = expected.filter(|e| e.is_value()) {
+                env.error(
+                    mismatch(expected, Type::Unit, span.clone())
+                        .help("add an `else`, so that there is always a value"),
+                );
+            }
+            (check_if_only(env, &s.then_branch, expected), None)
+        }
+        (Some(other), Some(expected)) => {
+            let then_block = check_branch(env, &s.then_branch, expected);
+            (then_block, Some(check_branch(env, other, expected)))
+        }
+        // The first branch decides the type, unless it is only literals.
+        (Some(other), None) if literal_block(&s.then_branch) && !literal_block(other) => {
+            let other = check_block(env, other, None);
+            let then_block = check_other_branch(env, &s.then_branch, other.ty);
+            (then_block, Some(other))
+        }
+        (Some(other), None) => {
+            let then_block = check_block(env, &s.then_branch, None);
+            let other = check_other_branch(env, other, then_block.ty);
+            (then_block, Some(other))
+        }
+    };
+
+    let ty = match &else_block {
+        // Even if the branch diverges, the condition may be false.
+        None => Type::Unit,
+        Some(other) => join(then_block.ty, other.ty),
+    };
+    typed::Expr {
+        kind: typed::ExprKind::If(Box::new(typed::If {
+            cond,
+            then_block,
+            else_block,
+        })),
+        ty,
+        span,
+    }
+}
+
+/// Check the block of an `if` without an `else`.
+fn check_if_only(env: &mut TcEnv, block: &ast::Block, expected: Option<Type>) -> typed::Block {
+    // If a value is expected, the missing `else` has already been reported.
+    if let Some(expected) = expected.filter(|e| e.is_value()) {
+        return check_block(env, block, Some(expected));
+    }
+    let checked = check_block(env, block, None);
+    if let Some(value) = checked.value.as_ref().filter(|_| checked.ty.is_value()) {
+        env.error(
+            Diagnostic::error("E0214", "an `if` without an `else` cannot have a value")
+                .primary(value.span.clone(), format!("this is `{}`", value.ty))
+                .help("add an `else`, or `;` to discard the value"),
+        );
+    }
+    checked
+}
+
+/// Check the second branch of an `if`, given the type of the first.
+fn check_other_branch(env: &mut TcEnv, block: &ast::Block, first: Type) -> typed::Block {
+    match first {
+        Type::Never | Type::Error => check_block(env, block, None),
+        first => check_branch(env, block, first),
+    }
+}
+
+fn infer_comparison(
+    env: &mut TcEnv,
+    op: CompareOp,
     l: &ast::Expr,
     r: &ast::Expr,
     span: Span,
 ) -> typed::Expr {
-    let symbol = op.to_string();
-    // A side made only of literals takes the other side's type.
-    let (l, r) = if only_literals(l) && !only_literals(r) {
-        let r = infer_operand(env, r, &symbol);
-        (check_expr(env, l, r.ty), r)
-    } else {
-        let l = infer_operand(env, l, &symbol);
-        let r = check_operand(env, r, l.ty, &symbol);
-        (l, r)
+    if !op.is_equality() && comparison(l).is_some() {
+        infer_expr(env, l);
+        infer_expr(env, r);
+        env.error(
+            Diagnostic::error("E0212", format!("cannot use `{}` on `bool`", op))
+                .primary(l.span.clone(), "this is `bool`")
+                .help("comparisons do not chain: write `a < b && b < c`"),
+        );
+        return error_expr(span);
+    }
+    let (l, r) = infer_operands(env, l, r, |env, e| {
+        let found = infer_expr(env, e);
+        let rejected = match found.ty {
+            Type::Unit => true,
+            Type::Bool => !op.is_equality(),
+            _ => false,
+        };
+        if rejected {
+            return reject_operand(env, found, &op.to_string());
+        }
+        found
+    });
+    typed::Expr {
+        kind: typed::ExprKind::Compare(op, Box::new(l), Box::new(r)),
+        ty: Type::Bool,
+        span,
+    }
+}
+
+/// Infer two operands that must have the same type. One made only of literals
+/// takes the other's type.
+fn infer_operands(
+    env: &mut TcEnv,
+    l: &ast::Expr,
+    r: &ast::Expr,
+    infer: impl Fn(&mut TcEnv, &ast::Expr) -> typed::Expr,
+) -> (typed::Expr, typed::Expr) {
+    let check = |env: &mut TcEnv, e: &ast::Expr, other: Type| {
+        if other.is_value() {
+            check_expr(env, e, other)
+        } else {
+            infer(env, e)
+        }
     };
-    let ty = if l.ty == r.ty { l.ty } else { Type::Error };
-    binary(op, l, r, ty, span)
+    if only_literals(l) && !only_literals(r) {
+        let r = infer(env, r);
+        (check(env, l, r.ty), r)
+    } else {
+        let l = infer(env, l);
+        let r = check(env, r, l.ty);
+        (l, r)
+    }
+}
+
+/// The type of something that is one of two types, which should be the same.
+fn join(a: Type, b: Type) -> Type {
+    match (a, b) {
+        (Type::Never, other) | (other, Type::Never) => other,
+        (a, b) if a == b => a,
+        _ => Type::Error,
+    }
+}
+
+fn compatible(found: Type, expected: Type) -> bool {
+    found == expected
+        || matches!(found, Type::Error | Type::Never)
+        || matches!(expected, Type::Error | Type::Never)
 }
 
 fn infer_operand(env: &mut TcEnv, expr: &ast::Expr, op: &str) -> typed::Expr {
@@ -539,14 +916,18 @@ fn check_operand(env: &mut TcEnv, expr: &ast::Expr, other: Type, op: &str) -> ty
 }
 
 fn require_int(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr {
-    if found.ty == Type::Unit {
-        env.error(
-            Diagnostic::error("E0212", format!("cannot use `{}` on `()`", op))
-                .primary(found.span.clone(), "has no value"),
-        );
-        return error_expr(found.span);
+    if matches!(found.ty, Type::Unit | Type::Bool) {
+        return reject_operand(env, found, op);
     }
     found
+}
+
+fn reject_operand(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr {
+    env.error(
+        Diagnostic::error("E0212", format!("cannot use `{}` on `{}`", op, found.ty))
+            .primary(found.span.clone(), format!("this is `{}`", found.ty)),
+    );
+    error_expr(found.span)
 }
 
 fn infer_call(
@@ -565,11 +946,11 @@ fn infer_call(
         return error_expr(span);
     };
 
-    if let Some((_, ty)) = env.lookup(name) {
-        if ty != Type::Error {
+    if let Some(local) = env.lookup(name) {
+        if local.ty != Type::Error {
             env.error(
                 Diagnostic::error("E0205", format!("`{}` is not a function", name))
-                    .primary(callee.span.clone(), format!("this is `{}`", ty)),
+                    .primary(callee.span.clone(), format!("this is `{}`", local.ty)),
             );
         }
         return error_expr(span);
@@ -585,7 +966,7 @@ fn infer_call(
             return error_expr(span);
         }
         // A user's own `print` is found above and takes priority.
-        None if name == "print" => return infer_print(env, args, span),
+        None if is_print(name) => return infer_print(env, name, args, span),
         None => {
             env.error(
                 Diagnostic::error("E0201", format!("cannot find function `{}`", name))
@@ -634,8 +1015,16 @@ fn infer_call(
     }
 }
 
-fn infer_print(env: &mut TcEnv, args: &[ast::Expr], span: Span) -> typed::Expr {
+fn is_print(name: &str) -> bool {
+    name == "print" || name == "println"
+}
+
+fn infer_print(env: &mut TcEnv, name: &str, args: &[ast::Expr], span: Span) -> typed::Expr {
+    let newline = name == "println";
     let Some((format, values)) = args.split_first() else {
+        if newline {
+            return print_expr(vec![PrintPart::Text("\n".to_string())], span);
+        }
         env.error(
             Diagnostic::error("E0209", "`print` needs a format string")
                 .primary(span.clone(), "no arguments")
@@ -661,13 +1050,16 @@ fn infer_print(env: &mut TcEnv, args: &[ast::Expr], span: Span) -> typed::Expr {
 
     let ExprKind::String(text) = &format.kind else {
         env.error(
-            Diagnostic::error("E0209", "the first argument of `print` must be a string literal")
-                .primary(format.span.clone(), "not a string literal")
-                .help("write `print(\"{}\", x)`, for example"),
+            Diagnostic::error(
+                "E0209",
+                format!("the first argument of `{}` must be a string literal", name),
+            )
+            .primary(format.span.clone(), "not a string literal")
+            .help(format!("write `{}(\"{{}}\", x)`, for example", name)),
         );
         return error_expr(span);
     };
-    let pieces = match split_format(text) {
+    let mut pieces = match split_format(text) {
         Ok(pieces) => pieces,
         Err(message) => {
             env.error(
@@ -699,6 +1091,10 @@ fn infer_print(env: &mut TcEnv, args: &[ast::Expr], span: Span) -> typed::Expr {
         return error_expr(span);
     }
 
+    if let Some(last) = pieces.last_mut().filter(|_| newline) {
+        last.push('\n');
+    }
+
     let mut parts = Vec::new();
     let mut values = values.into_iter();
     for piece in pieces {
@@ -707,6 +1103,10 @@ fn infer_print(env: &mut TcEnv, args: &[ast::Expr], span: Span) -> typed::Expr {
         }
         parts.extend(values.next().map(PrintPart::Value));
     }
+    print_expr(parts, span)
+}
+
+fn print_expr(parts: Vec<PrintPart>, span: Span) -> typed::Expr {
     typed::Expr {
         kind: typed::ExprKind::Print(parts),
         ty: Type::Unit,
@@ -779,6 +1179,18 @@ fn arithmetic(expr: &ast::Expr) -> Option<(BinaryOp, &ast::Expr, &ast::Expr)> {
     }
 }
 
+fn comparison(expr: &ast::Expr) -> Option<(CompareOp, &ast::Expr, &ast::Expr)> {
+    match &expr.kind {
+        ExprKind::Equal(l, r) => Some((CompareOp::Equal, l, r)),
+        ExprKind::NotEqual(l, r) => Some((CompareOp::NotEqual, l, r)),
+        ExprKind::Less(l, r) => Some((CompareOp::Less, l, r)),
+        ExprKind::LessEq(l, r) => Some((CompareOp::LessEq, l, r)),
+        ExprKind::Greater(l, r) => Some((CompareOp::Greater, l, r)),
+        ExprKind::GreaterEq(l, r) => Some((CompareOp::GreaterEq, l, r)),
+        _ => None,
+    }
+}
+
 /// Whether nothing in an expression fixes its integer type.
 fn only_literals(expr: &ast::Expr) -> bool {
     if let Some((_, l, r)) = arithmetic(expr) {
@@ -786,8 +1198,15 @@ fn only_literals(expr: &ast::Expr) -> bool {
     }
     match &expr.kind {
         ExprKind::Neg(inner) => only_literals(inner),
+        ExprKind::If(s) => {
+            literal_block(&s.then_branch) && s.else_branch.as_ref().is_some_and(literal_block)
+        }
         _ => literal(expr).is_some(),
     }
+}
+
+fn literal_block(block: &ast::Block) -> bool {
+    block.kind.implicit_return.as_ref().is_some_and(only_literals)
 }
 
 fn neg(inner: typed::Expr, span: Span) -> typed::Expr {

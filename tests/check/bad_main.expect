@@ -1,0 +1,17 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0208]: `main` cannot take parameters
+ --> bad_main.cblr:1:4
+  |
+1 | fn main(x: int) -> int { x }
+  |    ^^^^ must be `main()`
+
+error[E0208]: `main` cannot return a value
+ --> bad_main.cblr:1:20
+  |
+1 | fn main(x: int) -> int { x }
+  |                    ^^^ remove this
+
+2 errors in bad_main.cblr

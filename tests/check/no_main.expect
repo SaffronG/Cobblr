@@ -1,0 +1,8 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0207]: no `main` function
+  = help: add `fn main() { }`, where the program starts
+
+1 error in no_main.cblr

@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0101]: unexpected `let`
+ --> missing_semi.cblr:3:5
+  |
+3 |     let y = 2;
+  |     ^^^ unexpected here
+  |
+  = note: possible continuations include `::`, `.`, `..`, `..=`, `<<`, `>`, `?`, `as`, and 20 more

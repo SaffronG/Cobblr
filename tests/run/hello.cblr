@@ -1,0 +1,11 @@
+// a demo
+fn add(a: int, b: int) -> int {
+    a + b
+}
+
+fn main() {
+    let x: int = 4;
+    let y = add(x, 123);
+    print("Hello {}\n", y);
+    print("{{{}}} {{}} \"q\" \\ é\n", 1);
+}
