@@ -113,8 +113,9 @@ impl<'input> Iterator for Lexer<'input> {
         Some(match token {
             Token::Int64(_) => self.integer(span),
             Token::Str(_) => self.string(span),
-            // `t.0.1` is two tuple indexes, not an index of 0.1.
-            Token::Float64(_) if after_dot => {
+            // `t.0.1` is two tuple indexes, not an index of 0.1. With an
+            // exponent it is no index at all, and the parser reports it.
+            Token::Float64(_) if after_dot && !self.source[span.clone()].contains(['e', 'E']) => {
                 let text = &self.source[span.clone()];
                 let dot = span.start + text.find('.').unwrap_or(text.len());
                 self.pending.push_back(Ok((dot, Token::Dot, dot + 1)));

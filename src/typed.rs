@@ -10,6 +10,7 @@ use std::ops::Range;
 pub enum Type {
     Int32,
     Int64,
+    Float64,
     Bool,
     Unit,
     /// The type of code that never finishes, such as a block ending in
@@ -26,9 +27,14 @@ impl Type {
         matches!(self, Type::Int32 | Type::Int64)
     }
 
+    /// Whether arithmetic works on it.
+    pub fn is_number(self) -> bool {
+        self.is_int() || self == Type::Float64
+    }
+
     /// Whether the type has values that exist at run time.
     pub fn is_value(self) -> bool {
-        self.is_int() || self == Type::Bool
+        self.is_number() || self == Type::Bool
     }
 }
 
@@ -37,6 +43,7 @@ impl fmt::Display for Type {
         f.write_str(match self {
             Type::Int32 => "i32",
             Type::Int64 => "i64",
+            Type::Float64 => "f64",
             Type::Bool => "bool",
             Type::Unit => "()",
             Type::Never => "!",
@@ -115,6 +122,7 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
+    Float(f64),
     Bool(bool),
     Local(LocalId),
     Neg(Box<Expr>),
@@ -125,7 +133,7 @@ pub enum ExprKind {
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     If(Box<If>),
-    /// Converts between integer types.
+    /// Converts between number types.
     Cast(Box<Expr>),
     Call(FnId, Vec<Expr>),
     Print(Vec<PrintPart>),

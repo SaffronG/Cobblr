@@ -16,6 +16,7 @@ const RUNTIME: &str = "\
 declare void @cobblr_print_text(ptr, i64)
 declare void @cobblr_print_int(i64)
 declare void @cobblr_print_bool(i1 zeroext)
+declare void @cobblr_print_float(double)
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
 
@@ -52,6 +53,7 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
                 "declare {{ {ty}, i1 }} @llvm.{op}.with.overflow.{ty}({ty}, {ty})\n"
             );
         }
+        out += &format!("declare {ty} @llvm.fptosi.sat.{ty}.f64(double)\n");
     }
     out.push('\n');
     out += &functions;
@@ -385,6 +387,9 @@ impl<'a> Codegen<'a> {
         let ty = llvm_type(expr.ty);
         match &expr.kind {
             ExprKind::Int(n) => n.to_string(),
+            // A decimal like 0.1 is only accepted if it is exact in binary, so
+            // write the bits of the double in hex instead.
+            ExprKind::Float(f) => format!("0x{:016X}", f.to_bits()),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Local(id) => match self.locals[id].clone() {
                 Storage::Value(value) => value,
@@ -399,18 +404,38 @@ impl<'a> Codegen<'a> {
             ExprKind::If(s) => self.if_else(s, expr.ty),
             ExprKind::Compare(op, l, r) => {
                 // If one side is never reached, the other has the type.
-                let ty = llvm_type(if l.ty == Type::Never { r.ty } else { l.ty });
+                let operand = if l.ty == Type::Never { r.ty } else { l.ty };
+                let ty = llvm_type(operand);
                 let l = self.expr(l);
                 let r = self.expr(r);
-                self.assign(&format!("icmp {} {ty} {l}, {r}", condition(*op)))
+                if operand == Type::Float64 {
+                    self.assign(&format!("fcmp {} {ty} {l}, {r}", float_condition(*op)))
+                } else {
+                    self.assign(&format!("icmp {} {ty} {l}, {r}", condition(*op)))
+                }
             }
             ExprKind::Neg(inner) => {
                 let value = self.expr(inner);
-                self.overflowing("ssub", ty, "0", &value, expr)
+                if expr.ty == Type::Float64 {
+                    self.assign(&format!("fneg double {value}"))
+                } else {
+                    self.overflowing("ssub", ty, "0", &value, expr)
+                }
             }
             ExprKind::Binary(op, l, r) => {
                 let l = self.expr(l);
                 let r = self.expr(r);
+                if expr.ty == Type::Float64 {
+                    // Floats do not overflow or trap: 1.0 / 0.0 is inf.
+                    let op = match op {
+                        BinaryOp::Add => "fadd",
+                        BinaryOp::Sub => "fsub",
+                        BinaryOp::Mul => "fmul",
+                        BinaryOp::Div => "fdiv",
+                        BinaryOp::Mod => "frem",
+                    };
+                    return self.assign(&format!("{op} double {l}, {r}"));
+                }
                 match op {
                     BinaryOp::Add => self.overflowing("sadd", ty, &l, &r, expr),
                     BinaryOp::Sub => self.overflowing("ssub", ty, &l, &r, expr),
@@ -424,6 +449,14 @@ impl<'a> Codegen<'a> {
                 match (inner.ty, expr.ty) {
                     (Type::Int32, Type::Int64) => self.assign(&format!("sext i32 {value} to i64")),
                     (Type::Int64, Type::Int32) => self.assign(&format!("trunc i64 {value} to i32")),
+                    (from, Type::Float64) if from.is_int() => {
+                        self.assign(&format!("sitofp {} {value} to double", llvm_type(from)))
+                    }
+                    // Plain fptosi is poison for NaN and out-of-range values;
+                    // the saturating form gives 0 and the nearest limit, as Rust does.
+                    (Type::Float64, to) if to.is_int() => self.assign(&format!(
+                        "call {ty} @llvm.fptosi.sat.{ty}.f64(double {value})"
+                    )),
                     _ => value,
                 }
             }
@@ -483,6 +516,7 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("call void @cobblr_print_int(i64 {value})"));
             }
             Type::Int64 => self.line(&format!("call void @cobblr_print_int(i64 {value})")),
+            Type::Float64 => self.line(&format!("call void @cobblr_print_float(double {value})")),
             Type::Bool => self.line(&format!(
                 "call void @cobblr_print_bool(i1 zeroext {value})"
             )),
@@ -578,6 +612,7 @@ fn llvm_type(ty: Type) -> &'static str {
     match ty {
         Type::Int32 => "i32",
         Type::Int64 => "i64",
+        Type::Float64 => "double",
         Type::Bool => "i1",
         Type::Unit => "void",
         // Its only value is poison, which any type has.
@@ -594,6 +629,19 @@ fn condition(op: CompareOp) -> &'static str {
         CompareOp::LessEq => "sle",
         CompareOp::Greater => "sgt",
         CompareOp::GreaterEq => "sge",
+    }
+}
+
+/// Ordered conditions are false when either side is NaN; `une` is true, so
+/// NaN != NaN, as IEEE 754 requires.
+fn float_condition(op: CompareOp) -> &'static str {
+    match op {
+        CompareOp::Equal => "oeq",
+        CompareOp::NotEqual => "une",
+        CompareOp::Less => "olt",
+        CompareOp::LessEq => "ole",
+        CompareOp::Greater => "ogt",
+        CompareOp::GreaterEq => "oge",
     }
 }
 

@@ -74,13 +74,13 @@ error[E0212]: cannot convert `bool` to `i64`
   --> booleans.cblr:12:13
    |
 12 |     let j = true as int;
-   |             ^^^^^^^^^^^ only integers can be converted
+   |             ^^^^^^^^^^^ only numbers can be converted
 
 error[E0212]: cannot convert `i64` to `bool`
   --> booleans.cblr:13:13
    |
 13 |     let k = 1 as bool;
-   |             ^^^^^^^^^ only integers can be converted
+   |             ^^^^^^^^^ only numbers can be converted
 
 error[E0214]: expected `i32`, found `i64`
   --> booleans.cblr:16:17

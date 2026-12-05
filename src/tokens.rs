@@ -201,7 +201,7 @@ pub enum Token {
     #[token("]")]
     RBrack,
 
-    #[regex(r"[0-9]+\.[0-9]+", parse_f64)]
+    #[regex(r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+", parse_f64)]
     Float64(f64),
 
     #[regex(r"[0-9]+", parse_int)]

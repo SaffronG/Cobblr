@@ -1,0 +1,61 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0214]: expected `f64`, found `i64`
+ --> floats.cblr:2:18
+  |
+2 |     let a: f64 = 1;
+  |                  ^ this is `i64`
+  |
+  = help: write `1.0` for a float
+
+error[E0214]: expected `f64`, found `i64`
+ --> floats.cblr:3:19
+  |
+3 |     let b = 1.5 + 2;
+  |                   ^ this is `i64`
+  |
+  = help: write `2.0` for a float
+
+error[E0214]: expected `i32`, found `f64`
+ --> floats.cblr:4:18
+  |
+4 |     let c: i32 = 1.5;
+  |                  ^^^ this is `f64`
+  |
+  = help: convert it with `as i32`
+
+error[E0212]: cannot use `..` on `f64`
+ --> floats.cblr:5:14
+  |
+5 |     for i in 0.0..3.0 { }
+  |              ^^^ this is `f64`
+
+error[E0212]: cannot use `..` on `f64`
+ --> floats.cblr:5:19
+  |
+5 |     for i in 0.0..3.0 { }
+  |                   ^^^ this is `f64`
+
+error[E0301]: 32-bit floats are not supported yet
+ --> floats.cblr:6:12
+  |
+6 |     let d: f32 = 1.5;
+  |            ^^^ cannot be compiled yet
+
+error[E0212]: cannot convert `bool` to `f64`
+ --> floats.cblr:7:13
+  |
+7 |     let e = true as f64;
+  |             ^^^^^^^^^^^ only numbers can be converted
+
+error[E0214]: expected `i64`, found `f64`
+ --> floats.cblr:9:18
+  |
+9 |     let g: int = f;
+  |                  ^ this is `f64`
+  |
+  = help: convert it with `as i64`
+
+8 errors in floats.cblr

@@ -221,6 +221,7 @@ impl TcEnv {
         let what = match &ty.kind {
             TypeKind::Int32 => return Type::Int32,
             TypeKind::Int64 => return Type::Int64,
+            TypeKind::Float64 => return Type::Float64,
             TypeKind::Bool => return Type::Bool,
             TypeKind::Tuple(items) if items.is_empty() => return Type::Unit,
             // The declaration itself has already been reported.
@@ -234,7 +235,7 @@ impl TcEnv {
                 self.error(error);
                 return Type::Error;
             }
-            TypeKind::Float32 | TypeKind::Float64 => "floats",
+            TypeKind::Float32 => "32-bit floats",
             TypeKind::String | TypeKind::BStr => "string values",
             TypeKind::Generic(..) => "generic types",
             TypeKind::Reference(_) | TypeKind::MutableReference(_) => "references",
@@ -455,7 +456,14 @@ fn check_for(
     };
 
     let symbol = if inclusive { "..=" } else { ".." };
-    let (start, end) = infer_operands(env, start, end, |env, e| infer_operand(env, e, symbol));
+    // A range counts, so it needs integers.
+    let (start, end) = infer_operands(env, start, end, |env, e| {
+        let found = infer_operand(env, e, symbol);
+        if found.ty == Type::Float64 {
+            return reject_operand(env, found, symbol);
+        }
+        found
+    });
     let ty = join(start.ty, end.ty);
 
     env.push_scope();
@@ -620,7 +628,9 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: Type) -> typed::Expr 
     let found = infer_expr(env, expr);
     if !compatible(found.ty, expected) {
         let mut error = mismatch(expected, found.ty, expr.span.clone());
-        if found.ty.is_int() && expected.is_int() {
+        if let Some(n) = literal(expr).filter(|_| expected == Type::Float64) {
+            error = error.help(format!("write `{}.0` for a float", n));
+        } else if found.ty.is_number() && expected.is_number() {
             error = error.help(format!("convert it with `as {}`", expected));
         } else if expected == Type::Unit {
             error = error.help("add `;` to discard the value");
@@ -656,14 +666,14 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Cast(inner, ty) => {
             let inner = infer_expr(env, inner);
             let target = env.resolve_type(ty);
-            if !inner.ty.is_int() || !target.is_int() {
+            if !inner.ty.is_number() || !target.is_number() {
                 if !matches!(inner.ty, Type::Error | Type::Never) && target != Type::Error {
                     env.error(
                         Diagnostic::error(
                             "E0212",
                             format!("cannot convert `{}` to `{}`", inner.ty, target),
                         )
-                        .primary(span.clone(), "only integers can be converted"),
+                        .primary(span.clone(), "only numbers can be converted"),
                     );
                 }
                 if inner.ty == Type::Never {
@@ -707,8 +717,15 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
                 span,
             };
         }
+        // Integer literals were handled above.
+        ExprKind::Number(ast::Number::Float64(f)) => {
+            return typed::Expr {
+                kind: typed::ExprKind::Float(*f),
+                ty: Type::Float64,
+                span,
+            }
+        }
         ExprKind::Tuple(items) if items.is_empty() => "unit values",
-        ExprKind::Number(_) => "floats",
         ExprKind::String(_) => "string values",
         ExprKind::Deref(_) | ExprKind::Reference(_) | ExprKind::MutReference(_) => "references",
         ExprKind::Await(_) => "async functions",
@@ -903,19 +920,19 @@ fn compatible(found: Type, expected: Type) -> bool {
 
 fn infer_operand(env: &mut TcEnv, expr: &ast::Expr, op: &str) -> typed::Expr {
     let found = infer_expr(env, expr);
-    require_int(env, found, op)
+    require_number(env, found, op)
 }
 
 /// Check an operand against the other one's type, when that is known.
 fn check_operand(env: &mut TcEnv, expr: &ast::Expr, other: Type, op: &str) -> typed::Expr {
-    if other.is_int() {
+    if other.is_number() {
         check_expr(env, expr, other)
     } else {
         infer_operand(env, expr, op)
     }
 }
 
-fn require_int(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr {
+fn require_number(env: &mut TcEnv, found: typed::Expr, op: &str) -> typed::Expr {
     if matches!(found.ty, Type::Unit | Type::Bool) {
         return reject_operand(env, found, op);
     }

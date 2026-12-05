@@ -2,12 +2,6 @@ exit: 1
 --- stdout
 
 --- stderr
-error[E0301]: floats are not supported yet
- --> unsupported.cblr:2:13
-  |
-2 |     let a = 1.5;
-  |             ^^^ cannot be compiled yet
-
 error[E0301]: string values are not supported yet
  --> unsupported.cblr:3:13
   |
@@ -68,4 +62,4 @@ error[E0301]: `match` expressions are not supported yet
 12 |     match a { _ => 1 }
    |     ^^^^^^^^^^^^^^^^^^ cannot be compiled yet
 
-11 errors in unsupported.cblr
+10 errors in unsupported.cblr
