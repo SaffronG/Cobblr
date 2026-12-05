@@ -1,0 +1,23 @@
+# Incidents
+
+Bugs found while building the compiler, one file each, so that what went
+wrong and why is not lost. Files are named by the time of the commit that
+fixed them (`YYYY-MM-DDTHHMM`, local time, -07:00), then a short summary.
+
+Each records where it was found, the symptom, the cause, the fix, and the
+test that now covers it. "Caught before release" means it was found while
+writing the code, before any commit had it.
+
+| When | Incident | Severity |
+|---|---|---|
+| 2026-12-04 18:55 | [`1E3` printed as `1e+03`](2026-12-04T1855-float-exponent-printed-in-scientific-form.md) | low |
+| 2026-12-04 18:55 | [Lexer would panic on `t.1e5`](2026-12-04T1855-lexer-would-panic-on-exponent-after-dot.md) | high, caught before release |
+| 2026-12-04 19:20 | [`f32` overflow message printed 300 digits](2026-12-04T1920-f32-overflow-message-printed-300-digits.md) | low |
+| 2026-12-04 19:20 | [`f32` would print its double's digits](2026-12-04T1920-f32-would-print-its-double-digits.md) | medium, caught before release |
+| 2026-12-04 20:04 | [Duplicate-type note and doubled comparison errors](2026-12-04T2004-duplicate-type-message-and-double-comparison-errors.md) | low |
+| 2026-12-04 20:42 | [`match self` failed on `&self`](2026-12-04T2042-match-on-self-reference-rejected.md) | medium |
+| 2026-12-04 20:42 | [Generic struct fields printed empty](2026-12-04T2042-generic-struct-fields-printed-empty.md) | high |
+| 2026-12-04 20:42 | [`first_some(None, Some(3))` could not infer `T`](2026-12-04T2042-literal-ordering-in-generic-calls.md) | medium |
+| 2026-12-04 20:42 | [Generic code: missing, cascading and misleading errors](2026-12-04T2042-generic-diagnostic-gaps.md) | medium |
+| 2026-12-05 00:11 | [Generic struct field crashed monomorphization](2026-12-05T0011-generic-struct-field-type-crashed-mono.md) | high |
+| 2026-12-05 00:11 | [`impl Trait for (int, bool)` did not parse](2026-12-05T0011-impl-trait-for-tuple-did-not-parse.md) | medium |
