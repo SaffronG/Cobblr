@@ -736,6 +736,7 @@ impl<'a> Codegen<'a> {
                 }
                 String::new()
             }
+            ExprKind::TraitCall(..) => unreachable!("monomorphization resolves trait calls"),
             ExprKind::Error => unreachable!("the type checker rejects programs with errors"),
         }
     }

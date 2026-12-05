@@ -1,0 +1,33 @@
+trait Describe { fn describe(&self) -> int; fn reset(&mut self); }
+trait Other { fn describe(&self) -> int; }
+struct Point { x: int }
+struct Holder<T: Describe> { item: T }
+
+impl Describe for Point { fn describe(&self) -> int { self.x } }
+impl Describe for bool {
+    fn describe(&self) -> bool { true }
+    fn reset(&mut self) {}
+    fn extra(&self) {}
+}
+impl Copy for Point { }
+impl Missing for Point { }
+impl Describe for int { fn describe(&self) -> int { 0 } fn reset(&mut self) {} }
+impl<T> Describe for T { fn describe(&self) -> int { 0 } fn reset(&mut self) {} }
+impl Other for int { fn describe(&self) -> int { 1 } }
+
+fn show<T: Describe>(x: &T) -> int { x.describe() }
+fn need_copy<T: Copy>(x: T) -> T { x }
+fn need_eq<T: PartialEq>(a: T, b: T) -> bool { a == b }
+fn no_bound<T>(x: &T) -> int { x.describe() }
+fn bad_bound<T: Nothing>(x: T) {}
+fn as_type(x: Describe) {}
+
+fn main() {
+    let p = Point <- (x: 1);
+    show(&p);
+    show(&2.5);
+    need_copy(p);
+    need_eq(p, p);
+    let n = 5;
+    n.describe();
+}

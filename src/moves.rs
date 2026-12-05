@@ -13,7 +13,7 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed::{
-    Block, Expr, ExprKind, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+    Block, Bounds, Expr, ExprKind, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
     OPTION, RESULT,
 };
 use std::collections::{HashMap, HashSet};
@@ -24,6 +24,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let mut moves = Moves {
             types: &program.types,
             names: &function.names,
+            bounds: &function.bounds,
             state: Some(Vec::new()),
             loops: Vec::new(),
             errors: Vec::new(),
@@ -58,6 +59,8 @@ struct LoopFlow {
 struct Moves<'a> {
     types: &'a Types,
     names: &'a HashMap<LocalId, String>,
+    /// The bounds of the function's type parameters.
+    bounds: &'a [Bounds],
     state: State,
     loops: Vec<LoopFlow>,
     errors: Vec<Diagnostic>,
@@ -212,17 +215,20 @@ impl Moves<'_> {
                 self.expr(l, false);
                 self.expr(r, false);
             }
-            ExprKind::Call(_, _, args) | ExprKind::Tuple(args) | ExprKind::Struct(args) => {
+            ExprKind::Call(_, _, args)
+            | ExprKind::TraitCall(_, _, _, args)
+            | ExprKind::Tuple(args)
+            | ExprKind::Struct(args) => {
                 args.iter().for_each(|a| self.expr(a, true))
             }
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
             // A field of something that is not a variable: a temporary, or what a
             // reference points to, which only a non-`Copy` field takes from.
-            ExprKind::Field(base, _) => self.expr(base, consume && !self.types.is_copy(&e.ty)),
+            ExprKind::Field(base, _) => self.expr(base, consume && !self.types.is_copy_where(&e.ty, self.bounds)),
             // Borrowing only looks at the place.
             ExprKind::AddressOf(inner, _) => self.expr(inner, false),
             ExprKind::Deref(reference) => {
-                if consume && !self.types.is_copy(&e.ty) {
+                if consume && !self.types.is_copy_where(&e.ty, self.bounds) {
                     self.report_behind_reference(e);
                 }
                 self.expr(reference, false);
@@ -282,7 +288,7 @@ impl Moves<'_> {
             self.report_moved(e, &earlier);
             return;
         }
-        if consume && !self.types.is_copy(&e.ty) {
+        if consume && !self.types.is_copy_where(&e.ty, self.bounds) {
             let name = self.name(e);
             if let Some(moved) = &mut self.state {
                 moved.push(Moved {
@@ -400,7 +406,7 @@ impl Moves<'_> {
     /// `Copy`, which takes that part.
     fn binds_moved(&self, pattern: &Pattern, ty: &Type) -> bool {
         match pattern {
-            Pattern::Bind(_) => !self.types.is_copy(ty),
+            Pattern::Bind(_) => !self.types.is_copy_where(ty, self.bounds),
             Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => false,
             Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
             Pattern::Tuple(items) => {

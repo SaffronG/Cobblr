@@ -80,9 +80,19 @@ pub IdentifierList: Vec<ast::Ident> = {
 };
 
 // Type parameters of a declaration: nothing, or <T, U>.
-Generics: Vec<ast::Ident> = {
+Generics: Vec<ast::GenericParam> = {
     => vec![],
-    "<" <gps:IdentifierList> ">" => gps
+    "<" <gps:Comma1<GenericParam>> ">" => gps
+};
+
+// `T`, or `T: Describe + Copy`.
+GenericParam: ast::GenericParam = {
+    <name:Ident> => ast::GenericParam { name, bounds: vec![] },
+    <name:Ident> ":" <first:Ident> <rest:("+" <Ident>)*> => {
+        let mut bounds = vec![first];
+        bounds.extend(rest);
+        ast::GenericParam { name, bounds }
+    }
 };
 
 pub StructDecl: ast::Decl = Sp<StructKind>;
@@ -139,7 +149,7 @@ ImplDecl: ast::Decl = Sp<ImplKind>;
 ImplKind: DeclKind = {
     "impl" <gps:Generics> <target:NamedType> "{" <body:ImplBody> "}" =>
         DeclKind::Impl(gps, target, body),
-    "impl" <gps:Generics> <trait_ty:NamedType> "for" <target:NamedType> "{" <body:ImplBody> "}" =>
+    "impl" <gps:Generics> <trait_ty:NamedType> "for" <target:TypeExpr> "{" <body:ImplBody> "}" =>
         DeclKind::ImplTrait(gps, trait_ty, target, body)
 };
 
@@ -166,7 +176,7 @@ FunctionKind: DeclKind = {
 };
 
 // Everything after "fn". A second parameter group makes the function curried.
-FunctionRest: (ast::Ident, Vec<ast::Ident>, Vec<Vec<ast::Param>>, Option<ast::TypeExpr>, ast::Block) = {
+FunctionRest: (ast::Ident, Vec<ast::GenericParam>, Vec<Vec<ast::Param>>, Option<ast::TypeExpr>, ast::Block) = {
     <id:Ident> <gps:Generics> "(" <first:ParamList> ")" <second:("(" <ParamList> ")")?> <ret:ReturnType?> <body:Block> => {
         let mut groups = vec![first];
         groups.extend(second);

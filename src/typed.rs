@@ -153,6 +153,45 @@ pub const RESULT: usize = 1;
 pub struct Types {
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    pub traits: Vec<TraitDef>,
+    pub impls: Vec<ImplDef>,
+}
+
+/// `trait Name { fn method(&self, ...) -> T; ... }`. In the methods, `Self`
+/// is `Type::Param` 0, for the type the trait is implemented for.
+#[derive(Debug, Clone)]
+pub struct TraitDef {
+    pub name: String,
+    pub methods: Vec<TraitMethodDef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitMethodDef {
+    pub name: String,
+    pub params: Vec<Type>,
+    pub ret: Type,
+    /// Whether the first parameter is `self`, `&self` or `&mut self`.
+    pub has_self: bool,
+}
+
+/// `impl<T: Bound> Trait for Target<T> { ... }`.
+#[derive(Debug, Clone)]
+pub struct ImplDef {
+    pub trait_id: usize,
+    /// The bounds of its own type parameters, which `target` uses.
+    pub generics: Vec<Bounds>,
+    pub target: Type,
+    /// Its methods, in the order the trait declares them.
+    pub methods: Vec<FnId>,
+}
+
+/// What a type parameter must be, as its bounds say.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Bounds {
+    pub copy: bool,
+    pub eq: bool,
+    /// The traits, by index in `Types::traits`.
+    pub traits: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +245,8 @@ impl Default for Types {
         };
         Types {
             structs: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
             enums: vec![
                 EnumDef {
                     name: "Option".to_string(),
@@ -250,35 +291,38 @@ impl Types {
         }
     }
 
-    /// Whether a value of the type is copied, rather than moved.
-    pub fn is_copy(&self, ty: &Type) -> bool {
+    /// Whether a value of the type is copied, rather than moved. A type
+    /// parameter is only if it is bounded by `Copy`; `params` says which are.
+    pub fn is_copy_where(&self, ty: &Type, params: &[Bounds]) -> bool {
+        let copy = |t: &Type| self.is_copy_where(t, params);
         match ty {
-            Type::Tuple(items) => items.iter().all(|t| self.is_copy(t)),
-            Type::Struct(named, args) => {
-                self.structs[named.id].derives.copy && args.iter().all(|t| self.is_copy(t))
-            }
-            Type::Enum(named, args) => {
-                self.enums[named.id].derives.copy && args.iter().all(|t| self.is_copy(t))
-            }
-            // Unknown, so it may not be: a generic function cannot copy it.
-            Type::Param(_) => false,
+            Type::Tuple(items) => items.iter().all(copy),
+            Type::Struct(named, args) => self.structs[named.id].derives.copy && args.iter().all(copy),
+            Type::Enum(named, args) => self.enums[named.id].derives.copy && args.iter().all(copy),
+            Type::Param(param) => params.get(param.id).is_some_and(|b| b.copy),
             _ => true,
         }
     }
 
-    /// Whether `==` works on it.
-    pub fn is_eq(&self, ty: &Type) -> bool {
+    /// Whether `==` works on it, with `params` saying which type parameters
+    /// are bounded by `PartialEq`.
+    pub fn is_eq_where(&self, ty: &Type, params: &[Bounds]) -> bool {
+        let eq = |t: &Type| self.is_eq_where(t, params);
         match ty {
-            Type::Tuple(items) => items.iter().all(|t| self.is_eq(t)),
-            Type::Struct(named, args) => {
-                self.structs[named.id].derives.eq && args.iter().all(|t| self.is_eq(t))
-            }
-            Type::Enum(named, args) => {
-                self.enums[named.id].derives.eq && args.iter().all(|t| self.is_eq(t))
-            }
-            Type::Param(_) => false,
+            Type::Tuple(items) => items.iter().all(eq),
+            Type::Struct(named, args) => self.structs[named.id].derives.eq && args.iter().all(eq),
+            Type::Enum(named, args) => self.enums[named.id].derives.eq && args.iter().all(eq),
+            Type::Param(param) => params.get(param.id).is_some_and(|b| b.eq),
             _ => true,
         }
+    }
+
+    pub fn is_copy(&self, ty: &Type) -> bool {
+        self.is_copy_where(ty, &[])
+    }
+
+    pub fn is_eq(&self, ty: &Type) -> bool {
+        self.is_eq_where(ty, &[])
     }
 }
 
@@ -304,6 +348,9 @@ pub struct Function {
     pub ret: Type,
     /// The names of the locals that have one, for messages.
     pub names: std::collections::HashMap<LocalId, String>,
+    /// The bounds of its type parameters, which decide whether a value of
+    /// one may be copied.
+    pub bounds: Vec<Bounds>,
     pub body: Block,
 }
 
@@ -383,6 +430,10 @@ pub enum ExprKind {
     Cast(Box<Expr>),
     /// A function, its type arguments if it is generic, and the arguments.
     Call(FnId, Vec<Type>, Vec<Expr>),
+    /// A trait's method, by index, on a type parameter bounded by the trait:
+    /// the trait, the method, the type it is called for, and the arguments.
+    /// Monomorphization turns it into a call of the right `impl`'s method.
+    TraitCall(usize, usize, Type, Vec<Expr>),
     Tuple(Vec<Expr>),
     /// A struct's fields, in the order they are declared.
     Struct(Vec<Expr>),
@@ -539,6 +590,30 @@ impl Type {
             }
             Type::Ref(inner, _) => inner.has_error(),
             _ => false,
+        }
+    }
+}
+
+impl Type {
+    /// Match a type with parameters against a concrete type, filling in the
+    /// parameters. False if they cannot match.
+    pub fn matches(&self, actual: &Type, solved: &mut [Option<Type>]) -> bool {
+        match (self, actual) {
+            (Type::Param(param), actual) => match &solved[param.id] {
+                Some(found) => found == actual,
+                None => {
+                    solved[param.id] = Some(actual.clone());
+                    true
+                }
+            },
+            (Type::Tuple(a), Type::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.matches(b, solved))
+            }
+            (Type::Struct(a, x), Type::Struct(b, y)) | (Type::Enum(a, x), Type::Enum(b, y)) => {
+                a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.matches(b, solved))
+            }
+            (Type::Ref(a, m), Type::Ref(b, n)) => m == n && a.matches(b, solved),
+            (pattern, actual) => pattern == actual,
         }
     }
 }

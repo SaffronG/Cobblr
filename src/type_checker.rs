@@ -56,7 +56,7 @@ struct FnDecl<'a> {
     body: &'a ast::Block,
     sig: Signature,
     /// The type parameters in scope in its body.
-    type_params: Vec<(String, Type)>,
+    type_params: Vec<TypeParam>,
     /// For a method, the type of its `impl`, which `Self` names.
     self_type: Option<Type>,
 }
@@ -72,6 +72,8 @@ struct Signature {
     ret_span: Option<Span>,
     /// The names of its type parameters: a generic `impl`'s, then its own.
     generics: Vec<String>,
+    /// The bounds of each of those.
+    bounds: Vec<typed::Bounds>,
     /// How a method takes `self`, if it does: `self`, `&self` or `&mut self`.
     receiver: Option<ParamMode>,
 }
@@ -99,15 +101,15 @@ struct TcEnv {
     /// Each struct's fields' default values, checked where they are used, as
     /// each function has its own locals.
     defaults: Vec<Vec<Option<ast::Expr>>>,
-    /// Names of traits, which are not supported yet.
-    user_types: HashSet<String>,
     /// Each type's methods and associated functions, by the type's name;
     /// `None` for one that could not be declared.
     methods: HashMap<String, HashMap<String, Option<FnId>>>,
     method_spans: HashMap<String, HashMap<String, Span>>,
+    /// Traits declared in the program, by name: indexes in `types.traits`.
+    trait_names: HashMap<String, usize>,
     /// The type parameters in scope, by name: of the generic function, struct,
     /// enum or `impl` being declared or checked.
-    type_params: Vec<(String, Type)>,
+    type_params: Vec<TypeParam>,
     /// The type of the `impl` being declared or checked, which `Self` names.
     self_type: Option<Type>,
     scopes: Vec<HashMap<String, Local>>,
@@ -194,6 +196,11 @@ impl TcEnv {
                 DeclKind::Impl(generics, target, body) => {
                     self.declare_impl(generics, target, body, &mut declared)
                 }
+                DeclKind::ImplTrait(generics, trait_ty, target, body) => {
+                    self.declare_trait_impl(generics, trait_ty, target, body, &mut declared)
+                }
+                // Declared with the types.
+                DeclKind::Trait(..) => {}
                 // Declared above.
                 DeclKind::Struct(..) | DeclKind::Enum(..) | DeclKind::Derived(..) => {}
                 other => {
@@ -300,7 +307,8 @@ impl TcEnv {
                 self.no_stored_refs(ty, t.span.clone(), "a return type")
             }),
             ret_span: ret.as_ref().map(|t| t.span.clone()),
-            generics: self.type_params.iter().map(|(n, _)| n.clone()).collect(),
+            generics: self.type_params.iter().map(|(n, ..)| n.clone()).collect(),
+            bounds: self.bounds(),
             receiver,
         };
         self.signatures.push(sig.clone());
@@ -318,7 +326,7 @@ impl TcEnv {
     /// `impl Type { ... }`: methods and associated functions of a struct or enum.
     fn declare_impl<'a>(
         &mut self,
-        generics: &[ast::Ident],
+        generics: &[ast::GenericParam],
         target: &ast::TypeExpr,
         body: &'a [ast::Decl],
         declared: &mut Vec<FnDecl<'a>>,
@@ -398,6 +406,14 @@ impl TcEnv {
                     // A generic type is recorded with its parameters as its
                     // arguments: `Pair<T>`.
                     let params = type_params(generics);
+                    // Bounds belong where values are used: functions and impls.
+                    if let Some(bounded) = generics.iter().find(|g| !g.bounds.is_empty()) {
+                        self.error(
+                            Diagnostic::error("E0236", "a struct or enum cannot bound its type parameters")
+                                .primary(bounded.bounds[0].span.clone(), "remove this")
+                                .help("put the bound on the functions and `impl` blocks that need it"),
+                        );
+                    }
                     let ty = match &inner.kind {
                         DeclKind::Struct(..) => {
                             let named = named(self.types.structs.len(), &name.kind);
@@ -425,7 +441,13 @@ impl TcEnv {
                     found.push((inner, ty));
                 }
                 DeclKind::Trait(name, _) => {
-                    self.user_types.insert(name.kind.clone());
+                    if self.define_type_name(name) {
+                        self.trait_names.insert(name.kind.clone(), self.types.traits.len());
+                        self.types.traits.push(typed::TraitDef {
+                            name: name.kind.clone(),
+                            methods: Vec::new(),
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -448,6 +470,14 @@ impl TcEnv {
             }
             self.type_params = outer;
         }
+        // Traits, once every type they may mention is known.
+        for decl in &root.decls {
+            if let DeclKind::Trait(name, methods) = &decl.kind {
+                if let Some(&id) = self.trait_names.get(&name.kind) {
+                    self.declare_trait_methods(id, methods);
+                }
+            }
+        }
         for (decl, ty) in &found {
             let name = match &decl.kind {
                 DeclKind::Struct(name, ..) | DeclKind::Enum(name, ..) => name,
@@ -460,22 +490,286 @@ impl TcEnv {
 
     /// Bring type parameters into scope, checking their names. Returns the
     /// ones in scope before, to restore.
-    fn enter_generics(&mut self, generics: &[ast::Ident]) -> Vec<(String, Type)> {
+    fn enter_generics(&mut self, generics: &[ast::GenericParam]) -> Vec<TypeParam> {
         let outer = self.type_params.clone();
         let mut seen: HashMap<&str, Span> = HashMap::new();
         let offset = self.type_params.len();
         for (i, param) in generics.iter().enumerate() {
-            let ty = Type::param(offset + i, &param.kind);
-            if let Some(first) = seen.insert(&param.kind, param.span.clone()) {
+            let name = &param.name;
+            let ty = Type::param(offset + i, &name.kind);
+            if let Some(first) = seen.insert(&name.kind, name.span.clone()) {
                 self.error(
-                    Diagnostic::error("E0202", format!("type parameter `{}` is defined twice", param.kind))
-                        .primary(param.span.clone(), "defined again here")
+                    Diagnostic::error("E0202", format!("type parameter `{}` is defined twice", name.kind))
+                        .primary(name.span.clone(), "defined again here")
                         .secondary(first, "first defined here"),
                 );
             }
-            self.type_params.push((param.kind.clone(), ty));
+            let bounds = self.resolve_bounds(&param.bounds);
+            self.type_params.push((name.kind.clone(), ty, bounds));
         }
         outer
+    }
+
+    /// `Copy`, `PartialEq` and the traits declared in the program.
+    fn resolve_bounds(&mut self, names: &[ast::Ident]) -> typed::Bounds {
+        let mut bounds = typed::Bounds::default();
+        for name in names {
+            match name.kind.as_str() {
+                "Copy" => bounds.copy = true,
+                "PartialEq" => bounds.eq = true,
+                // Every type can be printed and copied explicitly already.
+                "Debug" | "Clone" => {}
+                other => match self.trait_names.get(other) {
+                    Some(&id) => bounds.traits.push(id),
+                    None => self.error(
+                        Diagnostic::error("E0236", format!("unknown trait `{}`", other))
+                            .primary(name.span.clone(), "not found"),
+                    ),
+                },
+            }
+        }
+        bounds
+    }
+
+    /// The bounds of the type parameters in scope, by their numbers.
+    fn bounds(&self) -> Vec<typed::Bounds> {
+        self.type_params.iter().map(|(_, _, b)| b.clone()).collect()
+    }
+
+    fn is_copy(&self, ty: &Type) -> bool {
+        self.types.is_copy_where(ty, &self.bounds())
+    }
+
+    fn is_eq(&self, ty: &Type) -> bool {
+        self.types.is_eq_where(ty, &self.bounds())
+    }
+
+    /// A trait's method signatures. `Self` in them is type parameter 0, for
+    /// the type the trait will be implemented for.
+    fn declare_trait_methods(&mut self, id: usize, methods: &[ast::TraitMethod]) {
+        let this = Type::param(0, "Self");
+        self.self_type = Some(this.clone());
+        let mut seen: HashMap<&str, Span> = HashMap::new();
+        for method in methods {
+            if let Some(first) = seen.insert(&method.name.kind, method.name.span.clone()) {
+                self.error(
+                    Diagnostic::error("E0202", format!("`{}` is declared twice", method.name.kind))
+                        .primary(method.name.span.clone(), "declared again here")
+                        .secondary(first, "first declared here"),
+                );
+                continue;
+            }
+            let mut has_self = false;
+            let mut params = Vec::new();
+            for (i, param) in method.params.iter().enumerate() {
+                if param.name.kind != "self" {
+                    params.push(self.param_type(param));
+                } else if i == 0 && param.ty.is_none() {
+                    has_self = true;
+                    params.push(match param.mode {
+                        ParamMode::Value => this.clone(),
+                        ParamMode::Ref => Type::Ref(Box::new(this.clone()), false),
+                        ParamMode::MutRef => Type::Ref(Box::new(this.clone()), true),
+                    });
+                } else {
+                    self.error(
+                        Diagnostic::error("E0204", "`self` can only be the first parameter, without a type")
+                            .primary(param.name.span.clone(), "not allowed here"),
+                    );
+                    params.push(Type::Error);
+                }
+            }
+            let ret = method.ret.as_ref().map_or(Type::Unit, |t| {
+                let ty = self.resolve_type(t);
+                self.no_stored_refs(ty, t.span.clone(), "a return type")
+            });
+            self.types.traits[id].methods.push(typed::TraitMethodDef {
+                name: method.name.kind.clone(),
+                params,
+                ret,
+                has_self,
+            });
+        }
+        self.self_type = None;
+    }
+
+    /// `impl<T: Bound> Trait for Target { ... }`: the trait's methods for a
+    /// type, which may be any type. Each must match the trait's signature,
+    /// with `Self` as the target.
+    fn declare_trait_impl<'a>(
+        &mut self,
+        generics: &[ast::GenericParam],
+        trait_ty: &ast::TypeExpr,
+        target: &ast::TypeExpr,
+        body: &'a [ast::Decl],
+        declared: &mut Vec<FnDecl<'a>>,
+    ) {
+        let outer = self.enter_generics(generics);
+        let trait_id = match &trait_ty.kind {
+            TypeKind::Custom(name) => match self.trait_names.get(name) {
+                Some(&id) => Some(id),
+                None if name == "Copy" || name == "PartialEq" => {
+                    self.error(
+                        Diagnostic::error("E0236", format!("`{}` is derived, not implemented", name))
+                            .primary(trait_ty.span.clone(), "not a trait to implement")
+                            .help(format!("write `#derive({})` before the type's declaration", name)),
+                    );
+                    None
+                }
+                None => {
+                    self.error(
+                        Diagnostic::error("E0236", format!("unknown trait `{}`", name))
+                            .primary(trait_ty.span.clone(), "not found"),
+                    );
+                    None
+                }
+            },
+            _ => {
+                self.error(
+                    Diagnostic::error("E0236", "expected the name of a trait")
+                        .primary(trait_ty.span.clone(), "not a trait"),
+                );
+                None
+            }
+        };
+        let target_ty = self.resolve_type(target);
+        let (Some(trait_id), false) = (trait_id, target_ty.has_error()) else {
+            self.type_params = outer;
+            return;
+        };
+        let def = self.types.traits[trait_id].clone();
+        if self.types.impls.iter().any(|i| i.trait_id == trait_id && could_overlap(&i.target, &target_ty)) {
+            self.error(
+                Diagnostic::error("E0238", format!("`{}` is implemented twice for `{}`", def.name, target_ty))
+                    .primary(target.span.clone(), "already implemented for this type")
+                    .note("an earlier impl covers it, perhaps through a type parameter"),
+            );
+            self.type_params = outer;
+            return;
+        }
+
+        self.self_type = Some(target_ty.clone());
+        let this = [target_ty.clone()];
+        let mut methods: Vec<Option<FnId>> = vec![None; def.methods.len()];
+        let mut seen = HashMap::new();
+        let mut ok = true;
+        for decl in body {
+            let Some(name) = self.declare_name(decl, &mut seen) else {
+                ok = false;
+                continue;
+            };
+            let name_span = match &decl.kind {
+                DeclKind::Function(n, ..) | DeclKind::AsyncFunction(n, ..) => n.span.clone(),
+                _ => decl.span.clone(),
+            };
+            let Some(index) = def.methods.iter().position(|m| m.name == name) else {
+                let names: Vec<String> = def.methods.iter().map(|m| format!("`{}`", m.name)).collect();
+                self.error(
+                    Diagnostic::error("E0237", format!("`{}` is not a method of `{}`", name, def.name))
+                        .primary(name_span, "not in the trait")
+                        .note(format!("its methods are {}", names.join(", "))),
+                );
+                ok = false;
+                continue;
+            };
+            let Some(f) = self.declare_fn(decl, Some(&target_ty)) else {
+                ok = false;
+                continue;
+            };
+            let id = FnId(self.signatures.len() - 1);
+            let wanted = &def.methods[index];
+            let params: Vec<Type> = wanted.params.iter().map(|t| t.substitute(&this)).collect();
+            let ret = wanted.ret.substitute(&this);
+            let sig = &self.signatures[id.0];
+            if sig.params != params || sig.ret != ret || sig.generics.len() != self.type_params.len() {
+                let shown: Vec<String> = wanted.params.iter().map(|t| t.to_string()).collect();
+                self.error(
+                    Diagnostic::error(
+                        "E0237",
+                        format!("`{}` does not match its declaration in `{}`", name, def.name),
+                    )
+                    .primary(name_span, "different parameters or return type")
+                    .note(format!("expected `fn({}) -> {}`, with `Self` as `{}`", shown.join(", "), wanted.ret, target_ty)),
+                );
+                ok = false;
+            }
+            methods[index] = Some(id);
+            declared.push(f);
+        }
+        let missing: Vec<String> = def
+            .methods
+            .iter()
+            .zip(&methods)
+            .filter(|(_, m)| m.is_none())
+            .map(|(m, _)| format!("`{}`", m.name))
+            .collect();
+        if ok && !missing.is_empty() {
+            self.error(
+                Diagnostic::error(
+                    "E0237",
+                    format!("`impl {} for {}` is missing {}", def.name, target_ty, missing.join(", ")),
+                )
+                .primary(target.span.clone(), "not every method is here")
+                .help("add the missing methods, with the signatures the trait declares"),
+            );
+        }
+        if ok && missing.is_empty() {
+            self.types.impls.push(typed::ImplDef {
+                trait_id,
+                generics: self.bounds(),
+                target: target_ty,
+                methods: methods.into_iter().flatten().collect(),
+            });
+        }
+        self.self_type = None;
+        self.type_params = outer;
+    }
+
+    /// Whether a type implements a trait: a type parameter by its bounds,
+    /// anything else by an impl, whose own bounds must hold too.
+    fn implements(&self, ty: &Type, trait_id: usize) -> bool {
+        if ty.is_unknown() || ty.has_error() {
+            return true;
+        }
+        if let Type::Param(param) = ty {
+            return self.type_params.get(param.id).is_some_and(|(_, _, b)| b.traits.contains(&trait_id));
+        }
+        self.find_impl(trait_id, ty).is_some()
+    }
+
+    /// The impl of a trait for a type, and the impl's type arguments.
+    fn find_impl(&self, trait_id: usize, ty: &Type) -> Option<(usize, Vec<Type>)> {
+        self.types.impls.iter().enumerate().find_map(|(i, imp)| {
+            if imp.trait_id != trait_id {
+                return None;
+            }
+            let mut solved = vec![None; imp.generics.len()];
+            if !imp.target.matches(ty, &mut solved) {
+                return None;
+            }
+            let args: Vec<Type> = solved.into_iter().map(|t| t.unwrap_or(Type::Error)).collect();
+            let holds = imp
+                .generics
+                .iter()
+                .zip(&args)
+                .all(|(bounds, arg)| self.missing_bound(arg, bounds).is_none());
+            holds.then_some((i, args))
+        })
+    }
+
+    /// The first bound a type does not meet, if any, as it is written.
+    fn missing_bound(&self, ty: &Type, bounds: &typed::Bounds) -> Option<String> {
+        if bounds.copy && !self.is_copy(ty) {
+            return Some("Copy".to_string());
+        }
+        if bounds.eq && !self.is_eq(ty) {
+            return Some("PartialEq".to_string());
+        }
+        bounds
+            .traits
+            .iter()
+            .find(|&&t| !self.implements(ty, t))
+            .map(|&t| self.types.traits[t].name.clone())
     }
 
     /// Whether the name is free; reports it if not.
@@ -579,14 +873,22 @@ impl TcEnv {
             _ => return,
         };
         let checks = [
-            (derives.copy, "Copy", typed::Types::is_copy as fn(&typed::Types, &Type) -> bool),
-            (derives.eq, "PartialEq", typed::Types::is_eq),
+            (derives.copy, "Copy", typed::Types::is_copy_where as fn(&typed::Types, &Type, &[typed::Bounds]) -> bool),
+            (derives.eq, "PartialEq", typed::Types::is_eq_where),
         ];
         for (derived, trait_name, has) in checks {
             if !derived {
                 continue;
             }
-            if let Some((field, field_ty)) = fields.iter().find(|(_, t)| !has(&self.types, t)) {
+            // A generic type's derive holds when its type arguments meet it too,
+            // so its parameters count as meeting it here.
+            let all = typed::Bounds { copy: true, eq: true, traits: Vec::new() };
+            let params = match ty {
+                Type::Struct(_, args) | Type::Enum(_, args) => args.len(),
+                _ => 0,
+            };
+            let assume = vec![all; params];
+            if let Some((field, field_ty)) = fields.iter().find(|(_, t)| !has(&self.types, t, &assume)) {
                 self.error(
                     Diagnostic::error("E0225", format!("`{}` cannot derive `{}`", name.kind, trait_name))
                         .primary(name.span.clone(), format!("`{}` holds a `{}`", field, field_ty))
@@ -711,16 +1013,22 @@ impl TcEnv {
                 };
             }
             // A type parameter in scope hides a type of the same name.
-            TypeKind::Custom(name) if self.type_params.iter().any(|(n, _)| n == name) => {
-                let (_, param) = self.type_params.iter().rev().find(|(n, _)| n == name).expect("found above");
+            TypeKind::Custom(name) if self.type_params.iter().any(|(n, ..)| n == name) => {
+                let (_, param, _) = self.type_params.iter().rev().find(|(n, ..)| n == name).expect("found above");
                 return param.clone();
             }
             TypeKind::Custom(name) if self.type_names.contains_key(name) => {
                 let generic = self.type_names[name].clone();
                 return self.instantiate_type(generic, Vec::new(), name, ty.span.clone());
             }
-            // The declaration itself has already been reported.
-            TypeKind::Custom(name) if self.user_types.contains(name) => return Type::Error,
+            TypeKind::Custom(name) if self.trait_names.contains_key(name) => {
+                self.error(
+                    Diagnostic::error("E0203", format!("`{}` is a trait, not a type", name))
+                        .primary(ty.span.clone(), "a trait")
+                        .help(format!("use a type parameter: `fn f<T: {}>(x: T)`", name)),
+                );
+                return Type::Error;
+            }
             TypeKind::Generic(name, args) if name.kind == "Option" || name.kind == "Result" => {
                 let wanted = if name.kind == "Option" { 1 } else { 2 };
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
@@ -854,6 +1162,7 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
         params,
         ret: decl.sig.ret.clone(),
         names: std::mem::take(&mut env.names),
+        bounds: decl.sig.bounds.clone(),
         body,
     }
 }
@@ -1929,7 +2238,8 @@ fn field_of(env: &mut TcEnv, base: typed::Expr, field: &ast::Ident, span: Span) 
             let def = &env.types.structs[named.id];
             match def.fields.iter().position(|f| f.name == field.kind) {
                 Some(i) => {
-                    let ty = def.fields[i].ty.clone();
+                    // The field's type for this struct's type arguments.
+                    let ty = env.types.fields(&base.ty)[i].clone();
                     field_expr(base, i, ty, span)
                 }
                 None => {
@@ -2830,7 +3140,7 @@ fn infer_comparison(
     // Tuples, structs and enums are checked once, for the two together.
     let ty = join(&l.ty, &r.ty);
     let generic = matches!(ty, Type::Param(_));
-    if (ty.is_aggregate() || generic) && !(op.is_equality() && env.types.is_eq(&ty)) {
+    if (ty.is_aggregate() || generic) && !(op.is_equality() && env.is_eq(&ty)) {
         let mut error = Diagnostic::error("E0224", format!("cannot compare `{}` with `{}`", ty, op))
             .primary(l.span.clone(), format!("this is `{}`", ty));
         error = match &ty {
@@ -3058,6 +3368,25 @@ fn call_fn(
     let Some(type_args) = solver.finish(env, &sig.generics, &sig.full_name, &span) else {
         return error_expr(span);
     };
+    // Each type argument must meet its parameter's bounds.
+    for ((arg, bounds), name) in type_args.iter().zip(&sig.bounds).zip(&sig.generics) {
+        let Some(missing) = env.missing_bound(arg, bounds) else {
+            continue;
+        };
+        let derived = missing == "Copy" || missing == "PartialEq";
+        let mut error = Diagnostic::error("E0236", format!("`{}` does not implement `{}`", arg, missing))
+            .primary(span.clone(), format!("needed for `{}` in `{}`", name, sig.full_name));
+        error = match arg {
+            Type::Struct(named, _) | Type::Enum(named, _) if derived && named.id >= 2 || matches!(arg, Type::Struct(..)) && derived => {
+                error.help(format!("add `#derive({})` before `{}`'s declaration", missing, named.name))
+            }
+            Type::Param(param) => error.help(format!("add the bound `{}: {}`", param.name, missing)),
+            _ if !derived => error.help(format!("add `impl {} for {} {{ ... }}`", missing, arg)),
+            _ => error,
+        };
+        env.error(error);
+        return error_expr(span);
+    }
     typed::Expr {
         kind: typed::ExprKind::Call(id, type_args.clone(), checked),
         ty: sig.ret.substitute(&type_args),
@@ -3267,30 +3596,59 @@ fn infer_method_call(
         other => (None, other.clone()),
     };
 
-    let id = match env.method(&target_ty, &method.kind) {
-        Some(Some(id)) => id,
+    // The method: the type's own, a trait's through a type parameter's
+    // bounds, or a trait's through an impl for the type.
+    let found = match env.method(&target_ty, &method.kind) {
+        Some(Some(id)) => Method::Fn(id),
         Some(None) => return give_up(env, span),
-        None => {
+        None => find_trait_method(env, &target_ty, &method.kind),
+    };
+    let (mode, name) = match &found {
+        Method::Fn(id) => {
+            let sig = &env.signatures[id.0];
+            (sig.receiver, sig.full_name.clone())
+        }
+        Method::Trait(trait_id, index) => {
+            let def = &env.types.traits[*trait_id];
+            let m = &def.methods[*index];
+            let mode = m.has_self.then(|| match &m.params[0] {
+                Type::Ref(_, false) => ParamMode::Ref,
+                Type::Ref(_, true) => ParamMode::MutRef,
+                _ => ParamMode::Value,
+            });
+            (mode, format!("{}::{}", def.name, m.name))
+        }
+        Method::Ambiguous(traits) => {
+            env.error(
+                Diagnostic::error("E0222", format!("`{}` is a method of more than one trait", method.kind))
+                    .primary(method.span.clone(), "which one is meant is not clear")
+                    .note(format!("`{}` implements {}, which all have it", target_ty, traits.join(", "))),
+            );
+            return give_up(env, span);
+        }
+        Method::Missing => {
             let mut error = Diagnostic::error("E0222", format!("`{}` has no method `{}`", target_ty, method.kind))
                 .primary(method.span.clone(), "not found");
             let is_field = matches!(&target_ty, Type::Struct(named, _)
                 if env.types.structs[named.id].fields.iter().any(|f| f.name == method.kind));
             if is_field {
                 error = error.note(format!("`{}` is a field, not a method", method.kind));
+            } else if let Type::Param(param) = &target_ty {
+                error = error.help(format!("a bound such as `{}: SomeTrait` gives it the trait's methods", param.name));
             }
             env.error(error);
             return give_up(env, span);
         }
     };
-    let sig = env.signatures[id.0].clone();
-    let Some(mode) = sig.receiver else {
+    let Some(mode) = mode else {
         env.error(
-            Diagnostic::error("E0222", format!("`{}` has no `self`", sig.full_name))
+            Diagnostic::error("E0222", format!("`{}` has no `self`", name))
                 .primary(method.span.clone(), "not a method")
-                .help(format!("call it as `{}(...)`", sig.full_name)),
+                .help(format!("call it as `{}(...)`", name)),
         );
         return give_up(env, span);
     };
+    let sig_name = name;
 
     let value_span = value.span.clone();
     let self_arg = match (mode, reference) {
@@ -3298,7 +3656,7 @@ fn infer_method_call(
         (ParamMode::Ref, Some(_)) | (ParamMode::MutRef, Some(true)) => value,
         (ParamMode::MutRef, Some(false)) => {
             env.error(
-                Diagnostic::error("E0216", format!("`{}` needs `&mut self`", sig.full_name))
+                Diagnostic::error("E0216", format!("`{}` needs `&mut self`", sig_name))
                     .primary(receiver.span.clone(), "this is a `&` reference")
                     .help("make it a `&mut` reference"),
             );
@@ -3318,7 +3676,77 @@ fn infer_method_call(
             }
         }
     };
-    call_fn(env, id, vec![self_arg], args, expected, span)
+    let (trait_id, index) = match found {
+        Method::Fn(id) => return call_fn(env, id, vec![self_arg], args, expected, span),
+        Method::Trait(trait_id, index) => (trait_id, index),
+        Method::Ambiguous(_) | Method::Missing => unreachable!("handled above"),
+    };
+
+    // A trait's method on a type parameter: its types, with `Self` as the
+    // parameter. Monomorphization picks the impl once the type is known.
+    let wanted = env.types.traits[trait_id].methods[index].clone();
+    let this = [target_ty.clone()];
+    let params: Vec<Type> = wanted.params[1..].iter().map(|t| t.substitute(&this)).collect();
+    if args.len() != params.len() {
+        env.error(
+            Diagnostic::error(
+                "E0206",
+                format!("`{}` takes {}, but {} given", sig_name, count(params.len(), "argument"), args.len()),
+            )
+            .primary(span.clone(), "in this call"),
+        );
+        return give_up(env, span);
+    }
+    let mut values = vec![self_arg];
+    values.extend(args.iter().zip(&params).map(|(a, t)| check_expr(env, a, t)));
+    typed::Expr {
+        kind: typed::ExprKind::TraitCall(trait_id, index, target_ty, values),
+        ty: wanted.ret.substitute(&this),
+        span,
+    }
+}
+
+/// Where a method call goes.
+enum Method {
+    /// A function: the type's own method, or an impl's for the type.
+    Fn(FnId),
+    /// A trait's method, by index, on a type parameter bounded by the trait.
+    Trait(usize, usize),
+    /// Several traits the type has give it a method of that name.
+    Ambiguous(Vec<String>),
+    Missing,
+}
+
+/// A trait method of a type: through a type parameter's bounds, or through
+/// the impls for it.
+fn find_trait_method(env: &TcEnv, ty: &Type, name: &str) -> Method {
+    let index_in = |trait_id: usize| env.types.traits[trait_id].methods.iter().position(|m| m.name == name);
+    let mut found: Vec<(usize, Method)> = Vec::new();
+    if let Type::Param(param) = ty {
+        let bounds = env.type_params.get(param.id).map(|(_, _, b)| b.traits.clone()).unwrap_or_default();
+        for trait_id in bounds {
+            if let Some(index) = index_in(trait_id) {
+                found.push((trait_id, Method::Trait(trait_id, index)));
+            }
+        }
+    } else {
+        for imp in &env.types.impls {
+            let Some(index) = index_in(imp.trait_id) else {
+                continue;
+            };
+            if env.find_impl(imp.trait_id, ty).is_some() {
+                let mut solved = vec![None; imp.generics.len()];
+                if imp.target.matches(ty, &mut solved) {
+                    found.push((imp.trait_id, Method::Fn(imp.methods[index])));
+                }
+            }
+        }
+    }
+    match found.len() {
+        0 => Method::Missing,
+        1 => found.pop().map(|(_, m)| m).unwrap_or(Method::Missing),
+        _ => Method::Ambiguous(found.iter().map(|(t, _)| format!("`{}`", env.types.traits[*t].name)).collect()),
+    }
 }
 
 /// `x |> f(a, b)` is `f(a, b, x)`, and `x |> f` is `f(x)`.
@@ -3679,11 +4107,11 @@ fn named(id: usize, name: &str) -> typed::Named {
 }
 
 /// The types standing for a list of type parameters: `T` is parameter 0.
-fn type_params(generics: &[ast::Ident]) -> Vec<Type> {
+fn type_params(generics: &[ast::GenericParam]) -> Vec<Type> {
     generics
         .iter()
         .enumerate()
-        .map(|(i, g)| Type::param(i, &g.kind))
+        .map(|(i, g)| Type::param(i, &g.name.kind))
         .collect()
 }
 
@@ -3714,4 +4142,23 @@ fn type_params_of(count: usize) -> Vec<Type> {
 /// `Ok(..)` or `Err(..)`, which do not show the whole of theirs.
 fn needs_context(expr: &ast::Expr) -> bool {
     matches!(&expr.kind, ExprKind::Variant(name, _) if name != "Some")
+}
+
+/// A type parameter in scope: its name, the type standing for it, and its bounds.
+type TypeParam = (String, Type, typed::Bounds);
+
+/// Whether two impl targets could be the same type: a type parameter in
+/// either could be anything.
+fn could_overlap(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Param(_), _) | (_, Type::Param(_)) => true,
+        (Type::Tuple(x), Type::Tuple(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| could_overlap(a, b))
+        }
+        (Type::Struct(n, x), Type::Struct(m, y)) | (Type::Enum(n, x), Type::Enum(m, y)) => {
+            n == m && x.iter().zip(y).all(|(a, b)| could_overlap(a, b))
+        }
+        (Type::Ref(x, p), Type::Ref(y, q)) => p == q && could_overlap(x, y),
+        _ => a == b,
+    }
 }

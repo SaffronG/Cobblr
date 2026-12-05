@@ -16,7 +16,7 @@
 //! the next time around.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::typed::{Block, Expr, ExprKind, Function, LocalId, PrintPart, Program, Stmt, Type, Types};
+use crate::typed::{Block, Bounds, Expr, ExprKind, Function, LocalId, PrintPart, Program, Stmt, Type, Types};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -99,6 +99,8 @@ type Holders = HashMap<LocalId, BTreeSet<usize>>;
 struct Borrows<'a> {
     types: &'a Types,
     names: &'a HashMap<LocalId, String>,
+    /// The bounds of the function's type parameters.
+    bounds: &'a [Bounds],
     checking: bool,
     /// Where each local is used, recorded by the first pass.
     uses: HashMap<LocalId, Vec<Point>>,
@@ -129,6 +131,7 @@ impl<'a> Borrows<'a> {
         Borrows {
             types,
             names: &function.names,
+            bounds: &function.bounds,
             checking,
             uses,
             order: 0,
@@ -263,7 +266,7 @@ impl<'a> Borrows<'a> {
         self.order += 1;
         if let Some((local, path)) = place(e) {
             self.record_use(local, &e.span);
-            let access = if consume && !self.types.is_copy(&e.ty) {
+            let access = if consume && !self.types.is_copy_where(&e.ty, self.bounds) {
                 Access::Move
             } else {
                 Access::Read
@@ -318,7 +321,7 @@ impl<'a> Borrows<'a> {
                 none
             }
             ExprKind::Field(base, _) => {
-                self.expr(base, consume && !self.types.is_copy(&e.ty));
+                self.expr(base, consume && !self.types.is_copy_where(&e.ty, self.bounds));
                 none
             }
             ExprKind::Binary(_, l, r) => {
@@ -332,7 +335,7 @@ impl<'a> Borrows<'a> {
                 none
             }
             // Arguments' loans last until the call returns.
-            ExprKind::Call(_, _, args) => {
+            ExprKind::Call(_, _, args) | ExprKind::TraitCall(_, _, _, args) => {
                 let held = self.temporaries.len();
                 for arg in args {
                     let loans = self.expr(arg, true);

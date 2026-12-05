@@ -6,7 +6,10 @@ Program {
         Function(
             "f",
             [
-                "T",
+                GenericParam {
+                    name: "T",
+                    bounds: [],
+                },
             ],
             [
                 [
@@ -37,7 +40,10 @@ Program {
         ),
         ImplTrait(
             [
-                "T",
+                GenericParam {
+                    name: "T",
+                    bounds: [],
+                },
             ],
             Generic(
                 "Show",

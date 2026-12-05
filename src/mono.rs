@@ -8,7 +8,7 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed::{
-    Block, Expr, ExprKind, FnId, Function, PrintPart, Program, Stmt, Type,
+    Block, Expr, ExprKind, FnId, Function, PrintPart, Program, Stmt, Type, Types,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -19,6 +19,7 @@ const MAX_DEPTH: usize = 32;
 pub fn instantiate(program: Program) -> Result<Program, Vec<Diagnostic>> {
     let mut mono = Mono {
         source: &program.functions,
+        types: &program.types,
         instances: HashMap::new(),
         functions: Vec::new(),
         queue: VecDeque::new(),
@@ -41,6 +42,7 @@ pub fn instantiate(program: Program) -> Result<Program, Vec<Diagnostic>> {
 
 struct Mono<'a> {
     source: &'a [Function],
+    types: &'a Types,
     /// The copy made for each function and type arguments.
     instances: HashMap<(usize, Vec<Type>), usize>,
     functions: Vec<Option<Function>>,
@@ -74,6 +76,18 @@ impl Mono<'_> {
         self.instances.insert((original, args.clone()), id);
         self.queue.push_back((original, args, id));
         id
+    }
+
+    /// The method of the impl of a trait for a type, and the impl's type
+    /// arguments. The type checker made sure that there is one.
+    fn find_impl(&self, trait_id: usize, method: usize, ty: &Type) -> (FnId, Vec<Type>) {
+        for imp in self.types.impls.iter().filter(|i| i.trait_id == trait_id) {
+            let mut solved = vec![None; imp.generics.len()];
+            if imp.target.matches(ty, &mut solved) {
+                return (imp.methods[method], solved.into_iter().flatten().collect());
+            }
+        }
+        unreachable!("the type checker found an impl of the trait for `{}`", ty)
     }
 
     fn copy(&mut self, original: usize, args: &[Type]) -> Function {
@@ -155,6 +169,16 @@ impl Mono<'_> {
             | ExprKind::Let(_, l, r) => {
                 self.expr(l, args);
                 self.expr(r, args);
+            }
+            // The impl for the type it is called for, now that the type is known.
+            ExprKind::TraitCall(trait_id, method, self_ty, values) => {
+                let self_ty = self_ty.substitute(args);
+                let (function, impl_args) = self.find_impl(*trait_id, *method, &self_ty);
+                let id = self.instance(function.0, impl_args, &e.span);
+                for value in values.iter_mut() {
+                    self.expr(value, args);
+                }
+                e.kind = ExprKind::Call(FnId(id), Vec::new(), std::mem::take(values));
             }
             ExprKind::Call(id, type_args, values) => {
                 let type_args: Vec<Type> = std::mem::take(type_args)

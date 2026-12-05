@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+40
+50 8
+6 true
+30
+101 102
+(3, 3) (Pt { x: 1 }, Pt { x: 1 })
+true false
+1
+--- stderr
+

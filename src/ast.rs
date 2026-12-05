@@ -38,13 +38,13 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub enum DeclKind {
     // name, type_params, param-groups, ret, body
-    Function(Ident, Vec<Ident>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
-    AsyncFunction(Ident, Vec<Ident>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
-    Struct(Ident, Vec<Ident>, Vec<StructMember>), // name, type_params, members
-    Enum(Ident, Vec<Ident>, Vec<(Ident, Option<Vec<TypeExpr>>)>), // name, type_params, variants
+    Function(Ident, Vec<GenericParam>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
+    AsyncFunction(Ident, Vec<GenericParam>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
+    Struct(Ident, Vec<GenericParam>, Vec<StructMember>), // name, type_params, members
+    Enum(Ident, Vec<GenericParam>, Vec<(Ident, Option<Vec<TypeExpr>>)>), // name, type_params, variants
     Trait(Ident, Vec<TraitMethod>),
-    Impl(Vec<Ident>, TypeExpr, Vec<Decl>), // type_params, target, methods
-    ImplTrait(Vec<Ident>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods
+    Impl(Vec<GenericParam>, TypeExpr, Vec<Decl>), // type_params, target, methods
+    ImplTrait(Vec<GenericParam>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods
     Let(Binding, Option<TypeExpr>, Expr),
     LetMut(Binding, Option<TypeExpr>, Expr),
     Import(Path),
@@ -119,6 +119,13 @@ impl StructMember {
             init: Some(init),
         }
     }
+}
+
+/// A type parameter and the traits it must implement: `T: Describe + Copy`.
+#[derive(Debug, Clone)]
+pub struct GenericParam {
+    pub name: Ident,
+    pub bounds: Vec<Ident>,
 }
 
 #[derive(Debug, Clone)]

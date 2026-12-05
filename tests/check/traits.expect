@@ -1,0 +1,121 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0236]: a struct or enum cannot bound its type parameters
+ --> traits.cblr:4:18
+  |
+4 | struct Holder<T: Describe> { item: T }
+  |                  ^^^^^^^^ remove this
+  |
+  = help: put the bound on the functions and `impl` blocks that need it
+
+error[E0237]: `impl Describe for Point` is missing `reset`
+ --> traits.cblr:6:19
+  |
+6 | impl Describe for Point { fn describe(&self) -> int { self.x } }
+  |                   ^^^^^ not every method is here
+  |
+  = help: add the missing methods, with the signatures the trait declares
+
+error[E0237]: `describe` does not match its declaration in `Describe`
+ --> traits.cblr:8:8
+  |
+8 |     fn describe(&self) -> bool { true }
+  |        ^^^^^^^^ different parameters or return type
+  |
+  = note: expected `fn(&Self) -> i64`, with `Self` as `bool`
+
+error[E0237]: `extra` is not a method of `Describe`
+  --> traits.cblr:10:8
+   |
+10 |     fn extra(&self) {}
+   |        ^^^^^ not in the trait
+   |
+   = note: its methods are `describe`, `reset`
+
+error[E0236]: `Copy` is derived, not implemented
+  --> traits.cblr:12:6
+   |
+12 | impl Copy for Point { }
+   |      ^^^^ not a trait to implement
+   |
+   = help: write `#derive(Copy)` before the type's declaration
+
+error[E0236]: unknown trait `Missing`
+  --> traits.cblr:13:6
+   |
+13 | impl Missing for Point { }
+   |      ^^^^^^^ not found
+
+error[E0238]: `Describe` is implemented twice for `T`
+  --> traits.cblr:15:22
+   |
+15 | impl<T> Describe for T { fn describe(&self) -> int { 0 } fn reset(&mut self) {} }
+   |                      ^ already implemented for this type
+   |
+   = note: an earlier impl covers it, perhaps through a type parameter
+
+error[E0236]: unknown trait `Nothing`
+  --> traits.cblr:22:17
+   |
+22 | fn bad_bound<T: Nothing>(x: T) {}
+   |                 ^^^^^^^ not found
+
+error[E0203]: `Describe` is a trait, not a type
+  --> traits.cblr:23:15
+   |
+23 | fn as_type(x: Describe) {}
+   |               ^^^^^^^^ a trait
+   |
+   = help: use a type parameter: `fn f<T: Describe>(x: T)`
+
+error[E0222]: `T` has no method `describe`
+  --> traits.cblr:21:34
+   |
+21 | fn no_bound<T>(x: &T) -> int { x.describe() }
+   |                                  ^^^^^^^^ not found
+   |
+   = help: a bound such as `T: SomeTrait` gives it the trait's methods
+
+error[E0236]: `Point` does not implement `Describe`
+  --> traits.cblr:27:5
+   |
+27 |     show(&p);
+   |     ^^^^^^^^ needed for `T` in `show`
+   |
+   = help: add `impl Describe for Point { ... }`
+
+error[E0236]: `f64` does not implement `Describe`
+  --> traits.cblr:28:5
+   |
+28 |     show(&2.5);
+   |     ^^^^^^^^^^ needed for `T` in `show`
+   |
+   = help: add `impl Describe for f64 { ... }`
+
+error[E0236]: `Point` does not implement `Copy`
+  --> traits.cblr:29:5
+   |
+29 |     need_copy(p);
+   |     ^^^^^^^^^^^^ needed for `T` in `need_copy`
+   |
+   = help: add `#derive(Copy)` before `Point`'s declaration
+
+error[E0236]: `Point` does not implement `PartialEq`
+  --> traits.cblr:30:5
+   |
+30 |     need_eq(p, p);
+   |     ^^^^^^^^^^^^^ needed for `T` in `need_eq`
+   |
+   = help: add `#derive(PartialEq)` before `Point`'s declaration
+
+error[E0222]: `describe` is a method of more than one trait
+  --> traits.cblr:32:7
+   |
+32 |     n.describe();
+   |       ^^^^^^^^ which one is meant is not clear
+   |
+   = note: `i64` implements `Describe`, `Other`, which all have it
+
+15 errors in traits.cblr
