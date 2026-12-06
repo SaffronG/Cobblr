@@ -27,3 +27,4 @@ writing the code, before any commit had it.
 | 2026-12-05 21:46 | [A `match` guard could move a value and free it twice](2026-12-05T2146-guard-could-move-a-bound-value.md) | high, caught before release |
 | 2026-12-05 22:42 | [A method call on a slice was rejected as an index](2026-12-05T2242-method-on-a-slice-was-rejected.md) | medium, caught before release |
 | 2026-12-05 22:42 | [The error for `s.push_str(&s)` blamed a call](2026-12-05T2242-push-str-error-blamed-a-call.md) | low |
+| 2026-12-05 23:30 | [A global with an error made the globals using it report errors too](2026-12-05T2330-global-errors-cascaded.md) | low, caught before release |

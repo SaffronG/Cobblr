@@ -1,0 +1,55 @@
+// Global variables: constants, worked out while compiling, in any order.
+
+#derive(Copy, PartialEq)
+struct Point { x: int, y: int }
+
+enum Level { Low, High(int) }
+
+let AREA: int = WIDTH * HEIGHT;
+let WIDTH: int = 4;
+let HEIGHT: int = WIDTH + 2;
+let ORIGIN: Point = Point <- (x: 0, y: 0);
+let CORNER = Point <- (x: WIDTH, y: -HEIGHT);
+let GREETING: BStr = "hello";
+let PI: f64 = 3.14159;
+let HALF: f32 = 1.0 / 2.0;
+let BIG = 1 << 40;
+let SMALL: i32 = (BIG >> 38) as i32;
+let FLAGS = (true && !false, 7 % 3 == 1, 'z');
+let TOP = Level::High(AREA);
+let NOTHING: Option<String> = None;
+let LIMIT: int = 3;
+
+fn area_of(p: Point) -> int {
+    p.x * -p.y
+}
+
+fn describe(level: Level) -> int {
+    match level {
+        Level::Low => 0,
+        Level::High(n) => n,
+    }
+}
+
+fn main() {
+    println("{} {} {}", AREA, WIDTH, HEIGHT); //= 24 4 6
+    println("{} {}", ORIGIN, CORNER); //= Point { x: 0, y: 0 } Point { x: 4, y: -6 }
+    println("{} {}", area_of(CORNER), CORNER.x); //= 24 4
+    println("{} {} {}", GREETING, GREETING.len(), GREETING ++ " world"); //= hello 5 hello world
+    println("{} {} {} {}", PI, HALF, BIG, SMALL); //= 3.14159 0.5 1099511627776 4
+    println("{} {}", FLAGS, describe(TOP)); //= (true, true, 'z') 24
+    println("{}", NOTHING); //= None
+
+    // A global can be borrowed, and shadowed by a local.
+    let r = &ORIGIN;
+    println("{}", r.x == 0); //= true
+    let WIDTH = 100;
+    println("{}", WIDTH); //= 100
+
+    // Used in a loop, each use is the same value.
+    let mut total = 0;
+    for i in 0..LIMIT {
+        total += i * HEIGHT;
+    }
+    println("{}", total); //= 18
+}

@@ -1,0 +1,27 @@
+fn helper() -> int { 1 }
+
+let CALLED = helper();
+let TEXT: String = "owned".to_string();
+let LIST = [1, 2];
+let mut COUNTER = 0;
+let OVERFLOW: int = 9223372036854775807 + 1;
+let SMALL: i32 = 2147483647 + 1;
+let BY_ZERO = 10 / (5 - 5);
+let SHIFT = 1 << 64;
+let LOOP_A: int = LOOP_B;
+let LOOP_B: int = LOOP_A;
+let SELF: int = SELF + 1;
+let (A, B) = (1, 2);
+let WRONG: bool = 5;
+let USES_WRONG = WRONG;
+let FINE = 1;
+let FINE = 2;
+
+fn FINE_FN() {}
+let helper = 3;
+
+fn main() {
+    FINE = 3;
+    let r = &mut FINE;
+    let x = UNKNOWN_GLOBAL;
+}

@@ -37,6 +37,7 @@ pub fn instantiate(program: Program) -> Result<Program, Vec<Diagnostic>> {
         functions: mono.functions.into_iter().flatten().collect(),
         main: FnId(main),
         types: program.types,
+        globals: program.globals,
     })
 }
 
@@ -163,6 +164,7 @@ impl Mono<'_> {
             | ExprKind::Unit
             | ExprKind::Local(_)
             | ExprKind::Str(_)
+            | ExprKind::Global(_)
             | ExprKind::Error => {}
             ExprKind::Concat(parts) => {
                 for part in parts {

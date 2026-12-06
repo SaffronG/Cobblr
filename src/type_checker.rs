@@ -28,10 +28,13 @@ pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>
     let main = check_main(&mut env);
     match main {
         Some(main) if env.errors.is_empty() => {
+            let globals = std::mem::take(&mut env.globals);
             let program = typed::Program {
                 functions,
                 main,
                 types: env.types,
+                // Each has a value once there are no errors.
+                globals: globals.into_iter().flatten().collect(),
             };
             // Moves are checked on the typed program, so only once it has one.
             let mut errors = moves::check(&program);
@@ -122,6 +125,30 @@ struct TcEnv {
     /// The loops being checked, and whether each has a `break`.
     loops: Vec<bool>,
     errors: Vec<Diagnostic>,
+    /// Global variables by name, as indexes in `global_decls`, which are
+    /// their indexes in the typed program too.
+    global_names: HashMap<String, usize>,
+    global_decls: Vec<GlobalDecl>,
+    /// Each global's value, once checked; `None` after an error.
+    globals: Vec<Option<typed::Global>>,
+}
+
+/// `let NAME: T = value;` at the top level. Globals may use each other in
+/// any order, so each is checked when first needed.
+struct GlobalDecl {
+    name: ast::Ident,
+    ty: Option<ast::TypeExpr>,
+    value: ast::Expr,
+    state: GlobalState,
+}
+
+#[derive(Clone)]
+enum GlobalState {
+    Unchecked,
+    /// Being checked: meeting it again means its value uses itself.
+    Checking,
+    /// Its type, which an error may leave as `Error`.
+    Done(Type),
 }
 
 impl TcEnv {
@@ -199,6 +226,12 @@ impl TcEnv {
                 DeclKind::ImplTrait(generics, trait_ty, target, body) => {
                     self.declare_trait_impl(generics, trait_ty, target, body, &mut declared)
                 }
+                DeclKind::Let(binding, ty, value) => self.declare_global(binding, ty.as_ref(), value, &mut seen),
+                DeclKind::LetMut(binding, ..) => self.error(
+                    Diagnostic::error("E0244", "a global variable cannot be `mut`")
+                        .primary(binding.span.clone(), "globals cannot change")
+                        .help("make it a local variable in the function that changes it, or pass it as `&mut`"),
+                ),
                 // Declared with the types.
                 DeclKind::Trait(..) => {}
                 // Declared above.
@@ -208,6 +241,11 @@ impl TcEnv {
                     self.unsupported(what, decl.span.clone());
                 }
             }
+        }
+        // Globals are checked once every name is known, before the
+        // functions that use them.
+        for id in 0..self.global_decls.len() {
+            check_global(self, id);
         }
         declared
     }
@@ -227,6 +265,37 @@ impl TcEnv {
         }
         seen.insert(name.kind.clone(), name.span.clone());
         Some(name.kind.clone())
+    }
+
+    /// Record a global, to be checked once every name is known.
+    fn declare_global(
+        &mut self,
+        binding: &ast::Binding,
+        ty: Option<&ast::TypeExpr>,
+        value: &ast::Expr,
+        seen: &mut HashMap<String, Span>,
+    ) {
+        let BindingKind::Name(name) = &binding.kind else {
+            self.unsupported("tuple patterns in global variables", binding.span.clone());
+            return;
+        };
+        if let Some(first) = seen.get(name) {
+            self.error(
+                Diagnostic::error("E0202", format!("`{}` is defined twice", name))
+                    .primary(binding.span.clone(), "defined again here")
+                    .secondary(first.clone(), "first defined here"),
+            );
+            return;
+        }
+        seen.insert(name.clone(), binding.span.clone());
+        self.global_names.insert(name.clone(), self.global_decls.len());
+        self.global_decls.push(GlobalDecl {
+            name: ast::Ident::new(name.clone(), binding.span.clone()),
+            ty: ty.cloned(),
+            value: value.clone(),
+            state: GlobalState::Unchecked,
+        });
+        self.globals.push(None);
     }
 
     /// Declare a function, or a method of `self_type`, adding its signature.
@@ -1137,6 +1206,245 @@ impl TcEnv {
     }
 }
 
+/// Check a global's value and work it out, the first time it is needed:
+/// its type, or `Error` after an error.
+fn check_global(env: &mut TcEnv, id: usize) -> Type {
+    match env.global_decls[id].state.clone() {
+        GlobalState::Done(ty) => return ty,
+        GlobalState::Checking => {
+            let name = env.global_decls[id].name.clone();
+            env.error(
+                Diagnostic::error("E0245", format!("the value of `{}` depends on itself", name.kind))
+                    .primary(name.span, "defined here")
+                    .note("a global's value is worked out while compiling, so it cannot go round in a circle"),
+            );
+            env.global_decls[id].state = GlobalState::Done(Type::Error);
+            return Type::Error;
+        }
+        GlobalState::Unchecked => {}
+    }
+    env.global_decls[id].state = GlobalState::Checking;
+    let ty_expr = env.global_decls[id].ty.clone();
+    let value_expr = env.global_decls[id].value.clone();
+    let name = env.global_decls[id].name.clone();
+
+    // A global's value sees no variables, only other globals.
+    let scopes = std::mem::take(&mut env.scopes);
+    env.push_scope();
+    let errors = env.errors.len();
+    let (value, ty) = match &ty_expr {
+        Some(ty) => {
+            let expected = env.resolve_type(ty);
+            (check_expr(env, &value_expr, &expected), expected)
+        }
+        None => {
+            let value = infer_expr(env, &value_expr);
+            let ty = value.ty.clone();
+            (value, ty)
+        }
+    };
+    env.scopes = scopes;
+
+    let mut ty = ty;
+    if env.errors.len() == errors {
+        if !no_stored_refs(env, &ty, value.span.clone(), "a global") {
+            ty = Type::Error;
+        } else if let Some(folded) = fold_const(env, &value) {
+            env.globals[id] = Some(typed::Global {
+                name: name.kind.clone(),
+                ty: ty.clone(),
+                value: folded,
+            });
+        }
+    }
+    // A global that already failed should not report errors again where
+    // it is used.
+    if env.globals[id].is_none() {
+        ty = Type::Error;
+    }
+    if let GlobalState::Done(found) = &env.global_decls[id].state {
+        // It used itself, which was reported.
+        ty = found.clone();
+    }
+    env.global_decls[id].state = GlobalState::Done(ty.clone());
+    ty
+}
+
+/// Work out a global's value while compiling: literals, other globals,
+/// arithmetic, comparisons, conversions, and tuples, structs and variants
+/// of those. `None` after reporting what is not constant, or overflows.
+fn fold_const(env: &mut TcEnv, e: &typed::Expr) -> Option<typed::Expr> {
+    use typed::ExprKind as K;
+    let with = |kind: K| {
+        Some(typed::Expr {
+            kind,
+            ty: e.ty.clone(),
+            span: e.span.clone(),
+        })
+    };
+    match &e.kind {
+        K::Int(_) | K::Float(_) | K::Bool(_) | K::Str(_) | K::Unit => Some(e.clone()),
+        // Already reported.
+        K::Error => None,
+        K::Global(id) => {
+            let value = env.globals[*id].as_ref()?.value.clone();
+            Some(typed::Expr { span: e.span.clone(), ..value })
+        }
+        K::Tuple(items) | K::Struct(items) | K::Variant(_, items) => {
+            let folded: Option<Vec<typed::Expr>> = items.iter().map(|i| fold_const(env, i)).collect();
+            let folded = folded?;
+            match &e.kind {
+                K::Tuple(_) => with(K::Tuple(folded)),
+                K::Struct(_) => with(K::Struct(folded)),
+                K::Variant(v, _) => with(K::Variant(*v, folded)),
+                _ => unreachable!(),
+            }
+        }
+        K::Neg(inner) => match fold_const(env, inner)?.kind {
+            K::Int(n) => fit_int(env, e, n.checked_neg()),
+            K::Float(f) => with(K::Float(round_float(&e.ty, -f))),
+            _ => not_constant(env, e),
+        },
+        K::Not(inner) => match fold_const(env, inner)?.kind {
+            K::Bool(b) => with(K::Bool(!b)),
+            K::Int(n) => with(K::Int(!n)),
+            _ => not_constant(env, e),
+        },
+        K::And(l, r) | K::Or(l, r) => {
+            let (K::Bool(a), K::Bool(b)) = (fold_const(env, l)?.kind, fold_const(env, r)?.kind) else {
+                return not_constant(env, e);
+            };
+            with(K::Bool(if matches!(e.kind, K::And(..)) { a && b } else { a || b }))
+        }
+        K::Binary(op, l, r) => {
+            let (a, b) = (fold_const(env, l)?.kind, fold_const(env, r)?.kind);
+            match (a, b) {
+                (K::Int(a), K::Int(b)) => fold_int_op(env, e, *op, a, b),
+                (K::Float(a), K::Float(b)) => {
+                    let value = match op {
+                        BinaryOp::Add => a + b,
+                        BinaryOp::Sub => a - b,
+                        BinaryOp::Mul => a * b,
+                        BinaryOp::Div => a / b,
+                        BinaryOp::Mod => a % b,
+                        _ => return not_constant(env, e),
+                    };
+                    with(K::Float(round_float(&e.ty, value)))
+                }
+                _ => not_constant(env, e),
+            }
+        }
+        K::Compare(op, l, r) => {
+            let (a, b) = (fold_const(env, l)?.kind, fold_const(env, r)?.kind);
+            let order = match (&a, &b) {
+                (K::Int(a), K::Int(b)) => a.partial_cmp(b),
+                (K::Float(a), K::Float(b)) => a.partial_cmp(b),
+                (K::Bool(a), K::Bool(b)) => a.partial_cmp(b),
+                (K::Str(a), K::Str(b)) => a.as_bytes().partial_cmp(b.as_bytes()),
+                _ => return not_constant(env, e),
+            };
+            // NaN compares unequal to everything, itself included.
+            let result = match (op, order) {
+                (CompareOp::NotEqual, None) => true,
+                (_, None) => false,
+                (CompareOp::Equal, Some(o)) => o.is_eq(),
+                (CompareOp::NotEqual, Some(o)) => o.is_ne(),
+                (CompareOp::Less, Some(o)) => o.is_lt(),
+                (CompareOp::LessEq, Some(o)) => o.is_le(),
+                (CompareOp::Greater, Some(o)) => o.is_gt(),
+                (CompareOp::GreaterEq, Some(o)) => o.is_ge(),
+            };
+            with(K::Bool(result))
+        }
+        // As `as` does when the program runs.
+        K::Cast(inner) => {
+            let value = fold_const(env, inner)?;
+            let kind = match (value.kind, &e.ty) {
+                (K::Int(n), Type::Int32) => K::Int(i64::from(n as i32)),
+                (K::Int(n), Type::Int64) => K::Int(n),
+                (K::Int(n), ty) => K::Float(round_float(ty, n as f64)),
+                (K::Float(f), Type::Int32) => K::Int(i64::from(f as i32)),
+                (K::Float(f), Type::Int64) => K::Int(f as i64),
+                (K::Float(f), ty) => K::Float(round_float(ty, f)),
+                _ => return not_constant(env, e),
+            };
+            with(kind)
+        }
+        _ => not_constant(env, e),
+    }
+}
+
+/// An `f32` holds its value rounded to `f32`.
+fn round_float(ty: &Type, value: f64) -> f64 {
+    if *ty == Type::Float32 {
+        f64::from(value as f32)
+    } else {
+        value
+    }
+}
+
+/// The result of integer arithmetic in a global, if it fits its type.
+fn fit_int(env: &mut TcEnv, e: &typed::Expr, value: Option<i64>) -> Option<typed::Expr> {
+    let fits = match (value, &e.ty) {
+        (Some(n), Type::Int32) => i32::try_from(n).is_ok(),
+        (Some(_), _) => true,
+        (None, _) => false,
+    };
+    if !fits {
+        env.error(
+            Diagnostic::error("E0243", "integer overflow in a global's value")
+                .primary(e.span.clone(), format!("does not fit in `{}`", e.ty)),
+        );
+        return None;
+    }
+    Some(typed::Expr {
+        kind: typed::ExprKind::Int(value.unwrap_or(0)),
+        ty: e.ty.clone(),
+        span: e.span.clone(),
+    })
+}
+
+fn fold_int_op(env: &mut TcEnv, e: &typed::Expr, op: BinaryOp, a: i64, b: i64) -> Option<typed::Expr> {
+    let bits = if e.ty == Type::Int32 { 32 } else { 64 };
+    let problem = match op {
+        BinaryOp::Div | BinaryOp::Mod if b == 0 => Some("division by zero"),
+        BinaryOp::Shl | BinaryOp::Shr if !(0..bits).contains(&b) => Some("shift amount out of range"),
+        _ => None,
+    };
+    if let Some(problem) = problem {
+        env.error(
+            Diagnostic::error("E0243", format!("{} in a global's value", problem))
+                .primary(e.span.clone(), "the program would panic here"),
+        );
+        return None;
+    }
+    let value = match op {
+        BinaryOp::Add => a.checked_add(b),
+        BinaryOp::Sub => a.checked_sub(b),
+        BinaryOp::Mul => a.checked_mul(b),
+        BinaryOp::Div => a.checked_div(b),
+        BinaryOp::Mod => a.checked_rem(b),
+        BinaryOp::BitAnd => Some(a & b),
+        BinaryOp::BitOr => Some(a | b),
+        BinaryOp::BitXor => Some(a ^ b),
+        // Within the type's own width, as when the program runs.
+        BinaryOp::Shl if bits == 32 => Some(i64::from((a as i32).wrapping_shl(b as u32))),
+        BinaryOp::Shl => Some(a.wrapping_shl(b as u32)),
+        BinaryOp::Shr => Some(a >> b),
+    };
+    fit_int(env, e, value)
+}
+
+fn not_constant(env: &mut TcEnv, e: &typed::Expr) -> Option<typed::Expr> {
+    env.error(
+        Diagnostic::error("E0242", "a global's value must be a constant")
+            .primary(e.span.clone(), "not worked out while compiling")
+            .note("a global can be made of literals, other globals, arithmetic, and tuples, structs and enums of those")
+            .help("compute it in a function instead, and pass it where it is needed"),
+    );
+    None
+}
+
 fn check_main(env: &mut TcEnv) -> Option<FnId> {
     let Some(&main) = env.functions.get("main") else {
         env.error(
@@ -1491,6 +1799,8 @@ struct Place {
     /// What decides whether it can be changed: the variable's `mut`, or the
     /// last reference on the way to it.
     through: Option<(bool, Span)>,
+    /// The global variable it is, or is part of, which cannot change.
+    global: Option<String>,
 }
 
 /// Whether an expression has the form of a place.
@@ -1513,6 +1823,20 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
     match &target.kind {
         ExprKind::Identifier(name) => {
             let Some(local) = env.lookup(name) else {
+                // A global can be read and borrowed, but not changed.
+                if env.global_names.contains_key(name) {
+                    let expr = infer_name(env, name, span);
+                    if expr.ty.is_unknown() {
+                        return None;
+                    }
+                    return Some(Place {
+                        ty: expr.ty.clone(),
+                        expr,
+                        root: None,
+                        through: None,
+                        global: Some(name.clone()),
+                    });
+                }
                 // Reports the name as undefined, or as a function.
                 infer_name(env, name, span);
                 return None;
@@ -1527,6 +1851,7 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
                 expr,
                 root: Some((name.clone(), local)),
                 through: None,
+                global: None,
             })
         }
         ExprKind::Deref(inner) => {
@@ -1537,6 +1862,7 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
                     ty: *pointee,
                     root: place.root,
                     through: Some((mutable, inner.span.clone())),
+                    global: place.global,
                 }),
                 ty if ty.is_unknown() => None,
                 ty => {
@@ -1569,6 +1895,7 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
                 expr: field,
                 root: place.root,
                 through: place.through,
+                global: place.global,
             })
         }
         ExprKind::Index(base, index) => check_index_place(env, base, index, span),
@@ -1606,12 +1933,22 @@ fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span:
         ty: item,
         root: place.root,
         through: place.through,
+        global: place.global,
     })
 }
 
 /// Report a place that cannot be changed: a variable without `mut`, or one
 /// reached through a `&` reference. `action` is "assign to" or "borrow".
 fn require_writable(env: &mut TcEnv, place: &Place, target: &ast::Expr, action: &str) {
+    if let Some(name) = &place.global {
+        let what = if action == "borrow" { "borrow the global `{}` as mutable" } else { "assign to the global `{}`" };
+        env.error(
+            Diagnostic::error("E0216", format!("cannot {}", what.replace("{}", name)))
+                .primary(target.span.clone(), "globals cannot change")
+                .help(format!("make a local copy with `let mut {} = {};`", name.to_lowercase(), name)),
+        );
+        return;
+    }
     match (&place.through, &place.root) {
         (Some((true, _)), _) => {}
         (Some((false, reference)), _) => env.error(
@@ -2815,6 +3152,17 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
         return typed::Expr {
             kind: typed::ExprKind::Local(local.id),
             ty: local.ty,
+            span,
+        };
+    }
+    if let Some(&id) = env.global_names.get(name) {
+        let ty = check_global(env, id);
+        if ty.is_unknown() {
+            return error_expr(span);
+        }
+        return typed::Expr {
+            kind: typed::ExprKind::Global(id),
+            ty,
             span,
         };
     }

@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+24 4 6
+Point { x: 0, y: 0 } Point { x: 4, y: -6 }
+24 4
+hello 5 hello world
+3.14159 0.5 1099511627776 4
+(true, true, 'z') 24
+None
+true
+100
+18
+--- stderr
+

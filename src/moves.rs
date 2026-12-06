@@ -259,7 +259,7 @@ impl Moves<'_> {
                     }
                 }
             }
-            ExprKind::Str(_) => {}
+            ExprKind::Str(_) | ExprKind::Global(_) => {}
             // An item is only lent by its `Vec`: one that is not `Copy`
             // cannot be taken out, which would leave a hole.
             ExprKind::Index(base, index) => {

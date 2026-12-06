@@ -1,0 +1,130 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0244]: a global variable cannot be `mut`
+ --> globals.cblr:6:9
+  |
+6 | let mut COUNTER = 0;
+  |         ^^^^^^^ globals cannot change
+  |
+  = help: make it a local variable in the function that changes it, or pass it as `&mut`
+
+error[E0301]: tuple patterns in global variables are not supported yet
+  --> globals.cblr:14:5
+   |
+14 | let (A, B) = (1, 2);
+   |     ^^^^^^ cannot be compiled yet
+
+error[E0202]: `FINE` is defined twice
+  --> globals.cblr:18:5
+   |
+17 | let FINE = 1;
+   |     ---- first defined here
+18 | let FINE = 2;
+   |     ^^^^ defined again here
+
+error[E0202]: `helper` is defined twice
+  --> globals.cblr:21:5
+   |
+ 1 | fn helper() -> int { 1 }
+   |    ------ first defined here
+21 | let helper = 3;
+   |     ^^^^^^ defined again here
+
+error[E0242]: a global's value must be a constant
+ --> globals.cblr:3:14
+  |
+3 | let CALLED = helper();
+  |              ^^^^^^^^ not worked out while compiling
+  |
+  = note: a global can be made of literals, other globals, arithmetic, and tuples, structs and enums of those
+  = help: compute it in a function instead, and pass it where it is needed
+
+error[E0242]: a global's value must be a constant
+ --> globals.cblr:4:20
+  |
+4 | let TEXT: String = "owned".to_string();
+  |                    ^^^^^^^^^^^^^^^^^^^ not worked out while compiling
+  |
+  = note: a global can be made of literals, other globals, arithmetic, and tuples, structs and enums of those
+  = help: compute it in a function instead, and pass it where it is needed
+
+error[E0242]: a global's value must be a constant
+ --> globals.cblr:5:12
+  |
+5 | let LIST = [1, 2];
+  |            ^^^^^^ not worked out while compiling
+  |
+  = note: a global can be made of literals, other globals, arithmetic, and tuples, structs and enums of those
+  = help: compute it in a function instead, and pass it where it is needed
+
+error[E0243]: integer overflow in a global's value
+ --> globals.cblr:7:21
+  |
+7 | let OVERFLOW: int = 9223372036854775807 + 1;
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^ does not fit in `i64`
+
+error[E0243]: integer overflow in a global's value
+ --> globals.cblr:8:18
+  |
+8 | let SMALL: i32 = 2147483647 + 1;
+  |                  ^^^^^^^^^^^^^^ does not fit in `i32`
+
+error[E0243]: division by zero in a global's value
+ --> globals.cblr:9:15
+  |
+9 | let BY_ZERO = 10 / (5 - 5);
+  |               ^^^^^^^^^^^^ the program would panic here
+
+error[E0243]: shift amount out of range in a global's value
+  --> globals.cblr:10:13
+   |
+10 | let SHIFT = 1 << 64;
+   |             ^^^^^^^ the program would panic here
+
+error[E0245]: the value of `LOOP_A` depends on itself
+  --> globals.cblr:11:5
+   |
+11 | let LOOP_A: int = LOOP_B;
+   |     ^^^^^^ defined here
+   |
+   = note: a global's value is worked out while compiling, so it cannot go round in a circle
+
+error[E0245]: the value of `SELF` depends on itself
+  --> globals.cblr:13:5
+   |
+13 | let SELF: int = SELF + 1;
+   |     ^^^^ defined here
+   |
+   = note: a global's value is worked out while compiling, so it cannot go round in a circle
+
+error[E0214]: expected `bool`, found `i64`
+  --> globals.cblr:15:19
+   |
+15 | let WRONG: bool = 5;
+   |                   ^ this is `i64`
+
+error[E0216]: cannot assign to the global `FINE`
+  --> globals.cblr:24:5
+   |
+24 |     FINE = 3;
+   |     ^^^^ globals cannot change
+   |
+   = help: make a local copy with `let mut fine = FINE;`
+
+error[E0216]: cannot borrow the global `FINE` as mutable
+  --> globals.cblr:25:18
+   |
+25 |     let r = &mut FINE;
+   |                  ^^^^ globals cannot change
+   |
+   = help: make a local copy with `let mut fine = FINE;`
+
+error[E0201]: cannot find `UNKNOWN_GLOBAL`
+  --> globals.cblr:26:13
+   |
+26 |     let x = UNKNOWN_GLOBAL;
+   |             ^^^^^^^^^^^^^^ not defined here
+
+17 errors in globals.cblr

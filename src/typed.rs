@@ -417,6 +417,17 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub main: FnId,
     pub types: Types,
+    pub globals: Vec<Global>,
+}
+
+/// A global variable, which cannot change: its value is a constant, worked
+/// out while compiling, and copied wherever the global is used.
+#[derive(Debug, Clone)]
+pub struct Global {
+    pub name: String,
+    pub ty: Type,
+    /// Only literals, and tuples, structs and variants of them.
+    pub value: Expr,
 }
 
 #[derive(Debug, Clone)]
@@ -544,6 +555,8 @@ pub enum ExprKind {
     Print(Vec<PrintPart>),
     /// A string literal, a `BStr` of text in the executable.
     Str(String),
+    /// A global variable, by index in `Program::globals`.
+    Global(usize),
     /// A new `String` of the values written one after another, as `print`
     /// writes them: `a ++ b`, `x.to_string()`. The values are only looked at.
     Concat(Vec<Expr>),

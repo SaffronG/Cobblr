@@ -432,6 +432,7 @@ impl<'a> Borrows<'a> {
             | ExprKind::Bool(_)
             | ExprKind::Unit
             | ExprKind::Str(_)
+            | ExprKind::Global(_)
             | ExprKind::Local(_)
             | ExprKind::Error => none,
             ExprKind::Neg(inner) | ExprKind::Not(inner) | ExprKind::Cast(inner) => {
@@ -639,6 +640,10 @@ impl<'a> Borrows<'a> {
     /// A temporary is a place of its own, which evaluating this again
     /// replaces, as if assigning to it.
     fn borrow(&mut self, e: &Expr, inner: &Expr, mutable: bool) -> BTreeSet<usize> {
+        // A global cannot change, so borrowing it needs no loan.
+        if let ExprKind::Global(_) = inner.kind {
+            return BTreeSet::new();
+        }
         let (local, path) = match place(inner) {
             Some(found) => found,
             None => {

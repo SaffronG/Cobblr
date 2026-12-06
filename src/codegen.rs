@@ -1064,6 +1064,11 @@ impl<'a> Codegen<'a> {
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Unit => String::new(),
             ExprKind::Str(text) => self.str_constant(text),
+            // Its value is made of literals: emit it where it is used.
+            ExprKind::Global(id) => {
+                let program: &'a Program = self.program;
+                self.expr_value(&program.globals[*id].value)
+            }
             ExprKind::Local(id) => match self.f.locals[id].clone() {
                 Storage::Value(value) => value,
                 Storage::Slot(slot) => self.assign(&format!("load {ty}, ptr {slot}")),
