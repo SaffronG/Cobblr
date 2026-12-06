@@ -1,7 +1,7 @@
 # A method call on a slice was rejected as an index
 
 - **Found:** 2026-12-05, while testing slices (Phase 4b)
-- **Fixed in:** Phase 4b (2026-12-05 22:42)
+- **Fixed in:** `0c314ef` (2026-12-05 22:42)
 - **Area:** type checker
 - **Severity:** medium, caught before release
 

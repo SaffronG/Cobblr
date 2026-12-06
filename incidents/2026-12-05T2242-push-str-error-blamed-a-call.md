@@ -1,7 +1,7 @@
 # The error for `s.push_str(&s)` blamed a call
 
 - **Found:** 2026-12-05, while adding `for` loops over a `Vec` (Phase 4b)
-- **Fixed in:** Phase 4b (2026-12-05 22:42)
+- **Fixed in:** `0c314ef` (2026-12-05 22:42)
 - **Area:** borrow checker (`src/borrows.rs`)
 - **Severity:** low (right error, wrong note); since `a6e8929`
 
