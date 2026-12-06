@@ -1,7 +1,7 @@
 # A `match` guard that moved a value would have freed it twice
 
 - **Found:** 2026-12-05, while adding drops (Phase 4a)
-- **Fixed in:** Phase 4a (2026-12-05 21:46)
+- **Fixed in:** `a6e8929` (2026-12-05 21:46)
 - **Area:** move checker (`src/moves.rs`)
 - **Severity:** high, caught before release
 

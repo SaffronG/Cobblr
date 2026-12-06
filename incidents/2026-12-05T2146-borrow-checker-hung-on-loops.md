@@ -1,7 +1,7 @@
 # The borrow checker never finished on some loops
 
 - **Found:** 2026-12-05, while adding strings (Phase 4a)
-- **Fixed in:** Phase 4a (2026-12-05 21:46)
+- **Fixed in:** `a6e8929` (2026-12-05 21:46)
 - **Area:** borrow checker (`src/borrows.rs`)
 - **Severity:** high (`cobblr check` and `build` hung forever); present since
   Phase 3a

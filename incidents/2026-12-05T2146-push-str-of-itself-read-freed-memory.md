@@ -1,7 +1,7 @@
 # `s.push_str(&s)` would have read freed memory
 
 - **Found:** 2026-12-05, while testing strings (Phase 4a)
-- **Fixed in:** Phase 4a (2026-12-05 21:46)
+- **Fixed in:** `a6e8929` (2026-12-05 21:46)
 - **Area:** type checker and borrow checker
 - **Severity:** high, caught before release
 
