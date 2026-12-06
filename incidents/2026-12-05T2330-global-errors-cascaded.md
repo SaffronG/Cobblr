@@ -1,7 +1,7 @@
 # A global with an error made the globals using it report errors too
 
 - **Found:** 2026-12-05, while adding global variables (Phase 4c)
-- **Fixed in:** Phase 4c (2026-12-05 23:30)
+- **Fixed in:** `01392cc` (2026-12-05 23:30)
 - **Area:** type checker (globals)
 - **Severity:** low, caught before release
 
