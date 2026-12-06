@@ -222,6 +222,16 @@ impl From<LexicalError> for Diagnostic {
                     .primary(span, "this string is never closed")
                     .help("add a closing `\"`")
             }
+            LexicalErrorKind::UnterminatedChar => {
+                Diagnostic::error("E0007", "unterminated character literal")
+                    .primary(span, "this `'` is never closed")
+                    .help("a character is written `'a'`; text is written in double quotes")
+            }
+            LexicalErrorKind::CharLength => {
+                Diagnostic::error("E0008", "a character literal must hold one character")
+                    .primary(span, "not one character")
+                    .help("text of any length is written in double quotes: \"abc\"")
+            }
             LexicalErrorKind::IntegerOutOfRange => {
                 Diagnostic::error("E0003", "integer literal is too large")
                     .primary(span, "does not fit in 64 bits")
@@ -234,7 +244,7 @@ impl From<LexicalError> for Diagnostic {
             LexicalErrorKind::InvalidEscape(c) => {
                 Diagnostic::error("E0006", format!("unknown escape `\\{}`", c.escape_debug()))
                     .primary(span, "not a valid escape")
-                    .help("valid escapes are \\n, \\t, \\r, \\0, \\\\ and \\\"")
+                    .help("valid escapes are \\n, \\t, \\r, \\0, \\\\, \\\" and \\'")
             }
             LexicalErrorKind::InvalidToken => {
                 Diagnostic::error("E0005", "invalid token").primary(span, "not recognized")

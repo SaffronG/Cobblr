@@ -1,0 +1,49 @@
+fn pushed_while_borrowed() {
+    let mut v = [1, 2, 3];
+    let first = &v[0];
+    v.push(4);
+    println("{}", *first);
+}
+
+fn changed_in_loop() {
+    let mut v = [1, 2, 3];
+    for x in &v {
+        v.push(*x);
+    }
+}
+
+fn view_into_vec() {
+    let s = "x".to_string();
+    let mut views: Vec<BStr> = [];
+    views.push(&s);
+}
+
+fn text_changed_in_loop() {
+    let mut s = "abc".to_string();
+    for c in s.chars() {
+        s.push_str("!");
+    }
+}
+
+fn slice_outlives() -> BStr {
+    let s = "temporary".to_string();
+    s[0..3]
+}
+
+// Fine: a borrow that ends before the change.
+fn borrow_then_push() {
+    let mut v = [1];
+    let n = v[0];
+    let r = &v[0];
+    println("{} {}", n, *r);
+    v.push(2);
+}
+
+fn main() {
+    pushed_while_borrowed();
+    changed_in_loop();
+    view_into_vec();
+    text_changed_in_loop();
+    slice_outlives();
+    borrow_then_push();
+}

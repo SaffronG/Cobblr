@@ -1,0 +1,150 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0234]: cannot tell what the items of this `Vec` are
+ --> vecs.cblr:4:17
+  |
+4 |     let empty = [];
+  |                 ^^ an empty `Vec`
+  |
+  = help: give it a type, as in `let v: Vec<int> = [];`
+
+error[E0234]: cannot tell what the items of this `Vec` are
+ --> vecs.cblr:5:17
+  |
+5 |     let fresh = Vec::new();
+  |                 ^^^^^^^^^^ an empty `Vec`
+  |
+  = help: give it a type, as in `let v: Vec<int> = Vec::new();`
+
+error[E0214]: expected `bool`, found `i64`
+ --> vecs.cblr:6:18
+  |
+6 |     let mixed = [1, true];
+  |                  ^ this is `i64`
+
+error[E0214]: expected `i64`, found `bool`
+ --> vecs.cblr:8:23
+  |
+8 |     let bad_index = v[true];
+  |                       ^^^^ this is `bool`
+
+error[E0212]: text cannot be indexed by position
+  --> vecs.cblr:10:23
+   |
+10 |     let by_position = s[0];
+   |                       ^ this is `BStr`
+   |
+   = note: a character may take more than one byte
+   = help: use `s[a..b]` for part of it, or `for c in s.chars()`
+
+error[E0212]: cannot index `i64`
+  --> vecs.cblr:12:19
+   |
+12 |     let not_vec = n[0];
+   |                   ^ this is `i64`
+   |
+   = note: only a `Vec` can be indexed
+
+error[E0216]: cannot borrow `v` as mutable
+  --> vecs.cblr:13:5
+   |
+ 7 |     let v = [1, 2, 3];
+   |         - defined here
+13 |     v.push(4);
+   |     ^ is not mutable
+   |
+   = help: declare it with `let mut v`
+
+error[E0216]: `push` needs a `&mut Vec`
+  --> vecs.cblr:15:5
+   |
+15 |     r.push(5);
+   |     ^ this is a `&` reference
+   |
+   = help: make it a `&mut` reference
+
+error[E0214]: expected `i64`, found `BStr`
+  --> vecs.cblr:16:31
+   |
+16 |     let wrong_item = [1].push("x");
+   |                               ^^^ this is `BStr`
+
+error[E0224]: cannot compare `Plain` with `==`
+  --> vecs.cblr:18:23
+   |
+18 |     let found = plain.contains(Plain <- (n: 1));
+   |                       ^^^^^^^^ `contains` compares each item
+   |
+   = note: its items must be comparable
+
+error[E0231]: `first` copies the item, but `String` is not `Copy`
+  --> vecs.cblr:20:23
+   |
+20 |     let first = words.first();
+   |                       ^^^^^ would copy the item
+   |
+   = note: a reference cannot be kept in an `Option` yet
+   = help: borrow the item with `&v[0]`, or copy it with `v[0].clone()`
+
+error[E0224]: cannot compare `Vec<i64>` with `<`
+  --> vecs.cblr:21:19
+   |
+21 |     let compare = v < v;
+   |                   ^ this is `Vec<i64>`
+   |
+   = note: only `==` and `!=` work on tuples, structs, enums, `Vec`s and type parameters
+
+error[E0214]: expected `char`, found `BStr`
+  --> vecs.cblr:22:19
+   |
+22 |     let c: char = "c";
+   |                   ^^^ this is `BStr`
+
+error[E0212]: cannot convert `char` to `f64`
+  --> vecs.cblr:23:20
+   |
+23 |     let as_float = 'a' as f64;
+   |                    ^^^^^^^^^^ only numbers can be converted
+
+error[E0301]: slices of a `Vec` are not supported yet
+  --> vecs.cblr:24:21
+   |
+24 |     let slice_vec = v[0..1];
+   |                     ^^^^^^^ cannot be compiled yet
+
+error[E0230]: a `Vec` cannot hold a reference yet
+  --> vecs.cblr:25:15
+   |
+25 |     let refs: Vec<&int> = [];
+   |               ^^^^^^^^^ this is `Vec<&i64>`
+   |
+   = note: for now, references can only be parameters and local variables
+
+error[E0212]: cannot loop over `i64`
+  --> vecs.cblr:26:14
+   |
+26 |     for x in 5 {}
+   |              ^ this is `i64`
+   |
+   = note: a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`
+
+error[E0212]: cannot loop over `BStr`
+  --> vecs.cblr:27:14
+   |
+27 |     for c in "text" {}
+   |              ^^^^^^ this is `BStr`
+   |
+   = note: a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`
+   = help: write `for c in s.chars()`
+
+error[E0301]: `chars()` can only be used in a `for` loop, for now
+  --> vecs.cblr:28:14
+   |
+28 |     let it = s.chars();
+   |              ^^^^^^^^^ not what a `for` loop goes through
+   |
+   = help: write `for c in s.chars() { ... }`
+
+19 errors in vecs.cblr

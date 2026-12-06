@@ -225,6 +225,7 @@ pub enum ExprKind {
     Number(Number),
     Bool(bool),
     String(String),
+    Char(char),
     // Unary operators
     Neg(Box<Expr>),
     Not(Box<Expr>),
@@ -353,6 +354,7 @@ pub enum PatternKind {
     Path(Path),
     Variant(Path, Vec<Pattern>),
     String(String),
+    Char(char),
     Tuple(Vec<Pattern>),
     Or(Vec<Pattern>),
     // PartialOp(Box<Expr>, BinaryOp),
@@ -367,6 +369,7 @@ pub enum TypeKind {
     Float64,
     Float32,
     Bool,
+    Char,
     String, // owned
     BStr,   // borrowed string slice
     Custom(String),
@@ -387,6 +390,7 @@ impl TypeExpr {
             "f64" => TypeKind::Float64,
             "bool" => TypeKind::Bool,
             "String" => TypeKind::String,
+            "char" => TypeKind::Char,
             "BStr" => TypeKind::BStr,
             _ => TypeKind::Custom(name.kind),
         };

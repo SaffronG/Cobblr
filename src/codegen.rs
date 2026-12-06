@@ -30,8 +30,8 @@
 use crate::diagnostics::line_column;
 use crate::layout::Layout;
 use crate::typed::{
-    BinaryOp, Block, CompareOp, Expr, ExprKind, For, Function, If, LocalId, Match, Pattern,
-    PrintPart, Program, Stmt, Type, OPTION, RESULT,
+    BinaryOp, Block, CompareOp, Expr, ExprKind, For, ForSource, Function, If, LocalId, Match, Pattern,
+    PrintPart, Program, Stmt, Type, VecOp, OPTION, RESULT,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -53,6 +53,14 @@ declare void @cobblr_write_f32(ptr, float)
 declare void @cobblr_string_drop(ptr)
 declare void @cobblr_string_from(ptr, ptr, i64)
 declare i32 @cobblr_text_compare(ptr, i64, ptr, i64)
+declare void @cobblr_write_char(ptr, i32, i1 zeroext)
+declare i32 @cobblr_next_char(ptr, i64, ptr)
+declare void @cobblr_check_slice(ptr, i64, i64, i64, ptr, i32, i32)
+declare void @cobblr_panic_index(i64, i64, ptr, i32, i32) cold noreturn
+declare void @cobblr_vec_reserve(ptr, i64, i64)
+declare void @cobblr_vec_free(ptr)
+declare ptr @cobblr_vec_insert(ptr, i64, i64, ptr, i32, i32)
+declare void @cobblr_vec_remove(ptr, i64, i64, ptr, ptr, i32, i32)
 declare void @cobblr_exit()
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
@@ -184,7 +192,9 @@ enum Kind {
 fn kind(e: &Expr) -> Kind {
     match &e.kind {
         ExprKind::Local(_) => Kind::Place,
-        ExprKind::Deref(_) => Kind::Borrowed,
+        // An item is reached through its `Vec`'s pointer, and never moved
+        // out of.
+        ExprKind::Deref(_) | ExprKind::Index(..) => Kind::Borrowed,
         ExprKind::Field(base, _) => match kind(base) {
             Kind::Owned => Kind::Owned,
             other => other,
@@ -418,6 +428,7 @@ impl<'a> Codegen<'a> {
                 ));
             }
             ExprKind::Deref(reference) => return self.expr(reference),
+            ExprKind::Index(vec, index) => return self.item_address(vec, index, e),
             _ => {}
         }
         if kind(e) == Kind::Owned {
@@ -430,6 +441,30 @@ impl<'a> Codegen<'a> {
             self.store(&e.ty, &value, &slot);
         }
         slot
+    }
+
+    /// The address of `vec[index]`, once the index is checked: a negative
+    /// one is huge as unsigned, so one comparison catches both ends.
+    fn item_address(&mut self, vec: &Expr, index: &Expr, at: &Expr) -> String {
+        let address = self.address(vec);
+        let i = self.expr(index);
+        let Type::Vec(item_ty) = &vec.ty else {
+            unreachable!("the type checker only indexes a `Vec`")
+        };
+        let llvm = self.ty(&vec.ty);
+        let member = self.layout.member(item_ty);
+        let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
+        let len = self.assign(&format!("load i64, ptr {len_address}"));
+        let outside = self.assign(&format!("icmp uge i64 {i}, {len}"));
+        let id = self.fresh();
+        self.branch(&outside, &format!("badindex{id}"), &format!("index{id}"));
+        self.start(&format!("badindex{id}"));
+        let location = self.location(at);
+        self.line(&format!("call void @cobblr_panic_index(i64 {i}, i64 {len}, {location})"));
+        self.line("unreachable");
+        self.start(&format!("index{id}"));
+        let items = self.assign(&format!("load ptr, ptr {address}"));
+        self.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {i}"))
     }
 
     /// Keep a new value that is borrowed in a slot of its own, until the
@@ -478,21 +513,148 @@ impl<'a> Codegen<'a> {
     }
 
     fn loop_body(&mut self, body: &Block, on_continue: &str, on_break: &str) {
+        let scopes = self.f.scopes.len();
+        self.loop_body_from(body, on_continue, on_break, scopes);
+    }
+
+    /// A loop body, where leaving the loop drops the scopes from `scopes`
+    /// on, such as one holding the loop's variable.
+    fn loop_body_from(&mut self, body: &Block, on_continue: &str, on_break: &str, scopes: usize) {
         self.f.loops.push(LoopLabels {
             on_continue: on_continue.to_string(),
             on_break: on_break.to_string(),
-            scopes: self.f.scopes.len(),
+            scopes,
             temps: self.f.temps.len(),
         });
         self.block(body);
         self.f.loops.pop();
     }
 
-    /// The counter cannot overflow: it is only incremented below the end.
     fn for_loop(&mut self, f: &For) {
+        match &f.source {
+            ForSource::Range { start, end, inclusive } => self.range_loop(f, start, end, *inclusive),
+            // The loop owns the `Vec`, which it drops after, or on leaving
+            // early; each item is moved out in turn, leaving zeros.
+            ForSource::Items(e) => {
+                let vec = self.expr(e);
+                let slot = self.slot(&e.ty);
+                self.store(&e.ty, &vec, &slot);
+                self.f.scopes.push(vec![(e.ty.clone(), slot.clone())]);
+                self.items_loop(f, &e.ty, &slot, true);
+                let scope = self.f.scopes.pop().unwrap_or_default();
+                for (ty, slot) in scope.iter().rev() {
+                    self.drop_at(ty, slot);
+                }
+            }
+            ForSource::ItemRefs(e, _) => {
+                let address = self.expr(e);
+                let Type::Ref(vec_ty, _) = &e.ty else {
+                    unreachable!("the type checker gives a reference to a `Vec`")
+                };
+                self.items_loop(f, vec_ty, &address, false);
+            }
+            ForSource::Chars(e) => self.text_loop(f, e, true),
+            ForSource::Bytes(e) => self.text_loop(f, e, false),
+        }
+    }
+
+    /// The variable holds each item of the `Vec` at `address`: the item
+    /// itself, taken, when `owning`, or else a pointer to it.
+    fn items_loop(&mut self, f: &For, vec_ty: &Type, address: &str, owning: bool) {
+        let Type::Vec(item_ty) = vec_ty else {
+            unreachable!("the type checker gives a `Vec`")
+        };
+        let llvm = self.ty(vec_ty);
+        let item = self.layout.member(item_ty);
+        let id = self.fresh();
+        let (head, body, step, end) = (format!("for{id}"), format!("do{id}"), format!("next{id}"), format!("done{id}"));
+        let counter = self.plain_slot("i64");
+        self.line(&format!("store i64 0, ptr {counter}"));
+        self.jump(&head);
+
+        self.start(&head);
+        let i = self.assign(&format!("load i64, ptr {counter}"));
+        let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
+        let len = self.assign(&format!("load i64, ptr {len_address}"));
+        let more = self.assign(&format!("icmp slt i64 {i}, {len}"));
+        self.branch(&more, &body, &end);
+
+        self.start(&body);
+        let items = self.assign(&format!("load ptr, ptr {address}"));
+        let item_address = self.assign(&format!("getelementptr inbounds {item}, ptr {items}, i64 {i}"));
+        let scopes = self.f.scopes.len();
+        self.f.scopes.push(Vec::new());
+        if owning {
+            let value = if item_ty.is_value() {
+                self.assign(&format!("load {item}, ptr {item_address}"))
+            } else {
+                String::new()
+            };
+            if self.needs_drop(item_ty) {
+                self.zero(item_ty, &item_address);
+            }
+            self.declare(f.local, item_ty, false, value);
+        } else {
+            self.f.locals.insert(f.local, Storage::Value(item_address));
+        }
+        self.loop_body_from(&f.body, &step, &end, scopes);
+        self.end_scope();
+        self.jump(&step);
+
+        self.start(&step);
+        let next = self.assign(&format!("add i64 {i}, 1"));
+        self.line(&format!("store i64 {next}, ptr {counter}"));
+        self.jump(&head);
+        self.start(&end);
+    }
+
+    /// Each character of some text, decoded from UTF-8, or each byte.
+    fn text_loop(&mut self, f: &For, text: &Expr, chars: bool) {
+        let value = self.read(text);
+        let (bytes, len) = self.text_parts(&text.ty, &value);
+        let id = self.fresh();
+        let (head, body, step, end) = (format!("for{id}"), format!("do{id}"), format!("next{id}"), format!("done{id}"));
+        let position = self.plain_slot("i64");
+        self.line(&format!("store i64 0, ptr {position}"));
+        self.jump(&head);
+
+        self.start(&head);
+        let at = self.assign(&format!("load i64, ptr {position}"));
+        let more = self.assign(&format!("icmp slt i64 {at}, {len}"));
+        self.branch(&more, &body, &end);
+
+        self.start(&body);
+        let value = if chars {
+            // Moves the position past the character.
+            self.assign(&format!("call i32 @cobblr_next_char(ptr {bytes}, i64 {len}, ptr {position})"))
+        } else {
+            let address = self.assign(&format!("getelementptr inbounds i8, ptr {bytes}, i64 {at}"));
+            let byte = self.assign(&format!("load i8, ptr {address}"));
+            let next = self.assign(&format!("add i64 {at}, 1"));
+            self.line(&format!("store i64 {next}, ptr {position}"));
+            self.assign(&format!("zext i8 {byte} to i64"))
+        };
+        self.f.locals.insert(f.local, Storage::Value(value));
+        self.loop_body(&f.body, &step, &end);
+        self.jump(&step);
+        self.start(&step);
+        self.jump(&head);
+        self.start(&end);
+    }
+
+    /// Close the innermost scope, dropping its variables.
+    fn end_scope(&mut self) {
+        let scope = self.f.scopes.pop().unwrap_or_default();
+        for (ty, slot) in scope.iter().rev() {
+            self.drop_at(ty, slot);
+        }
+    }
+
+    /// The counter cannot overflow: it is only incremented below the end.
+    fn range_loop(&mut self, f: &For, start: &Expr, end: &Expr, inclusive: bool) {
         let ty = self.ty(&f.ty);
-        let start = self.expr(&f.start);
-        let end_value = self.expr(&f.end);
+        let start = self.expr(start);
+        let end_value = self.expr(end);
         let id = self.fresh();
         let (head, body, step, end) = (
             format!("for{id}"),
@@ -507,7 +669,7 @@ impl<'a> Codegen<'a> {
 
         self.start(&head);
         let counter = self.assign(&format!("load {ty}, ptr {slot}"));
-        let op = if f.inclusive { "sle" } else { "slt" };
+        let op = if inclusive { "sle" } else { "slt" };
         let more = self.assign(&format!("icmp {op} {ty} {counter}, {end_value}"));
         self.branch(&more, &body, &end);
 
@@ -517,7 +679,7 @@ impl<'a> Codegen<'a> {
         self.jump(&step);
 
         self.start(&step);
-        if f.inclusive {
+        if inclusive {
             // The end may be the largest integer, so stop before passing it.
             let last = self.assign(&format!("icmp eq {ty} {counter}, {end_value}"));
             let increment = format!("more{id}");
@@ -971,6 +1133,8 @@ impl<'a> Codegen<'a> {
                     (Type::Int64, Type::Int32) => "trunc",
                     (Type::Float32, Type::Float64) => "fpext",
                     (Type::Float64, Type::Float32) => "fptrunc",
+                    (Type::Char, Type::Int32) => return value,
+                    (Type::Char, _) => "zext",
                     (a, b) if a.is_int() && b.is_float() => "sitofp",
                     // Plain fptosi is poison for NaN and out-of-range values;
                     // the saturating form gives 0 and the nearest limit, as Rust does.
@@ -1112,9 +1276,256 @@ impl<'a> Codegen<'a> {
                 self.write_value(&text_ty, &text, &address, false);
                 String::new()
             }
+            ExprKind::Index(..) => {
+                let address = self.address(expr);
+                if expr.ty.is_value() {
+                    self.assign(&format!("load {ty}, ptr {address}"))
+                } else {
+                    String::new()
+                }
+            }
+            ExprKind::Slice(text, start, end, inclusive) => {
+                let value = if kind(text) == Kind::Owned {
+                    let value = self.expr(text);
+                    self.hold_temporary(&text.ty, &value);
+                    value
+                } else {
+                    self.read(text)
+                };
+                let start = self.expr(start);
+                let mut end = self.expr(end);
+                if *inclusive {
+                    end = self.assign(&format!("add i64 {end}, 1"));
+                }
+                let (bytes, len) = self.text_parts(&text.ty, &value);
+                let location = self.location(expr);
+                self.line(&format!(
+                    "call void @cobblr_check_slice(ptr {bytes}, i64 {len}, i64 {start}, i64 {end}, {location})"
+                ));
+                let from = self.assign(&format!("getelementptr inbounds i8, ptr {bytes}, i64 {start}"));
+                let count = self.assign(&format!("sub i64 {end}, {start}"));
+                let with_text = self.assign(&format!("insertvalue {ty} poison, ptr {from}, 0"));
+                self.assign(&format!("insertvalue {ty} {with_text}, i64 {count}, 1"))
+            }
+            // The items are evaluated first, so a panic leaves nothing allocated.
+            ExprKind::VecLit(items) => {
+                let Type::Vec(item_ty) = &expr.ty else {
+                    unreachable!("a `Vec` literal is a `Vec`")
+                };
+                let values: Vec<String> = items.iter().map(|e| self.expr(e)).collect();
+                let slot = self.plain_slot(&ty);
+                self.zero(&expr.ty, &slot);
+                if !values.is_empty() {
+                    let size = self.layout.item_size(item_ty);
+                    let member = self.layout.member(item_ty);
+                    self.line(&format!("call void @cobblr_vec_reserve(ptr {slot}, i64 {}, i64 {size})", values.len()));
+                    let buffer = self.assign(&format!("load ptr, ptr {slot}"));
+                    if item_ty.is_value() {
+                        for (i, value) in values.iter().enumerate() {
+                            let address = self.assign(&format!("getelementptr inbounds {member}, ptr {buffer}, i64 {i}"));
+                            self.line(&format!("store {member} {value}, ptr {address}"));
+                        }
+                    }
+                    let len_address = self.assign(&format!("getelementptr inbounds {ty}, ptr {slot}, i32 0, i32 1"));
+                    self.line(&format!("store i64 {}, ptr {len_address}", values.len()));
+                }
+                self.assign(&format!("load {ty}, ptr {slot}"))
+            }
+            ExprKind::VecOp(op, values) => self.vec_op(*op, values, expr),
             ExprKind::TraitCall(..) => unreachable!("monomorphization resolves trait calls"),
             ExprKind::Error => unreachable!("the type checker rejects programs with errors"),
         }
+    }
+
+    // ---- Vec ----
+
+    /// A method of `Vec`. `values[0]` is the `Vec`, and `at` the call.
+    fn vec_op(&mut self, op: VecOp, values: &[Expr], at: &Expr) -> String {
+        let vec = &values[0];
+        let Type::Vec(item_ty) = &vec.ty else {
+            unreachable!("the type checker calls these on a `Vec`")
+        };
+        let item_ty = (**item_ty).clone();
+        let llvm = self.ty(&vec.ty);
+        let member = self.layout.member(&item_ty);
+        let size = self.layout.item_size(&item_ty);
+        match op {
+            VecOp::Len | VecOp::IsEmpty => {
+                let value = self.read(vec);
+                let len = self.assign(&format!("extractvalue {llvm} {value}, 1"));
+                match op {
+                    VecOp::Len => len,
+                    _ => self.assign(&format!("icmp eq i64 {len}, 0")),
+                }
+            }
+            VecOp::Push => {
+                let value = self.expr(&values[1]);
+                let address = self.address(vec);
+                self.line(&format!("call void @cobblr_vec_reserve(ptr {address}, i64 1, i64 {size})"));
+                let items = self.assign(&format!("load ptr, ptr {address}"));
+                let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
+                let len = self.assign(&format!("load i64, ptr {len_address}"));
+                if item_ty.is_value() {
+                    let slot = self.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {len}"));
+                    self.line(&format!("store {member} {value}, ptr {slot}"));
+                }
+                let new_len = self.assign(&format!("add i64 {len}, 1"));
+                self.line(&format!("store i64 {new_len}, ptr {len_address}"));
+                String::new()
+            }
+            // The last item is taken: past the new length, it needs no zeros.
+            VecOp::Pop => {
+                let address = self.address(vec);
+                let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
+                let len = self.assign(&format!("load i64, ptr {len_address}"));
+                let empty = self.assign(&format!("icmp eq i64 {len}, 0"));
+                let last = self.assign(&format!("sub i64 {len}, 1"));
+                self.maybe_item(&at.ty, &empty, &item_ty, |this| {
+                    this.line(&format!("store i64 {last}, ptr {len_address}"));
+                    let items = this.assign(&format!("load ptr, ptr {address}"));
+                    this.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {last}"))
+                })
+            }
+            VecOp::First | VecOp::Last => {
+                let value = self.read(vec);
+                let items = self.assign(&format!("extractvalue {llvm} {value}, 0"));
+                let len = self.assign(&format!("extractvalue {llvm} {value}, 1"));
+                let empty = self.assign(&format!("icmp eq i64 {len}, 0"));
+                let index = if op == VecOp::First { "0".to_string() } else { self.assign(&format!("sub i64 {len}, 1")) };
+                self.maybe_item(&at.ty, &empty, &item_ty, |this| {
+                    this.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {index}"))
+                })
+            }
+            VecOp::Insert => {
+                let index = self.expr(&values[1]);
+                let value = self.expr(&values[2]);
+                let address = self.address(vec);
+                let location = self.location(at);
+                let slot = self.assign(&format!(
+                    "call ptr @cobblr_vec_insert(ptr {address}, i64 {index}, i64 {size}, {location})"
+                ));
+                if item_ty.is_value() {
+                    self.line(&format!("store {member} {value}, ptr {slot}"));
+                }
+                String::new()
+            }
+            VecOp::Remove => {
+                let index = self.expr(&values[1]);
+                let address = self.address(vec);
+                let out = self.plain_slot(&member);
+                let location = self.location(at);
+                self.line(&format!(
+                    "call void @cobblr_vec_remove(ptr {address}, i64 {index}, i64 {size}, ptr {out}, {location})"
+                ));
+                if item_ty.is_value() {
+                    self.assign(&format!("load {member}, ptr {out}"))
+                } else {
+                    String::new()
+                }
+            }
+            VecOp::Contains => {
+                let value = self.read(vec);
+                let wanted = self.read(&values[1]);
+                let items = self.assign(&format!("extractvalue {llvm} {value}, 0"));
+                let len = self.assign(&format!("extractvalue {llvm} {value}, 1"));
+                if !item_ty.is_value() {
+                    return self.assign(&format!("icmp ne i64 {len}, 0"));
+                }
+                let helper = self.helper("contains", &item_ty);
+                self.assign(&format!("call i1 {helper}(ptr {items}, i64 {len}, {member} {wanted})"))
+            }
+            VecOp::Clear => {
+                let address = self.address(vec);
+                self.drop_items(&vec.ty, &address);
+                let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
+                self.line(&format!("store i64 0, ptr {len_address}"));
+                String::new()
+            }
+        }
+    }
+
+    /// `None` when `empty`, or else `Some` of the item at the address that
+    /// `item` emits: an `Option<item_ty>`, of type `ty`.
+    fn maybe_item(&mut self, ty: &Type, empty: &str, item_ty: &Type, item: impl FnOnce(&mut Self) -> String) -> String {
+        let id = self.fresh();
+        let (none, some, end) = (format!("none{id}"), format!("some{id}"), format!("maybe{id}"));
+        self.branch(empty, &none, &some);
+        self.start(&some);
+        let address = item(self);
+        let value = if item_ty.is_value() {
+            let member = self.layout.member(item_ty);
+            self.assign(&format!("load {member}, ptr {address}"))
+        } else {
+            String::new()
+        };
+        let with_item = self.build_variant(ty, 1, &[value]);
+        let some_end = self.f.label.clone();
+        self.jump(&end);
+        self.start(&none);
+        let without = self.build_variant(ty, 0, &[]);
+        self.jump(&end);
+        self.start(&end);
+        let llvm = self.ty(ty);
+        self.assign(&format!("phi {llvm} [ {with_item}, %{some_end} ], [ {without}, %{none} ]"))
+    }
+
+    /// Emit `body` once, run for each `i` from 0 up to `len`.
+    fn count_loop(&mut self, len: &str, body: &mut dyn FnMut(&mut Self, &str)) {
+        let id = self.fresh();
+        let (head, each, end) = (format!("each{id}"), format!("item{id}"), format!("eachdone{id}"));
+        let counter = self.plain_slot("i64");
+        self.line(&format!("store i64 0, ptr {counter}"));
+        self.jump(&head);
+        self.start(&head);
+        let i = self.assign(&format!("load i64, ptr {counter}"));
+        let more = self.assign(&format!("icmp slt i64 {i}, {len}"));
+        self.branch(&more, &each, &end);
+        self.start(&each);
+        body(self, &i);
+        let next = self.assign(&format!("add i64 {i}, 1"));
+        self.line(&format!("store i64 {next}, ptr {counter}"));
+        self.jump(&head);
+        self.start(&end);
+    }
+
+    /// Drop each item of the `Vec` at `address`, leaving its memory.
+    fn drop_items(&mut self, vec_ty: &Type, address: &str) {
+        let Type::Vec(item_ty) = vec_ty else {
+            return;
+        };
+        if !self.needs_drop(item_ty) {
+            return;
+        }
+        let item_ty = (**item_ty).clone();
+        let llvm = self.ty(vec_ty);
+        let member = self.layout.member(&item_ty);
+        let items = self.assign(&format!("load ptr, ptr {address}"));
+        let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
+        let len = self.assign(&format!("load i64, ptr {len_address}"));
+        self.count_loop(&len, &mut |this, i| {
+            let item = this.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {i}"));
+            this.drop_at(&item_ty, &item);
+        });
+    }
+
+    /// Whether a `Vec`'s items hold `%x`, comparing each with `==`.
+    fn contains_helper(&mut self, name: &str, item_ty: &Type) -> String {
+        let member = self.layout.member(item_ty);
+        self.count_loop("%len", &mut |this, i| {
+            let address = this.assign(&format!("getelementptr inbounds {member}, ptr %items, i64 {i}"));
+            let item = this.assign(&format!("load {member}, ptr {address}"));
+            let same = this.equal(item_ty, "%x", &item);
+            let next = format!("notyet{}", this.fresh());
+            this.branch(&same, "found", &next);
+            this.start(&next);
+        });
+        self.line("ret i1 false");
+        self.start("found");
+        self.line("ret i1 true");
+        format!(
+            "define internal i1 {name}(ptr %items, i64 %len, {member} %x) {{\nentry:\n{}{}}}\n\n",
+            self.f.allocas, self.f.body
+        )
     }
 
     // ---- Tuples, structs and enums ----
@@ -1278,6 +1689,7 @@ impl<'a> Codegen<'a> {
         let llvm = self.ty(ty);
         let result = match ty {
             Type::Enum(..) => self.eq_enum(ty),
+            Type::Vec(_) => self.eq_vec(ty),
             _ => {
                 let fields = self.program.types.fields(ty);
                 let mut all = "true".to_string();
@@ -1295,6 +1707,42 @@ impl<'a> Codegen<'a> {
             "define internal i1 {name}({llvm} %a, {llvm} %b) {{\nentry:\n{}{}}}\n\n",
             self.f.allocas, self.f.body
         )
+    }
+
+    /// Equal lengths, then each pair of items, stopping at the first that
+    /// differ.
+    fn eq_vec(&mut self, ty: &Type) -> String {
+        let Type::Vec(item_ty) = ty else {
+            unreachable!("only for a `Vec`")
+        };
+        let item_ty = (**item_ty).clone();
+        let llvm = self.ty(ty);
+        let member = self.layout.member(&item_ty);
+        let a_items = self.assign(&format!("extractvalue {llvm} %a, 0"));
+        let a_len = self.assign(&format!("extractvalue {llvm} %a, 1"));
+        let b_items = self.assign(&format!("extractvalue {llvm} %b, 0"));
+        let b_len = self.assign(&format!("extractvalue {llvm} %b, 1"));
+        let same_len = self.assign(&format!("icmp eq i64 {a_len}, {b_len}"));
+        self.branch(&same_len, "items", "differ");
+        self.start("items");
+        if item_ty.is_value() {
+            self.count_loop(&a_len, &mut |this, i| {
+                let a = this.assign(&format!("getelementptr inbounds {member}, ptr {a_items}, i64 {i}"));
+                let b = this.assign(&format!("getelementptr inbounds {member}, ptr {b_items}, i64 {i}"));
+                let a = this.assign(&format!("load {member}, ptr {a}"));
+                let b = this.assign(&format!("load {member}, ptr {b}"));
+                let same = this.equal(&item_ty, &a, &b);
+                let next = format!("same{}", this.fresh());
+                this.branch(&same, &next, "differ");
+                this.start(&next);
+            });
+        }
+        let all_end = self.f.label.clone();
+        self.jump("result");
+        self.start("differ");
+        self.jump("result");
+        self.start("result");
+        self.assign(&format!("phi i1 [ true, %{all_end} ], [ false, %differ ]"))
     }
 
     /// Equal tags, then the fields of that variant.
@@ -1339,6 +1787,7 @@ impl<'a> Codegen<'a> {
         let outer = std::mem::replace(&mut self.f, FnState::new(Type::Unit));
         let text = match kind {
             "eq" => self.eq_helper(&name, ty),
+            "contains" => self.contains_helper(&name, ty),
             "drop" => self.drop_helper(&name, ty),
             "clone" => self.clone_helper(&name, ty),
             _ => self.print_helper(&name, ty),
@@ -1367,6 +1816,10 @@ impl<'a> Codegen<'a> {
     fn drop_helper(&mut self, name: &str, ty: &Type) -> String {
         let llvm = self.ty(ty);
         match ty {
+            Type::Vec(_) => {
+                self.drop_items(ty, "%p");
+                self.line("call void @cobblr_vec_free(ptr %p)");
+            }
             Type::Enum(named, args) => {
                 let count = self.program.types.enums[named.id].variants.len();
                 let tag_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr %p, i32 0, i32 0"));
@@ -1422,6 +1875,30 @@ impl<'a> Codegen<'a> {
                 let (text, len) = self.text_parts(ty, "%v");
                 let slot = self.slot(ty);
                 self.line(&format!("call void @cobblr_string_from(ptr {slot}, ptr {text}, i64 {len})"));
+                self.assign(&format!("load {llvm}, ptr {slot}"))
+            }
+            // New memory of the same length, and a clone of each item.
+            Type::Vec(item_ty) => {
+                let item_ty = (**item_ty).clone();
+                let member = self.layout.member(&item_ty);
+                let size = self.layout.item_size(&item_ty);
+                let from = self.assign(&format!("extractvalue {llvm} %v, 0"));
+                let len = self.assign(&format!("extractvalue {llvm} %v, 1"));
+                let slot = self.plain_slot(&llvm);
+                self.zero(ty, &slot);
+                self.line(&format!("call void @cobblr_vec_reserve(ptr {slot}, i64 {len}, i64 {size})"));
+                let to = self.assign(&format!("load ptr, ptr {slot}"));
+                if item_ty.is_value() {
+                    self.count_loop(&len, &mut |this, i| {
+                        let source = this.assign(&format!("getelementptr inbounds {member}, ptr {from}, i64 {i}"));
+                        let item = this.assign(&format!("load {member}, ptr {source}"));
+                        let copy = this.clone_value(&item_ty, &item);
+                        let target = this.assign(&format!("getelementptr inbounds {member}, ptr {to}, i64 {i}"));
+                        this.line(&format!("store {member} {copy}, ptr {target}"));
+                    });
+                }
+                let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {slot}, i32 0, i32 1"));
+                self.line(&format!("store i64 {len}, ptr {len_address}"));
                 self.assign(&format!("load {llvm}, ptr {slot}"))
             }
             Type::Enum(named, _) => {
@@ -1501,7 +1978,10 @@ impl<'a> Codegen<'a> {
                 let function = if quoted { "cobblr_write_quoted" } else { "cobblr_write_text" };
                 self.line(&format!("call void @{function}(ptr {out}, ptr {text}, i64 {len})"));
             }
-            Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) => {
+            Type::Char => self.line(&format!(
+                "call void @cobblr_write_char(ptr {out}, i32 {value}, i1 zeroext {quoted})"
+            )),
+            Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) => {
                 let helper = self.helper("print", ty);
                 let llvm = self.ty(ty);
                 self.line(&format!("call void {helper}({llvm} {value}, ptr {out})"));
@@ -1520,6 +2000,32 @@ impl<'a> Codegen<'a> {
         let types = &program.types;
         let out = "%out";
         match ty {
+            Type::Vec(item_ty) => {
+                let item_ty = (**item_ty).clone();
+                let llvm = self.ty(ty);
+                let member = self.layout.member(&item_ty);
+                self.write_text("[", out);
+                let items = self.assign(&format!("extractvalue {llvm} %v, 0"));
+                let len = self.assign(&format!("extractvalue {llvm} %v, 1"));
+                self.count_loop(&len, &mut |this, i| {
+                    let first = this.assign(&format!("icmp eq i64 {i}, 0"));
+                    let id = this.fresh();
+                    let (comma, item) = (format!("comma{id}"), format!("write{id}"));
+                    this.branch(&first, &item, &comma);
+                    this.start(&comma);
+                    this.write_text(", ", out);
+                    this.jump(&item);
+                    this.start(&item);
+                    let value = if item_ty.is_value() {
+                        let address = this.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {i}"));
+                        this.assign(&format!("load {member}, ptr {address}"))
+                    } else {
+                        String::new()
+                    };
+                    this.write_value(&item_ty, &value, out, true);
+                });
+                self.write_text("]", out);
+            }
             Type::Tuple(items) => {
                 let items = items.clone();
                 self.write_text("(", out);
@@ -1640,15 +2146,27 @@ impl<'a> Codegen<'a> {
     fn panic_if(&mut self, condition: &str, message: &str, at: &Expr) {
         let id = self.fresh();
         let message = self.constant(&c_string(message));
-        let file = self.constant(&c_string(self.file_name));
-        let (line, column) = line_column(self.source, at.span.start);
+        let location = self.location(at);
         self.branch(condition, &format!("panic{id}"), &format!("ok{id}"));
         self.start(&format!("panic{id}"));
-        self.line(&format!(
-            "call void @cobblr_panic(ptr {message}, ptr {file}, i32 {line}, i32 {column})"
-        ));
+        self.line(&format!("call void @cobblr_panic(ptr {message}, {location})"));
         self.line("unreachable");
         self.start(&format!("ok{id}"));
+    }
+
+    /// The file, line and column of an expression, as the runtime's panicking
+    /// functions take them last.
+    fn location(&mut self, at: &Expr) -> String {
+        let file = self.constant(&c_string(self.file_name));
+        let (line, column) = line_column(self.source, at.span.start);
+        format!("ptr {file}, i32 {line}, i32 {column}")
+    }
+
+    /// A stack slot of an LLVM type, for the compiler's own use.
+    fn plain_slot(&mut self, llvm: &str) -> String {
+        let slot = format!("%s{}", self.fresh());
+        let _ = writeln!(self.f.allocas, "  {slot} = alloca {llvm}");
+        slot
     }
 
     /// The name of a constant with these bytes.

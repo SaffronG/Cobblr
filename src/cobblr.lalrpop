@@ -395,6 +395,7 @@ OtherPattern: PatternKind = {
     "-" <n:Number> => PatternKind::Number(n.negated()),
     <b:BoolLit> => PatternKind::Bool(b),
     <s:"string"> => PatternKind::String(s),
+    <c:"char"> => PatternKind::Char(c),
     <name:VariantName> <r:@R> "(" <p:Pattern> ")" => {
         let span = r - name.len()..r;
         PatternKind::Variant(ast::Path::Single(Node::new(name, span)), vec![p])
@@ -607,6 +608,7 @@ OtherPrimary: ExprKind = {
     <n:Number> => ExprKind::Number(n),
     <b:BoolLit> => ExprKind::Bool(b),
     <s:"string"> => ExprKind::String(s),
+    <c:"char"> => ExprKind::Char(c),
     <v:VariantName> "(" <e:Expr> ")" => ExprKind::Variant(v, Some(Box::new(e))),
     "None" => ExprKind::Variant("None".to_string(), None),
     "[" <items:Comma<Expr>> "]" => ExprKind::Array(items),
@@ -702,6 +704,7 @@ extern {
     "i32" => Token::Int32(<i32>),
     "f64" => Token::Float64(<f64>),
     "string" => Token::Str(<String>),
+    "char" => Token::Char(<char>),
     "identifier" => Token::Identifier(<String>),
     "true" => Token::True,
     "false" => Token::False,

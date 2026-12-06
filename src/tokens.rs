@@ -9,6 +9,9 @@ pub enum LexicalErrorKind {
     IntegerOutOfRange,
     FloatOutOfRange,
     UnterminatedString,
+    UnterminatedChar,
+    /// A char literal with no character in it, or more than one.
+    CharLength,
     UnexpectedChar(char),
     InvalidEscape(char),
     /// Logos' "nothing matched" default. `Lexer` refines this into one of the
@@ -212,6 +215,8 @@ pub enum Token {
 
     #[regex(r#""([^"\\\r\n]|\\[^\r\n])*""#, |lex| lex.slice().to_string(), priority = 1)]
     Str(String), // `Lexer` strips the quotes and decodes escapes
+    #[regex(r"'([^'\\\r\n]|\\[^\r\n])*'", |_| '\0', priority = 1)]
+    Char(char), // `Lexer` decodes it, and checks that it is one character
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
     Identifier(String),
     #[token("true")]

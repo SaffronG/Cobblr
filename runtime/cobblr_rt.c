@@ -4,6 +4,8 @@
 // Values cross into C only as pointers and scalars: an LLVM struct passed by
 // value does not follow the C calling convention for a struct.
 
+// `getenv` is standard C; the Windows headers would rather it were not used.
+#define _CRT_SECURE_NO_WARNINGS
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -289,4 +291,173 @@ void cobblr_write_float(String *out, double value) {
 
 void cobblr_write_f32(String *out, float value) {
     write_shortest(out, value, 1);
+}
+
+// Write a character as UTF-8: inside double quotes when `quoted`, escaped as
+// it would be written in Cobblr source.
+void cobblr_write_char(String *out, int32_t c, _Bool quoted) {
+    uint32_t u = (uint32_t)c;
+    if (quoted) {
+        const char *escape = NULL;
+        switch (u) {
+        case '\'': escape = "'\\''"; break;
+        case '\\': escape = "'\\\\'"; break;
+        case '\n': escape = "'\\n'"; break;
+        case '\t': escape = "'\\t'"; break;
+        case '\r': escape = "'\\r'"; break;
+        case 0: escape = "'\\0'"; break;
+        }
+        if (escape) {
+            write_c(out, escape);
+            return;
+        }
+        write_c(out, "'");
+    }
+    char bytes[4];
+    int n;
+    if (u < 0x80) {
+        bytes[0] = (char)u;
+        n = 1;
+    } else if (u < 0x800) {
+        bytes[0] = (char)(0xC0 | (u >> 6));
+        bytes[1] = (char)(0x80 | (u & 0x3F));
+        n = 2;
+    } else if (u < 0x10000) {
+        bytes[0] = (char)(0xE0 | (u >> 12));
+        bytes[1] = (char)(0x80 | ((u >> 6) & 0x3F));
+        bytes[2] = (char)(0x80 | (u & 0x3F));
+        n = 3;
+    } else {
+        bytes[0] = (char)(0xF0 | (u >> 18));
+        bytes[1] = (char)(0x80 | ((u >> 12) & 0x3F));
+        bytes[2] = (char)(0x80 | ((u >> 6) & 0x3F));
+        bytes[3] = (char)(0x80 | (u & 0x3F));
+        n = 4;
+    }
+    cobblr_write_text(out, bytes, n);
+    if (quoted) {
+        write_c(out, "'");
+    }
+}
+
+// ---------- Text by position ----------
+
+// The character starting at `*pos`, moving `*pos` past it. Cobblr text is
+// always valid UTF-8, as it comes from source files and from characters.
+int32_t cobblr_next_char(const char *text, int64_t len, int64_t *pos) {
+    const unsigned char *p = (const unsigned char *)text + *pos;
+    int64_t left = len - *pos;
+    uint32_t c = p[0];
+    int n = 1;
+    if (c >= 0xF0 && left >= 4) {
+        c = ((c & 0x07) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
+        n = 4;
+    } else if (c >= 0xE0 && left >= 3) {
+        c = ((c & 0x0F) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+        n = 3;
+    } else if (c >= 0xC0 && left >= 2) {
+        c = ((c & 0x1F) << 6) | (p[1] & 0x3Fu);
+        n = 2;
+    }
+    *pos += n;
+    return (int32_t)c;
+}
+
+static _Bool is_boundary(const char *text, int64_t len, int64_t at) {
+    return at == 0 || at == len || (at > 0 && at < len && ((unsigned char)text[at] & 0xC0) != 0x80);
+}
+
+// Check the byte range `start..end` of some text for `s[start..end]`.
+void cobblr_check_slice(const char *text, int64_t len, int64_t start, int64_t end,
+                        const char *file, int32_t line, int32_t column) {
+    char message[160];
+    if (start < 0 || end < start || end > len) {
+        snprintf(message, sizeof message,
+                 "byte range %lld..%lld is out of bounds for text of length %lld",
+                 (long long)start, (long long)end, (long long)len);
+        cobblr_panic(message, file, line, column);
+    }
+    int64_t bad = !is_boundary(text, len, start) ? start : !is_boundary(text, len, end) ? end : -1;
+    if (bad >= 0) {
+        snprintf(message, sizeof message, "byte %lld is inside a character, not between two",
+                 (long long)bad);
+        cobblr_panic(message, file, line, column);
+    }
+}
+
+// ---------- Vec ----------
+
+// The layout of Cobblr's `Vec`, `{ ptr, i64, i64 }` in LLVM: the items, how
+// many there are, and how many fit.
+typedef struct {
+    char *ptr;
+    int64_t len;
+    int64_t cap;
+} Vec;
+
+_Noreturn void cobblr_panic_index(int64_t index, int64_t len, const char *file, int32_t line,
+                                  int32_t column) {
+    char message[128];
+    snprintf(message, sizeof message, "index out of bounds: the length is %lld but the index is %lld",
+             (long long)len, (long long)index);
+    cobblr_panic(message, file, line, column);
+}
+
+// Make room for `more` items of `size` bytes after the last.
+void cobblr_vec_reserve(Vec *v, int64_t more, int64_t size) {
+    int64_t needed = v->len + more;
+    if (needed <= v->cap || size == 0) {
+        if (size == 0 && v->cap < needed) {
+            v->cap = needed;
+        }
+        return;
+    }
+    int64_t cap = v->cap < 4 ? 4 : v->cap * 2;
+    while (cap < needed) {
+        cap *= 2;
+    }
+    v->ptr = cobblr_realloc(v->ptr, cap * size);
+    v->cap = cap;
+}
+
+// Free the items' memory, once the items themselves have been dropped.
+void cobblr_vec_free(Vec *v) {
+    cobblr_free(v->ptr);
+    v->ptr = NULL;
+    v->len = 0;
+    v->cap = 0;
+}
+
+// Open a gap at `index`, which may be the length, and return where the new
+// item goes.
+void *cobblr_vec_insert(Vec *v, int64_t index, int64_t size, const char *file, int32_t line,
+                        int32_t column) {
+    if (index < 0 || index > v->len) {
+        char message[128];
+        snprintf(message, sizeof message,
+                 "insertion index is %lld, but the length is %lld", (long long)index,
+                 (long long)v->len);
+        cobblr_panic(message, file, line, column);
+    }
+    cobblr_vec_reserve(v, 1, size);
+    char *at = v->ptr + index * size;
+    if (size > 0) {
+        memmove(at + size, at, (size_t)((v->len - index) * size));
+    }
+    v->len++;
+    return at;
+}
+
+// Copy the item at `index` to `out`, and close the gap it leaves.
+void cobblr_vec_remove(Vec *v, int64_t index, int64_t size, void *out, const char *file,
+                       int32_t line, int32_t column) {
+    if (index < 0 || index >= v->len) {
+        cobblr_panic_index(index, v->len, file, line, column);
+    }
+    char *at = v->ptr + index * size;
+    if (size > 0) {
+        memcpy(out, at, (size_t)size);
+        memmove(at, at + size, (size_t)((v->len - index - 1) * size));
+    }
+    v->len--;
 }

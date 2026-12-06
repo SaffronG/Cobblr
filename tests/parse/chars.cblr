@@ -1,0 +1,6 @@
+fn main() {
+    let ok = 'a';
+    let quote = '\'';
+    let empty = '';
+    let two = 'ab';
+}

@@ -77,11 +77,11 @@ error[E0301]: functions as values are not supported yet
 14 |     main = 1;
    |     ^^^^ cannot be compiled yet
 
-error[E0301]: arrays are not supported yet
+error[E0201]: cannot find `a`
   --> assignment.cblr:15:5
    |
 15 |     a[0] = 1;
-   |     ^^^^ cannot be compiled yet
+   |     ^ not defined here
 
 error[E0201]: cannot find `s`
   --> assignment.cblr:16:5

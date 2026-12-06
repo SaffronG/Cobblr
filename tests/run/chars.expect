@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+x 120 ('x', 'y')
+true true 39
+['\n', '\\', 'é']
+[letter q!]
+['h', 'é', 'l', 'l', 'o'] 6
+[104, 195, 169]
+5 desserts
+[hello] [world] [bc]
+[é]
+0
+--- stderr
+

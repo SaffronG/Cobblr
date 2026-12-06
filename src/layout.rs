@@ -38,7 +38,8 @@ impl<'a> Layout<'a> {
             Type::Float64 => "double".to_string(),
             Type::Bool => "i1".to_string(),
             Type::Ref(..) => "ptr".to_string(),
-            Type::String => "{ ptr, i64, i64 }".to_string(),
+            Type::Char => "i32".to_string(),
+            Type::String | Type::Vec(_) => "{ ptr, i64, i64 }".to_string(),
             Type::BStr => "{ ptr, i64 }".to_string(),
             Type::Unit => "{}".to_string(),
             // Its only value is poison, which any type has.
@@ -73,15 +74,21 @@ impl<'a> Layout<'a> {
             .unwrap_or(0)
     }
 
+    /// The size in bytes of a value, as an item of a `Vec` takes it up:
+    /// LLVM's allocation size, a multiple of its alignment.
+    pub fn item_size(&self, ty: &Type) -> u64 {
+        self.size(ty).0
+    }
+
     /// The size and alignment in bytes, as LLVM lays it out on x86-64 and
     /// AArch64.
     fn size(&self, ty: &Type) -> (u64, u64) {
         match ty {
             Type::Bool => (1, 1),
-            Type::Int32 | Type::Float32 => (4, 4),
+            Type::Int32 | Type::Float32 | Type::Char => (4, 4),
             Type::Int64 | Type::Float64 | Type::Never | Type::Ref(..) => (8, 8),
             Type::Unit => (0, 1),
-            Type::String => (24, 8),
+            Type::String | Type::Vec(_) => (24, 8),
             Type::BStr => (16, 8),
             Type::Tuple(_) | Type::Struct(..) => self.struct_size(&self.types.fields(ty)),
             Type::Enum(named, args) => (round_up(8 + self.payload_size(named, args), 8), 8),

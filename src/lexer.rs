@@ -38,6 +38,10 @@ impl<'input> Lexer<'input> {
                 kind: LexicalErrorKind::UnterminatedString,
                 span: span.start..span.start + rest.lines().next().unwrap_or(rest).len(),
             },
+            Some('\'') => LexicalError {
+                kind: LexicalErrorKind::UnterminatedChar,
+                span: span.start..span.start + 1,
+            },
             Some(c) => LexicalError {
                 kind: LexicalErrorKind::UnexpectedChar(c),
                 span: span.start..span.start + c.len_utf8(),
@@ -62,6 +66,25 @@ impl<'input> Lexer<'input> {
 
     /// Strip the quotes from a string literal and decode its escapes.
     fn string(&self, span: logos::Span) -> SpannedToken {
+        let text = self.unescape(&span)?;
+        Ok((span.start, Token::Str(text), span.end))
+    }
+
+    /// A char literal must hold exactly one character, once decoded.
+    fn char(&self, span: logos::Span) -> SpannedToken {
+        let text = self.unescape(&span)?;
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Ok((span.start, Token::Char(c), span.end)),
+            _ => Err(LexicalError {
+                kind: LexicalErrorKind::CharLength,
+                span,
+            }),
+        }
+    }
+
+    /// The text between a literal's quotes, with its escapes decoded.
+    fn unescape(&self, span: &logos::Span) -> Result<String, LexicalError> {
         let start = span.start + 1;
         let mut text = String::new();
         let mut chars = self.source[start..span.end - 1].char_indices();
@@ -81,6 +104,7 @@ impl<'input> Lexer<'input> {
                 '0' => '\0',
                 '\\' => '\\',
                 '"' => '"',
+                '\'' => '\'',
                 _ => {
                     let at = start + at;
                     return Err(LexicalError {
@@ -90,7 +114,7 @@ impl<'input> Lexer<'input> {
                 }
             });
         }
-        Ok((span.start, Token::Str(text), span.end))
+        Ok(text)
     }
 }
 
@@ -113,6 +137,7 @@ impl<'input> Iterator for Lexer<'input> {
         Some(match token {
             Token::Int64(_) => self.integer(span),
             Token::Str(_) => self.string(span),
+            Token::Char(_) => self.char(span),
             // `t.0.1` is two tuple indexes, not an index of 0.1. With an
             // exponent it is no index at all, and the parser reports it.
             Token::Float64(_) if after_dot && !self.source[span.clone()].contains(['e', 'E']) => {

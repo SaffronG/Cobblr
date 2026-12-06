@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0008]: a character literal must hold one character
+ --> chars.cblr:4:17
+  |
+4 |     let empty = '';
+  |                 ^^ not one character
+  |
+  = help: text of any length is written in double quotes: "abc"

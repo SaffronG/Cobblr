@@ -65,7 +65,7 @@ error[E0232]: cannot change `s` while it is borrowed
    |     ^ here
    |                -- `s` is borrowed here
    |
-   = note: the borrow lasts until the call it is passed to returns
+   = note: what is added is still read while it changes
 
 error[E0232]: cannot move `s` while it is borrowed
   --> string_borrows.cblr:48:13

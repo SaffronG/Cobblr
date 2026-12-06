@@ -8,7 +8,7 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed::{
-    Block, Expr, ExprKind, FnId, Function, PrintPart, Program, Stmt, Type, Types,
+    Block, Expr, ExprKind, FnId, ForSource, Function, PrintPart, Program, Stmt, Type, Types,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -137,8 +137,15 @@ impl Mono<'_> {
             Stmt::Loop(body) => self.block(body, args),
             Stmt::For(f) => {
                 f.ty = f.ty.substitute(args);
-                self.expr(&mut f.start, args);
-                self.expr(&mut f.end, args);
+                match &mut f.source {
+                    ForSource::Range { start, end, .. } => {
+                        self.expr(start, args);
+                        self.expr(end, args);
+                    }
+                    ForSource::Items(e) | ForSource::ItemRefs(e, _) | ForSource::Chars(e) | ForSource::Bytes(e) => {
+                        self.expr(e, args)
+                    }
+                }
                 self.block(&mut f.body, args);
             }
             Stmt::Break | Stmt::Continue => {}
@@ -167,6 +174,20 @@ impl Mono<'_> {
                 self.expr(r, args);
             }
             ExprKind::View(inner) | ExprKind::Clone(inner) | ExprKind::Len(inner) => self.expr(inner, args),
+            ExprKind::Index(l, r) => {
+                self.expr(l, args);
+                self.expr(r, args);
+            }
+            ExprKind::Slice(text, start, end, _) => {
+                self.expr(text, args);
+                self.expr(start, args);
+                self.expr(end, args);
+            }
+            ExprKind::VecLit(items) | ExprKind::VecOp(_, items) => {
+                for item in items {
+                    self.expr(item, args);
+                }
+            }
             ExprKind::Neg(inner)
             | ExprKind::Not(inner)
             | ExprKind::Cast(inner)
@@ -239,7 +260,7 @@ fn depth(ty: &Type) -> usize {
         Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
             1 + items.iter().map(depth).max().unwrap_or(0)
         }
-        Type::Ref(inner, _) => 1 + depth(inner),
+        Type::Ref(inner, _) | Type::Vec(inner) => 1 + depth(inner),
         _ => 0,
     }
 }

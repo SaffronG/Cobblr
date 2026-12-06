@@ -1,0 +1,28 @@
+exit: 0
+--- stdout
+[3, 1, 4, 1, 5] 5 3 5
+[1, 2] 3
+[] 0 true
+[100, 1, 4, 9, 16, 25, 36, 49, 64, 82]
+Some(82) 9
+100 [-1, 1, 4, 9, 16, 25, 36, 49, 64, 7]
+true false
+Some(-1) Some(7)
+[] None None
+6
+[2, 4, 6]
+["s0", "s1", "s2"] s2
+2
+s0
+["changed", "s1!", "s2"] ["s0", "s1", "s2"] false
+true
+[Item { name: "a", count: 1 }, Item { name: "b", count: 2 }]
+2
+a;b;
+s0 s1 
+[["s0", "s1"], ["s0", "x"]]
+["s0", "s1"] Some(["s0", "x"])
+[Some(1), None, Some(3)] true
+1=one 2=two
+--- stderr
+

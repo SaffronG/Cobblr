@@ -115,11 +115,13 @@ error[E0212]: cannot use `..` on `bool`
 29 |     for i in 0..true { }
    |                 ^^^^ this is `bool`
 
-error[E0301]: loops over anything but a range are not supported yet
+error[E0212]: cannot loop over `i64`
   --> control_flow.cblr:30:14
    |
 30 |     for i in 5 { i; }
-   |              ^ cannot be compiled yet
+   |              ^ this is `i64`
+   |
+   = note: a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`
 
 error[E0301]: tuples are not supported yet
   --> control_flow.cblr:31:9

@@ -13,7 +13,8 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed::{
-    Block, Bounds, Expr, ExprKind, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+    Block, Bounds, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+    VecOp,
     OPTION, RESULT,
 };
 use std::collections::{HashMap, HashSet};
@@ -138,13 +139,27 @@ impl Moves<'_> {
             Stmt::While(cond, body) => self.loop_body(Some(cond), body),
             Stmt::Loop(body) => self.loop_body(None, body),
             Stmt::For(f) => {
-                self.expr(&f.start, true);
-                self.expr(&f.end, true);
+                let span = match &f.source {
+                    ForSource::Range { start, end, .. } => {
+                        self.expr(start, true);
+                        self.expr(end, true);
+                        start.span.clone()
+                    }
+                    // The `Vec` is taken, and its items with it.
+                    ForSource::Items(e) => {
+                        self.expr(e, true);
+                        e.span.clone()
+                    }
+                    ForSource::ItemRefs(e, _) | ForSource::Chars(e) | ForSource::Bytes(e) => {
+                        self.expr(e, false);
+                        e.span.clone()
+                    }
+                };
                 // The loop's own test needs nothing moved; any body exit is like `while`.
                 let cond = Expr {
                     kind: ExprKind::Bool(true),
                     ty: Type::Bool,
-                    span: f.start.span.clone(),
+                    span,
                 };
                 self.loop_body(Some(&cond), &f.body);
             }
@@ -245,6 +260,31 @@ impl Moves<'_> {
                 }
             }
             ExprKind::Str(_) => {}
+            // An item is only lent by its `Vec`: one that is not `Copy`
+            // cannot be taken out, which would leave a hole.
+            ExprKind::Index(base, index) => {
+                if consume && !self.types.is_copy_where(&e.ty, self.bounds) {
+                    self.report_out_of_vec(e);
+                }
+                self.expr(base, false);
+                self.expr(index, true);
+            }
+            ExprKind::Slice(text, start, end, _) => {
+                self.expr(text, false);
+                self.expr(start, true);
+                self.expr(end, true);
+            }
+            ExprKind::VecLit(items) => items.iter().for_each(|item| self.expr(item, true)),
+            // The `Vec` is only used where it is; what is added is taken,
+            // and what `contains` looks for is only looked at.
+            ExprKind::VecOp(op, values) => {
+                if let Some((target, rest)) = values.split_first() {
+                    self.expr(target, false);
+                    for value in rest {
+                        self.expr(value, *op != VecOp::Contains);
+                    }
+                }
+            }
             // Joining, viewing, cloning and measuring only look at the values.
             ExprKind::Concat(parts) => parts.iter().for_each(|p| self.expr(p, false)),
             ExprKind::View(inner) | ExprKind::Clone(inner) | ExprKind::Len(inner) => self.expr(inner, false),
@@ -373,10 +413,22 @@ impl Moves<'_> {
                 "to copy it instead, add `#derive(Copy)` before `{}`'s declaration",
                 named.name
             ));
-        } else if *moved_ty == Type::String {
+        } else if matches!(moved_ty, Type::String | Type::Vec(_)) {
             error = error.help("to keep using it, pass a copy made with `.clone()`");
         }
         self.errors.push(error);
+    }
+
+    fn report_out_of_vec(&mut self, e: &Expr) {
+        if self.state.is_none() || !self.reported.insert((e.span.start, e.span.end)) {
+            return;
+        }
+        self.errors.push(
+            Diagnostic::error("E0231", "cannot move out of a `Vec` by index")
+                .primary(e.span.clone(), format!("this `{}` is not `Copy`", e.ty))
+                .note("taking it would leave a hole in the `Vec`")
+                .help("borrow it with `&v[i]`, copy it with `.clone()`, or take it out with `v.remove(i)`"),
+        );
     }
 
     /// A guard only decides whether its arm runs: if it moved a value and

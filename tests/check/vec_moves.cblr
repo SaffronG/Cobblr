@@ -1,0 +1,8 @@
+fn main() {
+    let words = ["a".to_string(), "b".to_string()];
+    let taken = words[0];
+    for w in words {
+        println("{}", w);
+    }
+    println("{}", words.len());
+}

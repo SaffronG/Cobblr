@@ -1,0 +1,53 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0232]: cannot change `v` while it is borrowed
+ --> vec_borrows.cblr:4:5
+  |
+3 |     let first = &v[0];
+  |                 ----- `value` is borrowed here
+4 |     v.push(4);
+  |     ^ here
+5 |     println("{}", *first);
+  |                   ------ and the borrow is used later here
+
+error[E0232]: cannot change `v` while it is borrowed
+  --> vec_borrows.cblr:11:9
+   |
+10 |     for x in &v {
+   |              -- `v` is borrowed here
+11 |         v.push(*x);
+   |         ^ here
+   |
+   = note: the loop keeps it borrowed while it runs
+
+error[E0239]: a view of a `String` cannot be stored in a `Vec`
+  --> vec_borrows.cblr:18:16
+   |
+18 |     views.push(&s);
+   |                ^^ this text may be a view
+   |                -- a view of `s`
+   |
+   = help: store a `String` instead, made with `.to_string()`
+
+error[E0232]: cannot change `s` while it is borrowed
+  --> vec_borrows.cblr:24:9
+   |
+23 |     for c in s.chars() {
+   |              - `s` is borrowed here
+24 |         s.push_str("!");
+   |         ^ here
+   |
+   = note: the loop keeps it borrowed while it runs
+
+error[E0239]: a view of a `String` cannot be returned
+  --> vec_borrows.cblr:30:5
+   |
+30 |     s[0..3]
+   |     ^^^^^^^ this text may be a view
+   |     ------- a view of `s`
+   |
+   = help: return a `String` instead, made with `.to_string()`
+
+5 errors in vec_borrows.cblr

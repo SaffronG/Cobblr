@@ -1062,6 +1062,14 @@ impl TcEnv {
                 let place = format!("an `{}`", name.kind);
                 return self.no_stored_refs(resolved, ty.span.clone(), &place);
             }
+            TypeKind::Custom(name) if name == "Vec" => {
+                self.error(
+                    Diagnostic::error("E0203", "`Vec` needs a type argument")
+                        .primary(ty.span.clone(), "missing `<...>`")
+                        .help("write `Vec<int>`, for example"),
+                );
+                return Type::Error;
+            }
             TypeKind::Custom(name) if name == "Option" || name == "Result" => {
                 self.error(
                     Diagnostic::error("E0203", format!("`{}` needs type arguments", name))
@@ -1079,6 +1087,7 @@ impl TcEnv {
                 self.error(error);
                 return Type::Error;
             }
+            TypeKind::Char => return Type::Char,
             TypeKind::String => return Type::String,
             TypeKind::BStr => return Type::BStr,
             TypeKind::Generic(name, args) if self.type_names.contains_key(&name.kind) => {
@@ -1086,8 +1095,19 @@ impl TcEnv {
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
                 return self.instantiate_type(generic, args, &name.kind, ty.span.clone());
             }
+            TypeKind::Generic(name, args) if name.kind == "Vec" => {
+                if args.len() != 1 {
+                    self.error(
+                        Diagnostic::error("E0203", format!("`Vec` takes 1 type argument, but {} given", args.len()))
+                            .primary(ty.span.clone(), "write `Vec<int>`, for example"),
+                    );
+                    return Type::Error;
+                }
+                let item = self.resolve_type(&args[0]);
+                return self.no_stored_refs(Type::Vec(Box::new(item)), ty.span.clone(), "a `Vec`");
+            }
             TypeKind::Generic(name, _) => {
-                let known = ["int", "i32", "i64", "f32", "f64", "bool"].contains(&name.kind.as_str());
+                let known = ["int", "i32", "i64", "f32", "f64", "bool", "char"].contains(&name.kind.as_str());
                 let error = if known {
                     Diagnostic::error("E0203", format!("`{}` takes no type arguments", name.kind))
                         .primary(ty.span.clone(), "remove the `<...>`")
@@ -1322,30 +1342,13 @@ fn check_for(
     iter: &ast::Expr,
     body: &ast::Block,
 ) -> Option<typed::Stmt> {
-    let range = match &iter.kind {
-        ExprKind::Range(start, end) => Some((start, end, false)),
-        ExprKind::RangeInclusive(start, end) => Some((start, end, true)),
-        _ => None,
-    };
-    let Some((start, end, inclusive)) = range else {
-        env.unsupported("loops over anything but a range", iter.span.clone());
+    let Some((source, ty)) = for_source(env, iter) else {
         env.push_scope();
         push_unknown(env, binding);
         check_loop(env, body);
         env.drop_scope();
         return None;
     };
-
-    let symbol = if inclusive { "..=" } else { ".." };
-    // A range counts, so it needs integers.
-    let (start, end) = infer_operands(env, start, end, |env, e| {
-        let found = infer_operand(env, e, symbol);
-        if found.ty.is_float() {
-            return reject_operand(env, found, symbol);
-        }
-        found
-    });
-    let ty = join(&start.ty, &end.ty);
 
     env.push_scope();
     let name = match &binding.kind {
@@ -1365,11 +1368,83 @@ fn check_for(
         local,
         local_span: binding.span.clone(),
         ty,
-        start,
-        end,
-        inclusive,
+        source,
         body,
     })))
+}
+
+/// What a `for` loop goes through, and the type of its variable. `None`
+/// after an error, which has been reported.
+fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Type)> {
+    use typed::ForSource;
+    if let ExprKind::Range(start, end) | ExprKind::RangeInclusive(start, end) = &iter.kind {
+        let inclusive = matches!(iter.kind, ExprKind::RangeInclusive(..));
+        let symbol = if inclusive { "..=" } else { ".." };
+        // A range counts, so it needs integers.
+        let (start, end) = infer_operands(env, start, end, |env, e| {
+            let found = infer_operand(env, e, symbol);
+            if found.ty.is_float() {
+                return reject_operand(env, found, symbol);
+            }
+            found
+        });
+        let ty = join(&start.ty, &end.ty);
+        return Some((ForSource::Range { start, end, inclusive }, ty));
+    }
+    // `s.chars()` and `s.bytes()` only look at the text.
+    if let ExprKind::Call(callee, args) = &iter.kind {
+        if let ExprKind::DotAccess(text, method) = &callee.kind {
+            if args.is_empty() && (method.kind == "chars" || method.kind == "bytes") {
+                let value = if is_place(text) {
+                    check_place(env, text)?.expr
+                } else {
+                    infer_expr(env, text)
+                };
+                let value = deref_all(value);
+                if value.ty.is_unknown() {
+                    return None;
+                }
+                if !value.ty.is_text() {
+                    env.error(
+                        Diagnostic::error("E0222", format!("`{}` has no method `{}`", value.ty, method.kind))
+                            .primary(method.span.clone(), "only text has it"),
+                    );
+                    return None;
+                }
+                return Some(if method.kind == "chars" {
+                    (ForSource::Chars(value), Type::Char)
+                } else {
+                    (ForSource::Bytes(value), Type::Int64)
+                });
+            }
+        }
+    }
+    let value = infer_expr(env, iter);
+    match value.ty.clone() {
+        Type::Vec(item) => Some((ForSource::Items(value), *item)),
+        Type::Ref(inner, mutable) => match *inner {
+            Type::Vec(item) => Some((ForSource::ItemRefs(value, mutable), Type::Ref(item, mutable))),
+            ty => {
+                cannot_loop(env, &ty, iter.span.clone());
+                None
+            }
+        },
+        ty if ty.is_unknown() => None,
+        ty => {
+            cannot_loop(env, &ty, iter.span.clone());
+            None
+        }
+    }
+}
+
+fn cannot_loop(env: &mut TcEnv, ty: &Type, span: Span) {
+    let mut error = Diagnostic::error("E0212", format!("cannot loop over `{}`", ty))
+        .primary(span, format!("this is `{}`", ty))
+        .note("a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`");
+    if ty.is_text() {
+        error = error.help("write `for c in s.chars()`");
+    }
+    env.error(error);
 }
 
 fn check_assign(
@@ -1423,6 +1498,10 @@ fn is_place(expr: &ast::Expr) -> bool {
     match &expr.kind {
         ExprKind::Identifier(_) | ExprKind::Deref(_) => true,
         ExprKind::DotAccess(base, _) | ExprKind::TupleIndex(base, _) => is_place(base),
+        // A slice, `s[a..b]`, is a new `BStr` rather than a place.
+        ExprKind::Index(base, index) => {
+            !matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeInclusive(..)) && is_place(base)
+        }
         _ => false,
     }
 }
@@ -1492,15 +1571,42 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
                 through: place.through,
             })
         }
-        other => {
-            let what = match other {
-                ExprKind::Index(..) => "arrays",
-                _ => "assignments to anything but a variable, field or `*reference`",
-            };
-            env.unsupported(what, span);
+        ExprKind::Index(base, index) => check_index_place(env, base, index, span),
+        _ => {
+            env.unsupported("assignments to anything but a variable, field, item or `*reference`", span);
             None
         }
     }
+}
+
+/// `v[i]` where `v` is a place, following references to the `Vec`.
+fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span) -> Option<Place> {
+    let mut place = check_place(env, base)?;
+    while let Type::Ref(pointee, mutable) = place.ty.clone() {
+        place.expr = deref(place.expr, (*pointee).clone());
+        place.ty = *pointee;
+        place.through = Some((mutable, base.span.clone()));
+    }
+    let index = check_expr(env, index, &Type::Int64);
+    let item = match place.ty.clone() {
+        Type::Vec(item) => *item,
+        ty if ty.is_unknown() => return None,
+        ty => {
+            index_error(env, &ty, base.span.clone());
+            return None;
+        }
+    };
+    let expr = typed::Expr {
+        kind: typed::ExprKind::Index(Box::new(place.expr), Box::new(index)),
+        ty: item.clone(),
+        span,
+    };
+    Some(Place {
+        expr,
+        ty: item,
+        root: place.root,
+        through: place.through,
+    })
 }
 
 /// Report a place that cannot be changed: a variable without `mut`, or one
@@ -1651,6 +1757,130 @@ fn infer_concat(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         kind: typed::ExprKind::Concat(parts),
         ty: Type::String,
         span: expr.span.clone(),
+    }
+}
+
+/// `[a, b, c]`: a new `Vec`. Without an expected item type, the first item
+/// that is not only literals tells it, so `[1, x]` with an `i32` x is all
+/// `i32`. An empty one needs a type from around it, like `None`.
+fn vec_literal(env: &mut TcEnv, items: &[ast::Expr], expected: Option<&Type>, span: Span) -> typed::Expr {
+    let mut values: Vec<Option<typed::Expr>> = vec![None; items.len()];
+    let item_ty = match expected {
+        Some(ty) => ty.clone(),
+        None if items.is_empty() => {
+            env.error(
+                Diagnostic::error("E0234", "cannot tell what the items of this `Vec` are")
+                    .primary(span.clone(), "an empty `Vec`")
+                    .help("give it a type, as in `let v: Vec<int> = [];`"),
+            );
+            return error_expr(span);
+        }
+        None => {
+            let first = items.iter().position(|e| !only_literals(e)).unwrap_or(0);
+            let value = infer_expr(env, &items[first]);
+            let ty = value.ty.clone();
+            values[first] = Some(value);
+            ty
+        }
+    };
+    for (value, item) in values.iter_mut().zip(items) {
+        if value.is_none() {
+            *value = Some(check_expr(env, item, &item_ty));
+        }
+    }
+    let ty = Type::Vec(Box::new(item_ty));
+    if !no_stored_refs(env, &ty, span.clone(), "a `Vec`") {
+        return error_expr(span);
+    }
+    typed::Expr {
+        kind: typed::ExprKind::VecLit(values.into_iter().flatten().collect()),
+        ty,
+        span,
+    }
+}
+
+/// `v[i]`, an item of a `Vec`, or `s[a..b]`, a slice of text.
+fn infer_index(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span) -> typed::Expr {
+    if let ExprKind::Range(start, end) | ExprKind::RangeInclusive(start, end) = &index.kind {
+        let inclusive = matches!(index.kind, ExprKind::RangeInclusive(..));
+        return infer_slice(env, base, start, end, inclusive, span);
+    }
+    if is_place(base) {
+        return match check_index_place(env, base, index, span.clone()) {
+            Some(place) => place.expr,
+            None => error_expr(span),
+        };
+    }
+    let value = deref_all(infer_expr(env, base));
+    let index = check_expr(env, index, &Type::Int64);
+    match value.ty.clone() {
+        Type::Vec(item) => typed::Expr {
+            kind: typed::ExprKind::Index(Box::new(value), Box::new(index)),
+            ty: *item,
+            span,
+        },
+        ty if ty.is_unknown() => base_or_error(value, span),
+        ty => {
+            index_error(env, &ty, base.span.clone());
+            error_expr(span)
+        }
+    }
+}
+
+fn index_error(env: &mut TcEnv, ty: &Type, span: Span) {
+    let error = if ty.is_text() {
+        Diagnostic::error("E0212", "text cannot be indexed by position")
+            .primary(span, format!("this is `{}`", ty))
+            .note("a character may take more than one byte")
+            .help("use `s[a..b]` for part of it, or `for c in s.chars()`")
+    } else {
+        Diagnostic::error("E0212", format!("cannot index `{}`", ty))
+            .primary(span, format!("this is `{}`", ty))
+            .note("only a `Vec` can be indexed")
+    };
+    env.error(error);
+}
+
+/// `s[a..b]` or `s[a..=b]`: a `BStr` of the bytes from `a`, which views a
+/// `String` as `&s` does.
+fn infer_slice(
+    env: &mut TcEnv,
+    base: &ast::Expr,
+    start: &ast::Expr,
+    end: &ast::Expr,
+    inclusive: bool,
+    span: Span,
+) -> typed::Expr {
+    let text = if is_place(base) {
+        match check_place(env, base) {
+            Some(place) => place.expr,
+            None => error_expr(base.span.clone()),
+        }
+    } else {
+        infer_expr(env, base)
+    };
+    let text = deref_all(text);
+    let start = check_expr(env, start, &Type::Int64);
+    let end = check_expr(env, end, &Type::Int64);
+    match &text.ty {
+        Type::String | Type::BStr => typed::Expr {
+            kind: typed::ExprKind::Slice(Box::new(text), Box::new(start), Box::new(end), inclusive),
+            ty: Type::BStr,
+            span,
+        },
+        Type::Vec(_) => {
+            env.unsupported("slices of a `Vec`", span.clone());
+            error_expr(span)
+        }
+        ty if ty.is_unknown() => base_or_error(text, span),
+        ty => {
+            env.error(
+                Diagnostic::error("E0212", format!("cannot slice `{}`", ty))
+                    .primary(base.span.clone(), format!("this is `{}`", ty))
+                    .note("only text can be sliced"),
+            );
+            error_expr(span)
+        }
     }
 }
 
@@ -1841,6 +2071,17 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         let mutable = matches!(expr.kind, ExprKind::MutReference(_));
         return check_borrow(env, inner, mutable, Some(pointee), expr.span.clone());
     }
+    // Each item against the `Vec`'s item type.
+    if let (ExprKind::Array(items), Type::Vec(item)) = (&expr.kind, expected) {
+        return vec_literal(env, items, Some(item), expr.span.clone());
+    }
+    // The expected type was an error, already reported: say nothing more.
+    if let (ExprKind::Array(items), Type::Error) = (&expr.kind, expected) {
+        items.iter().for_each(|e| {
+            infer_expr(env, e);
+        });
+        return error_expr(expr.span.clone());
+    }
     // Each item against its type, so that `let t: (i32, f32) = (1, 2.0);` works.
     if let (ExprKind::Tuple(items), Type::Tuple(types)) = (&expr.kind, expected) {
         if items.len() == types.len() {
@@ -1957,7 +2198,9 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Cast(inner, ty) => {
             let inner = infer_expr(env, inner);
             let target = env.resolve_type(ty);
-            if !inner.ty.is_number() || !target.is_number() {
+            // Numbers convert to numbers, and a char to its code point.
+            let converts = (inner.ty.is_number() || inner.ty == Type::Char) && target.is_number();
+            if !converts || (inner.ty == Type::Char && !target.is_int()) {
                 if !matches!(inner.ty, Type::Error | Type::Never) && target != Type::Error {
                     env.error(
                         Diagnostic::error(
@@ -2039,11 +2282,20 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
             }
         }
         ExprKind::Concat(..) => return infer_concat(env, expr),
+        ExprKind::Char(c) => {
+            return typed::Expr {
+                kind: typed::ExprKind::Int(i64::from(u32::from(*c))),
+                ty: Type::Char,
+                span,
+            }
+        }
+        ExprKind::Array(items) => return vec_literal(env, items, None, span),
+        ExprKind::Index(base, index) => return infer_index(env, base, index, span),
         ExprKind::Reference(inner) => return check_borrow(env, inner, false, None, span),
         ExprKind::MutReference(inner) => return check_borrow(env, inner, true, None, span),
         ExprKind::Deref(inner) => return infer_deref(env, inner, span),
         ExprKind::Await(_) => "async functions",
-        ExprKind::Array(_) | ExprKind::Index(..) => "arrays",
+
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
         ExprKind::FieldAccess(..) | ExprKind::AssocCall(..) => "paths with more than one `::`",
         ExprKind::MethodCall(..) => "methods",
@@ -2733,6 +2985,13 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
             }
             return Some(typed::Pattern::Int(n));
         }
+        P::Char(c) => {
+            if !(*ty == Type::Char || unknown) {
+                env.error(mismatch(ty, &Type::Char, span));
+                return None;
+            }
+            return Some(typed::Pattern::Int(i64::from(u32::from(*c))));
+        }
         P::Bool(b) => {
             if !(*ty == Type::Bool || unknown) {
                 env.error(mismatch(ty, &Type::Bool, span));
@@ -3063,6 +3322,7 @@ impl Coverage<'_> {
     /// A value built with `ctor`, as Cobblr writes it.
     fn show(&self, ty: &Type, ctor: &Ctor, fields: Vec<String>) -> String {
         match ctor {
+            Ctor::Int(n) if *ty == Type::Char => format!("{:?}", char::from_u32(*n as u32).unwrap_or('?')),
             Ctor::Int(n) => n.to_string(),
             Ctor::Bool(b) => b.to_string(),
             Ctor::Str(s) => format!("{:?}", s),
@@ -3278,7 +3538,9 @@ fn infer_comparison(
         let mut error = Diagnostic::error("E0224", format!("cannot compare `{}` with `{}`", ty, op))
             .primary(l.span.clone(), format!("this is `{}`", ty));
         error = match &ty {
-            _ if !op.is_equality() => error.note("only `==` and `!=` work on tuples, structs, enums and type parameters"),
+            _ if !op.is_equality() => {
+                error.note("only `==` and `!=` work on tuples, structs, enums, `Vec`s and type parameters")
+            }
             Type::Struct(named, _) | Type::Enum(named, _) => error.help(format!(
                 "add `#derive(PartialEq)` before `{}`'s declaration",
                 named.name
@@ -3663,6 +3925,32 @@ fn infer_path_call(
     expected: Option<&Type>,
     span: Span,
 ) -> typed::Expr {
+    // `Vec::new()`, an empty `Vec` of the type expected.
+    if type_name.kind == "Vec" && item.kind == "new" && !env.type_names.contains_key("Vec") {
+        if !args.is_empty() {
+            env.error(
+                Diagnostic::error("E0206", format!("`Vec::new` takes no arguments, but {} given", args.len()))
+                    .primary(span.clone(), "in this call"),
+            );
+            return error_expr(span);
+        }
+        return match expected {
+            Some(ty @ Type::Vec(_)) => typed::Expr {
+                kind: typed::ExprKind::VecLit(Vec::new()),
+                ty: ty.clone(),
+                span,
+            },
+            Some(Type::Error) => error_expr(span),
+            _ => {
+                env.error(
+                    Diagnostic::error("E0234", "cannot tell what the items of this `Vec` are")
+                        .primary(span.clone(), "an empty `Vec`")
+                        .help("give it a type, as in `let v: Vec<int> = Vec::new();`"),
+                );
+                error_expr(span)
+            }
+        };
+    }
     // `String::new()`, an empty `String`.
     if type_name.kind == "String" && item.kind == "new" {
         if !args.is_empty() {
@@ -3876,6 +4164,19 @@ fn builtin_method(
     span: Span,
 ) -> Option<typed::Expr> {
     let name = method.kind.as_str();
+    if let Type::Vec(item) = ty {
+        if let Some(result) = vec_method(env, receiver, place, value, item, method, args, span.clone()) {
+            return Some(result);
+        }
+    }
+    if matches!(name, "chars" | "bytes") && ty.is_text() {
+        env.error(
+            Diagnostic::error("E0301", format!("`{}()` can only be used in a `for` loop, for now", name))
+                .primary(span.clone(), "not what a `for` loop goes through")
+                .help(format!("write `for c in s.{}() {{ ... }}`", name)),
+        );
+        return Some(error_expr(span));
+    }
     let wanted = match (name, ty) {
         ("clone" | "to_string", _) | ("len", Type::String | Type::BStr) | ("into", Type::BStr) => 0,
         ("push_str", Type::String) => 1,
@@ -3946,6 +4247,102 @@ fn builtin_method(
             }
             expr(typed::ExprKind::Append(Box::new(value), Box::new(text)), Type::Unit)
         }
+    })
+}
+
+/// The methods of `Vec<item>`, or `None` if `method` is not one of them.
+#[allow(clippy::too_many_arguments)]
+fn vec_method(
+    env: &mut TcEnv,
+    receiver: &ast::Expr,
+    place: Option<&Place>,
+    value: &typed::Expr,
+    item: &Type,
+    method: &ast::Ident,
+    args: &[ast::Expr],
+    span: Span,
+) -> Option<typed::Expr> {
+    use typed::VecOp;
+    let (op, params, ret) = match method.kind.as_str() {
+        "push" => (VecOp::Push, vec![item.clone()], Type::Unit),
+        "pop" => (VecOp::Pop, vec![], Type::option(item.clone())),
+        "len" => (VecOp::Len, vec![], Type::Int64),
+        "is_empty" => (VecOp::IsEmpty, vec![], Type::Bool),
+        "insert" => (VecOp::Insert, vec![Type::Int64, item.clone()], Type::Unit),
+        "remove" => (VecOp::Remove, vec![Type::Int64], item.clone()),
+        "contains" => (VecOp::Contains, vec![item.clone()], Type::Bool),
+        "clear" => (VecOp::Clear, vec![], Type::Unit),
+        "first" => (VecOp::First, vec![], Type::option(item.clone())),
+        "last" => (VecOp::Last, vec![], Type::option(item.clone())),
+        _ => return None,
+    };
+    let name = &method.kind;
+    if args.len() != params.len() {
+        env.error(
+            Diagnostic::error(
+                "E0206",
+                format!("`{}` takes {}, but {} given", name, count(params.len(), "argument"), args.len()),
+            )
+            .primary(span.clone(), "in this call"),
+        );
+        args.iter().for_each(|a| {
+            infer_expr(env, a);
+        });
+        return Some(error_expr(span));
+    }
+    let value = deref_all(value.clone());
+    if op.changes() {
+        match (&value.kind, place) {
+            (typed::ExprKind::Deref(r), _) if matches!(r.ty, Type::Ref(_, false)) => {
+                env.error(
+                    Diagnostic::error("E0216", format!("`{}` needs a `&mut Vec`", name))
+                        .primary(receiver.span.clone(), "this is a `&` reference")
+                        .help("make it a `&mut` reference"),
+                );
+                return Some(error_expr(span));
+            }
+            (typed::ExprKind::Deref(_), _) => {}
+            (_, Some(place)) => require_writable(env, place, receiver, "borrow"),
+            _ => {}
+        }
+    }
+    let mut values = vec![value];
+    for (arg, param) in args.iter().zip(&params) {
+        // `contains` only looks at its argument, through any reference.
+        // `None` and literals take the items' type.
+        let checked = if op == VecOp::Contains && !needs_context(arg) && !only_literals(arg) {
+            let found = deref_all(infer_expr(env, arg));
+            if !compatible(&found.ty, param) {
+                env.error(mismatch(param, &found.ty, found.span.clone()));
+                return Some(error_expr(span));
+            }
+            found
+        } else {
+            check_expr(env, arg, param)
+        };
+        values.push(checked);
+    }
+    if op == VecOp::Contains && !env.is_eq(item) && !item.has_error() {
+        env.error(
+            Diagnostic::error("E0224", format!("cannot compare `{}` with `==`", item))
+                .primary(method.span.clone(), "`contains` compares each item")
+                .note("its items must be comparable"),
+        );
+        return Some(error_expr(span));
+    }
+    if matches!(op, VecOp::First | VecOp::Last) && !env.is_copy(item) && !item.has_error() {
+        env.error(
+            Diagnostic::error("E0231", format!("`{}` copies the item, but `{}` is not `Copy`", name, item))
+                .primary(method.span.clone(), "would copy the item")
+                .note("a reference cannot be kept in an `Option` yet")
+                .help("borrow the item with `&v[0]`, or copy it with `v[0].clone()`"),
+        );
+        return Some(error_expr(span));
+    }
+    Some(typed::Expr {
+        kind: typed::ExprKind::VecOp(op, values),
+        ty: ret,
+        span,
     })
 }
 

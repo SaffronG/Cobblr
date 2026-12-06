@@ -25,3 +25,5 @@ writing the code, before any commit had it.
 | 2026-12-05 21:46 | [The same borrow error pointed at different lines on each run](2026-12-05T2146-borrow-error-varied-between-runs.md) | low |
 | 2026-12-05 21:46 | [`s.push_str(&s)` would have read freed memory](2026-12-05T2146-push-str-of-itself-read-freed-memory.md) | high, caught before release |
 | 2026-12-05 21:46 | [A `match` guard could move a value and free it twice](2026-12-05T2146-guard-could-move-a-bound-value.md) | high, caught before release |
+| 2026-12-05 22:42 | [A method call on a slice was rejected as an index](2026-12-05T2242-method-on-a-slice-was-rejected.md) | medium, caught before release |
+| 2026-12-05 22:42 | [The error for `s.push_str(&s)` blamed a call](2026-12-05T2242-push-str-error-blamed-a-call.md) | low |

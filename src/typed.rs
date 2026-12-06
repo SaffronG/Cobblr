@@ -14,7 +14,11 @@ pub enum Type {
     Float32,
     Float64,
     Bool,
+    /// A Unicode scalar value: an i32 holding the code point.
+    Char,
     Unit,
+    /// A growable list on the heap: `{ ptr, len, cap }`, as `String` is.
+    Vec(Box<Type>),
     /// Owned text on the heap: `{ ptr, len, cap }`.
     String,
     /// Text that is not owned: `{ ptr, len }`. A literal's text is in the
@@ -82,7 +86,7 @@ impl Type {
             Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
                 items.iter().any(Type::contains_bstr)
             }
-            Type::Ref(inner, _) => inner.contains_bstr(),
+            Type::Ref(inner, _) | Type::Vec(inner) => inner.contains_bstr(),
             _ => false,
         }
     }
@@ -99,7 +103,7 @@ impl Type {
 
     /// Whether it is a tuple, struct or enum.
     pub fn is_aggregate(&self) -> bool {
-        matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..))
+        matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_))
     }
 
     /// `Never` or `Error`, which are compatible with every type.
@@ -134,6 +138,7 @@ impl Type {
                 inner.iter().map(|t| t.substitute(args)).collect(),
             ),
             Type::Ref(inner, mutable) => Type::Ref(Box::new(inner.substitute(args)), *mutable),
+            Type::Vec(item) => Type::Vec(Box::new(item.substitute(args))),
             other => other.clone(),
         }
     }
@@ -154,6 +159,8 @@ impl fmt::Display for Type {
             Type::Float32 => f.write_str("f32"),
             Type::Float64 => f.write_str("f64"),
             Type::Bool => f.write_str("bool"),
+            Type::Char => f.write_str("char"),
+            Type::Vec(item) => write!(f, "Vec<{}>", item),
             Type::Unit => f.write_str("()"),
             Type::String => f.write_str("String"),
             Type::BStr => f.write_str("BStr"),
@@ -337,7 +344,7 @@ impl Types {
             Type::Struct(named, args) => self.structs[named.id].derives.copy && args.iter().all(copy),
             Type::Enum(named, args) => self.enums[named.id].derives.copy && args.iter().all(copy),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.copy),
-            Type::String => false,
+            Type::String | Type::Vec(_) => false,
             _ => true,
         }
     }
@@ -357,6 +364,7 @@ impl Types {
                 (d.clone || d.copy) && args.iter().all(clone)
             }
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.clone || b.copy),
+            Type::Vec(item) => clone(item),
             _ => true,
         }
     }
@@ -365,7 +373,7 @@ impl Types {
     /// a `String` is part of it. Only for concrete types.
     pub fn needs_drop(&self, ty: &Type) -> bool {
         match ty {
-            Type::String => true,
+            Type::String | Type::Vec(_) => true,
             Type::Tuple(_) | Type::Struct(..) => self.fields(ty).iter().any(|t| self.needs_drop(t)),
             Type::Enum(named, args) => (0..self.enums[named.id].variants.len())
                 .any(|v| self.variant_fields(named, args, v).iter().any(|t| self.needs_drop(t))),
@@ -382,6 +390,7 @@ impl Types {
             Type::Struct(named, args) => self.structs[named.id].derives.eq && args.iter().all(eq),
             Type::Enum(named, args) => self.enums[named.id].derives.eq && args.iter().all(eq),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.eq),
+            Type::Vec(item) => eq(item),
             _ => true,
         }
     }
@@ -458,17 +467,31 @@ pub enum Stmt {
     Continue,
 }
 
-/// A loop over a range of integers.
+/// A `for` loop: its variable, of type `ty`, takes each value of `source`.
 #[derive(Debug, Clone)]
 pub struct For {
     pub local: LocalId,
     /// Where the variable is written.
     pub local_span: Range<usize>,
     pub ty: Type,
-    pub start: Expr,
-    pub end: Expr,
-    pub inclusive: bool,
+    pub source: ForSource,
     pub body: Block,
+}
+
+/// What a `for` loop goes through.
+#[derive(Debug, Clone)]
+pub enum ForSource {
+    /// `a..b` or `a..=b`.
+    Range { start: Expr, end: Expr, inclusive: bool },
+    /// `for x in v`: the `Vec` is taken, and each item with it.
+    Items(Expr),
+    /// `for x in &v` or `&mut v`: a reference to the `Vec`, and whether it
+    /// is `&mut`. The variable is a reference to each item.
+    ItemRefs(Expr, bool),
+    /// `for c in s.chars()`: the text, only looked at.
+    Chars(Expr),
+    /// `for b in s.bytes()`: each byte as an `int`.
+    Bytes(Expr),
 }
 
 #[derive(Debug, Clone)]
@@ -532,8 +555,46 @@ pub enum ExprKind {
     Len(Box<Expr>),
     /// `s.push_str(t)`: the `String` place, and the text added to its end.
     Append(Box<Expr>, Box<Expr>),
+    /// `v[i]`: an item of a `Vec`, which is a place. The index is checked.
+    Index(Box<Expr>, Box<Expr>),
+    /// `s[a..b]` or `s[a..=b]`: a `BStr` of part of some text, by byte
+    /// positions that must fall between characters.
+    Slice(Box<Expr>, Box<Expr>, Box<Expr>, bool),
+    /// `[a, b, c]`: a new `Vec`.
+    VecLit(Vec<Expr>),
+    /// A method of `Vec`. The first value is the `Vec`: a place, for the
+    /// methods that change it.
+    VecOp(VecOp, Vec<Expr>),
     /// Paired with `Type::Error`.
     Error,
+}
+
+/// The methods of `Vec`. See `VecOp::changes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecOp {
+    /// `v.push(x)`
+    Push,
+    /// `v.pop()`, an `Option` of the last item.
+    Pop,
+    Len,
+    IsEmpty,
+    /// `v.insert(i, x)`, where `i` may be the length.
+    Insert,
+    /// `v.remove(i)`, the item taken out.
+    Remove,
+    /// `v.contains(x)`, which only looks at `x`.
+    Contains,
+    Clear,
+    /// `v.first()` and `v.last()`: an `Option` of a copy of the item.
+    First,
+    Last,
+}
+
+impl VecOp {
+    /// Whether it changes the `Vec`, which must then be a place that can change.
+    pub fn changes(self) -> bool {
+        matches!(self, VecOp::Push | VecOp::Pop | VecOp::Insert | VecOp::Remove | VecOp::Clear)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -661,6 +722,7 @@ impl Type {
         match self {
             Type::Ref(..) => true,
             Type::Tuple(items) | Type::Enum(_, items) => items.iter().any(Type::contains_ref),
+            Type::Vec(item) => item.contains_ref(),
             _ => false,
         }
     }
@@ -674,7 +736,7 @@ impl Type {
             Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
                 items.iter().any(Type::has_error)
             }
-            Type::Ref(inner, _) => inner.has_error(),
+            Type::Ref(inner, _) | Type::Vec(inner) => inner.has_error(),
             _ => false,
         }
     }
@@ -699,6 +761,7 @@ impl Type {
                 a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.matches(b, solved))
             }
             (Type::Ref(a, m), Type::Ref(b, n)) => m == n && a.matches(b, solved),
+            (Type::Vec(a), Type::Vec(b)) => a.matches(b, solved),
             (pattern, actual) => pattern == actual,
         }
     }
