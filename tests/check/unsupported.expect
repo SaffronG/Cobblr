@@ -8,12 +8,6 @@ error[E0301]: async functions are not supported yet
 3 | async fn later() {}
   |          ^^^^^ cannot be compiled yet
 
-error[E0301]: string values are not supported yet
- --> unsupported.cblr:6:13
-  |
-6 |     let b = "text";
-  |             ^^^^^^ cannot be compiled yet
-
 error[E0301]: arrays are not supported yet
  --> unsupported.cblr:7:13
   |
@@ -26,10 +20,4 @@ error[E0301]: closures are not supported yet
 8 |     let e = |x| x end;
   |             ^^^^^^^^^ cannot be compiled yet
 
-error[E0301]: string values are not supported yet
- --> unsupported.cblr:9:13
-  |
-9 |     let h = "a" ++ "b";
-  |             ^^^^^^^^^^ cannot be compiled yet
-
-5 errors in unsupported.cblr
+3 errors in unsupported.cblr

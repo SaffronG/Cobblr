@@ -155,7 +155,18 @@ impl Mono<'_> {
             | ExprKind::Bool(_)
             | ExprKind::Unit
             | ExprKind::Local(_)
+            | ExprKind::Str(_)
             | ExprKind::Error => {}
+            ExprKind::Concat(parts) => {
+                for part in parts {
+                    self.expr(part, args);
+                }
+            }
+            ExprKind::Append(l, r) => {
+                self.expr(l, args);
+                self.expr(r, args);
+            }
+            ExprKind::View(inner) | ExprKind::Clone(inner) | ExprKind::Len(inner) => self.expr(inner, args),
             ExprKind::Neg(inner)
             | ExprKind::Not(inner)
             | ExprKind::Cast(inner)

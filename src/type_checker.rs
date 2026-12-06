@@ -517,8 +517,9 @@ impl TcEnv {
             match name.kind.as_str() {
                 "Copy" => bounds.copy = true,
                 "PartialEq" => bounds.eq = true,
-                // Every type can be printed and copied explicitly already.
-                "Debug" | "Clone" => {}
+                "Clone" => bounds.clone = true,
+                // Every type can be printed already.
+                "Debug" => {}
                 other => match self.trait_names.get(other) {
                     Some(&id) => bounds.traits.push(id),
                     None => self.error(
@@ -538,6 +539,10 @@ impl TcEnv {
 
     fn is_copy(&self, ty: &Type) -> bool {
         self.types.is_copy_where(ty, &self.bounds())
+    }
+
+    fn is_clone(&self, ty: &Type) -> bool {
+        ty.has_error() || self.types.is_clone_where(ty, &self.bounds())
     }
 
     fn is_eq(&self, ty: &Type) -> bool {
@@ -765,6 +770,9 @@ impl TcEnv {
         if bounds.eq && !self.is_eq(ty) {
             return Some("PartialEq".to_string());
         }
+        if bounds.clone && !self.is_clone(ty) {
+            return Some("Clone".to_string());
+        }
         bounds
             .traits
             .iter()
@@ -842,8 +850,9 @@ impl TcEnv {
             match name.kind.as_str() {
                 "Copy" => derives.copy = true,
                 "PartialEq" => derives.eq = true,
-                // Every type can be printed and copied explicitly already.
-                "Debug" | "Clone" => {}
+                "Clone" => derives.clone = true,
+                // Every type can be printed already.
+                "Debug" => {}
                 other => self.error(
                     Diagnostic::error("E0225", format!("cannot derive `{}`", other))
                         .primary(name.span.clone(), "unknown")
@@ -875,6 +884,7 @@ impl TcEnv {
         let checks = [
             (derives.copy, "Copy", typed::Types::is_copy_where as fn(&typed::Types, &Type, &[typed::Bounds]) -> bool),
             (derives.eq, "PartialEq", typed::Types::is_eq_where),
+            (derives.clone, "Clone", typed::Types::is_clone_where),
         ];
         for (derived, trait_name, has) in checks {
             if !derived {
@@ -882,7 +892,7 @@ impl TcEnv {
             }
             // A generic type's derive holds when its type arguments meet it too,
             // so its parameters count as meeting it here.
-            let all = typed::Bounds { copy: true, eq: true, traits: Vec::new() };
+            let all = typed::Bounds { copy: true, eq: true, clone: true, traits: Vec::new() };
             let params = match ty {
                 Type::Struct(_, args) | Type::Enum(_, args) => args.len(),
                 _ => 0,
@@ -1069,7 +1079,8 @@ impl TcEnv {
                 self.error(error);
                 return Type::Error;
             }
-            TypeKind::String | TypeKind::BStr => "string values",
+            TypeKind::String => return Type::String,
+            TypeKind::BStr => return Type::BStr,
             TypeKind::Generic(name, args) if self.type_names.contains_key(&name.kind) => {
                 let generic = self.type_names[&name.kind].clone();
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
@@ -1352,6 +1363,7 @@ fn check_for(
 
     Some(typed::Stmt::For(Box::new(typed::For {
         local,
+        local_span: binding.span.clone(),
         ty,
         start,
         end,
@@ -1592,6 +1604,86 @@ fn infer_deref(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
     }
 }
 
+/// `&s` where a `BStr` is wanted: a view of a `String`, which borrows it, or
+/// a `BStr` as it is. References are looked through.
+fn check_view(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
+    let value = if is_place(inner) {
+        let Some(place) = check_place(env, inner) else {
+            return error_expr(span);
+        };
+        deref_all(place.expr)
+    } else {
+        deref_all(infer_expr(env, inner))
+    };
+    match value.ty {
+        Type::String => typed::Expr { span, ..view(value) },
+        Type::BStr => value,
+        ref ty if ty.is_unknown() => base_or_error(value, span),
+        ref ty => {
+            env.error(
+                Diagnostic::error("E0214", format!("expected `BStr`, found `&{}`", ty))
+                    .primary(span, "only text can be viewed as a `BStr`"),
+            );
+            error_expr(value.span)
+        }
+    }
+}
+
+/// A `BStr` view of a `String`.
+fn view(string: typed::Expr) -> typed::Expr {
+    let span = string.span.clone();
+    typed::Expr {
+        kind: typed::ExprKind::View(Box::new(string)),
+        ty: Type::BStr,
+        span,
+    }
+}
+
+/// `a ++ b ++ c`: one new `String` of all the parts, written as `print`
+/// writes them. Each `++` needs text on at least one side; the other may be
+/// any value that can be printed. The parts are only looked at, not moved.
+fn infer_concat(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
+    let mut parts = Vec::new();
+    if concat_parts(env, expr, &mut parts).is_none() {
+        return error_expr(expr.span.clone());
+    }
+    typed::Expr {
+        kind: typed::ExprKind::Concat(parts),
+        ty: Type::String,
+        span: expr.span.clone(),
+    }
+}
+
+/// Add the parts of a `++` chain in order. Returns whether `expr` is text, or
+/// `None` after an error.
+fn concat_parts(env: &mut TcEnv, expr: &ast::Expr, parts: &mut Vec<typed::Expr>) -> Option<bool> {
+    if let ExprKind::Concat(l, r) = &expr.kind {
+        let l_text = concat_parts(env, l, parts);
+        let r_text = concat_parts(env, r, parts);
+        let (l_text, r_text) = (l_text?, r_text?);
+        if !l_text && !r_text {
+            env.error(
+                Diagnostic::error("E0212", "`++` needs text on at least one side")
+                    .primary(expr.span.clone(), "neither side is a `String` or `BStr`")
+                    .help("start with text, as in `\"\" ++ a ++ b`, or use `a.to_string()`"),
+            );
+            return None;
+        }
+        return Some(true);
+    }
+    let value = deref_all(infer_expr(env, expr));
+    if value.ty == Type::Unit {
+        env.error(
+            Diagnostic::error("E0212", "cannot join `()` to text")
+                .primary(value.span.clone(), "has no value"),
+        );
+        return None;
+    }
+    let text = value.ty.is_text() || value.ty.is_unknown();
+    parts.push(value);
+    Some(text)
+}
+
 /// References may not yet be stored in fields, items or returns: the borrow
 /// checker only follows them within one function. Reports `ty` if it has one.
 fn no_stored_refs(env: &mut TcEnv, ty: &Type, span: Span, place: &str) -> bool {
@@ -1740,6 +1832,10 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
             }
         }
     }
+    // `&s` where text is wanted is a view of the `String`.
+    if let (ExprKind::Reference(inner), Type::BStr) = (&expr.kind, expected) {
+        return check_view(env, inner, expr.span.clone());
+    }
     // `let r: &i32 = &5;` makes the 5 an i32.
     if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Ref(pointee, _)) = (&expr.kind, expected) {
         let mutable = matches!(expr.kind, ExprKind::MutReference(_));
@@ -1802,12 +1898,25 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         },
         _ => infer_expr(env, expr),
     };
+    // A reference to text, where text is wanted, is looked through.
+    if *expected == Type::BStr && matches!(found.ty, Type::Ref(..)) {
+        let target = deref_all(found.clone());
+        match target.ty {
+            Type::String => return view(target),
+            Type::BStr => return target,
+            _ => {}
+        }
+    }
     if !compatible(&found.ty, expected) {
         let mut error = mismatch(expected, &found.ty, expr.span.clone());
         if let Some(n) = literal(expr).filter(|_| expected.is_float()) {
             error = error.help(format!("write `{}.0` for a float", n));
         } else if found.ty.is_number() && expected.is_number() {
             error = error.help(format!("convert it with `as {}`", expected));
+        } else if *expected == Type::BStr && found.ty == Type::String {
+            error = error.help("view it with `&`, or pass a literal");
+        } else if *expected == Type::String && found.ty == Type::BStr {
+            error = error.help("make an owned `String` of it with `.to_string()`");
         } else if *expected == Type::Unit {
             error = error.help("add `;` to discard the value");
         }
@@ -1922,7 +2031,14 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
             return builtin_variant(env, name, payload.as_deref(), None, span)
         }
         ExprKind::Try(inner) => return infer_try(env, inner, span),
-        ExprKind::String(_) => "string values",
+        ExprKind::String(text) => {
+            return typed::Expr {
+                kind: typed::ExprKind::Str(text.clone()),
+                ty: Type::BStr,
+                span,
+            }
+        }
+        ExprKind::Concat(..) => return infer_concat(env, expr),
         ExprKind::Reference(inner) => return check_borrow(env, inner, false, None, span),
         ExprKind::MutReference(inner) => return check_borrow(env, inner, true, None, span),
         ExprKind::Deref(inner) => return infer_deref(env, inner, span),
@@ -1932,7 +2048,6 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::FieldAccess(..) | ExprKind::AssocCall(..) => "paths with more than one `::`",
         ExprKind::MethodCall(..) => "methods",
         ExprKind::Closure(..) => "closures",
-        ExprKind::Concat(..) => "string values",
         _ => "this operator",
     };
     env.unsupported(what, span.clone());
@@ -2670,7 +2785,13 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
             return check_variant_pattern(env, ty, Some(path), items, span)
         }
         P::Path(path) => return check_variant_pattern(env, ty, Some(path), &[], span),
-        P::String(_) => "string values",
+        P::String(text) => {
+            if !(ty.is_text() || unknown) {
+                env.error(mismatch(ty, &Type::BStr, span).note("the pattern is text"));
+                return None;
+            }
+            return Some(typed::Pattern::Str(text.clone()));
+        }
         P::Expr(_) => "closures",
     };
     env.unsupported(what, span);
@@ -2819,6 +2940,7 @@ enum Pat {
 enum Ctor {
     Int(i64),
     Bool(bool),
+    Str(String),
     Variant(usize),
     Tuple,
 }
@@ -2828,6 +2950,7 @@ fn to_pat(pattern: &typed::Pattern) -> Pat {
         typed::Pattern::Wildcard | typed::Pattern::Bind(_) => Pat::Wild,
         typed::Pattern::Int(n) => Pat::Ctor(Ctor::Int(*n), Vec::new()),
         typed::Pattern::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
+        typed::Pattern::Str(s) => Pat::Ctor(Ctor::Str(s.clone()), Vec::new()),
         typed::Pattern::Or(items) => Pat::Or(items.iter().map(to_pat).collect()),
         typed::Pattern::Tuple(items) => Pat::Ctor(Ctor::Tuple, items.iter().map(to_pat).collect()),
         typed::Pattern::Variant(v, items) => {
@@ -2942,6 +3065,7 @@ impl Coverage<'_> {
         match ctor {
             Ctor::Int(n) => n.to_string(),
             Ctor::Bool(b) => b.to_string(),
+            Ctor::Str(s) => format!("{:?}", s),
             Ctor::Tuple if fields.len() == 1 => format!("({},)", fields[0]),
             Ctor::Tuple => format!("({})", fields.join(", ")),
             Ctor::Variant(v) => {
@@ -3115,6 +3239,15 @@ fn infer_comparison(
             e.kind,
             ExprKind::Identifier(_) | ExprKind::DotAccess(..) | ExprKind::TupleIndex(..) | ExprKind::Deref(_)
         );
+        // Text compares with text, `String` or `BStr`.
+        if other.is_text() {
+            let found = infer(env, e);
+            if !(found.ty.is_text() || found.ty.is_unknown()) {
+                env.error(mismatch(other, &found.ty, e.span.clone()).note("text can only be compared with text"));
+                return error_expr(e.span.clone());
+            }
+            return found;
+        }
         if !named || !other.is_value() {
             return check_expr(env, e, other);
         }
@@ -3138,7 +3271,8 @@ fn infer_comparison(
         (l, r)
     };
     // Tuples, structs and enums are checked once, for the two together.
-    let ty = join(&l.ty, &r.ty);
+    // Text may be a `String` on one side and a `BStr` on the other.
+    let ty = if l.ty.is_text() && r.ty.is_text() { l.ty.clone() } else { join(&l.ty, &r.ty) };
     let generic = matches!(ty, Type::Param(_));
     if (ty.is_aggregate() || generic) && !(op.is_equality() && env.is_eq(&ty)) {
         let mut error = Diagnostic::error("E0224", format!("cannot compare `{}` with `{}`", ty, op))
@@ -3373,7 +3507,7 @@ fn call_fn(
         let Some(missing) = env.missing_bound(arg, bounds) else {
             continue;
         };
-        let derived = missing == "Copy" || missing == "PartialEq";
+        let derived = missing == "Copy" || missing == "PartialEq" || missing == "Clone";
         let mut error = Diagnostic::error("E0236", format!("`{}` does not implement `{}`", arg, missing))
             .primary(span.clone(), format!("needed for `{}` in `{}`", name, sig.full_name));
         error = match arg {
@@ -3529,6 +3663,21 @@ fn infer_path_call(
     expected: Option<&Type>,
     span: Span,
 ) -> typed::Expr {
+    // `String::new()`, an empty `String`.
+    if type_name.kind == "String" && item.kind == "new" {
+        if !args.is_empty() {
+            env.error(
+                Diagnostic::error("E0206", format!("`String::new` takes no arguments, but {} given", args.len()))
+                    .primary(span.clone(), "in this call"),
+            );
+            return error_expr(span);
+        }
+        return typed::Expr {
+            kind: typed::ExprKind::Concat(Vec::new()),
+            ty: Type::String,
+            span,
+        };
+    }
     let ty = env.type_by_name(&type_name.kind);
     let is_variant = match &ty {
         Some(Type::Enum(named, _)) => env.types.enums[named.id].variants.iter().any(|v| v.name == item.kind),
@@ -3603,6 +3752,11 @@ fn infer_method_call(
         Some(None) => return give_up(env, span),
         None => find_trait_method(env, &target_ty, &method.kind),
     };
+    if matches!(found, Method::Missing) {
+        if let Some(result) = builtin_method(env, receiver, place.as_ref(), &value, &target_ty, method, args, span.clone()) {
+            return result;
+        }
+    }
     let (mode, name) = match &found {
         Method::Fn(id) => {
             let sig = &env.signatures[id.0];
@@ -3704,6 +3858,95 @@ fn infer_method_call(
         ty: wanted.ret.substitute(&this),
         span,
     }
+}
+
+/// The methods that come with the language, for a receiver with no method of
+/// that name of its own: `clone` and `to_string` on any type, `len` on text,
+/// `into` on a `BStr`, and `push_str` on a `String`. `None` if `method` is
+/// none of these, so that it is reported as missing.
+#[allow(clippy::too_many_arguments)]
+fn builtin_method(
+    env: &mut TcEnv,
+    receiver: &ast::Expr,
+    place: Option<&Place>,
+    value: &typed::Expr,
+    ty: &Type,
+    method: &ast::Ident,
+    args: &[ast::Expr],
+    span: Span,
+) -> Option<typed::Expr> {
+    let name = method.kind.as_str();
+    let wanted = match (name, ty) {
+        ("clone" | "to_string", _) | ("len", Type::String | Type::BStr) | ("into", Type::BStr) => 0,
+        ("push_str", Type::String) => 1,
+        _ => return None,
+    };
+    if args.len() != wanted {
+        env.error(
+            Diagnostic::error(
+                "E0206",
+                format!("`{}` takes {}, but {} given", name, count(wanted, "argument"), args.len()),
+            )
+            .primary(span.clone(), "in this call"),
+        );
+        args.iter().for_each(|a| {
+            infer_expr(env, a);
+        });
+        return Some(error_expr(span));
+    }
+    // The receiver is only looked at, through any references.
+    let value = deref_all(value.clone());
+    let expr = |kind, ty| typed::Expr { kind, ty, span: span.clone() };
+    Some(match name {
+        "clone" => {
+            if !env.is_clone(ty) {
+                let mut error = Diagnostic::error("E0236", format!("`{}` does not implement `Clone`", ty))
+                    .primary(method.span.clone(), "cannot be cloned");
+                error = match ty {
+                    Type::Struct(named, _) | Type::Enum(named, _) => error.help(format!(
+                        "add `#derive(Clone)` before `{}`'s declaration",
+                        named.name
+                    )),
+                    Type::Param(param) => error.help(format!("add the bound `{}: Clone`", param.name)),
+                    _ => error,
+                };
+                env.error(error);
+                return Some(error_expr(span));
+            }
+            expr(typed::ExprKind::Clone(Box::new(value)), ty.clone())
+        }
+        "to_string" | "into" => {
+            if *ty == Type::Unit {
+                env.error(Diagnostic::error("E0212", "cannot convert `()` to text").primary(span.clone(), "has no value"));
+                return Some(error_expr(span));
+            }
+            expr(typed::ExprKind::Concat(vec![value]), Type::String)
+        }
+        "len" => expr(typed::ExprKind::Len(Box::new(value)), Type::Int64),
+        _ => {
+            // `push_str` changes the `String`: through a `&mut` reference,
+            // or in a place that can change.
+            match (&value.kind, place) {
+                (typed::ExprKind::Deref(r), _) if matches!(r.ty, Type::Ref(_, false)) => {
+                    env.error(
+                        Diagnostic::error("E0216", "`push_str` needs a `&mut String`")
+                            .primary(receiver.span.clone(), "this is a `&` reference")
+                            .help("make it a `&mut` reference"),
+                    );
+                    return Some(error_expr(span));
+                }
+                (typed::ExprKind::Deref(_), _) => {}
+                (_, Some(place)) => require_writable(env, place, receiver, "borrow"),
+                _ => {}
+            }
+            // A `BStr`, so that `&s` is a view the borrow checker follows.
+            let text = check_expr(env, &args[0], &Type::BStr);
+            if matches!(text.kind, typed::ExprKind::Error) {
+                return Some(error_expr(span));
+            }
+            expr(typed::ExprKind::Append(Box::new(value), Box::new(text)), Type::Unit)
+        }
+    })
 }
 
 /// Where a method call goes.

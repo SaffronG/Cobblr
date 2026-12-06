@@ -2,13 +2,21 @@
 //!
 //! `&x` and `&mut x` create loans on the place `x`. While a `&mut` loan is
 //! live, nothing else may use the place; while a `&` loan is live, it may be
-//! read but not changed, moved or borrowed as `&mut`.
+//! read but not changed, moved, borrowed as `&mut`, or dropped at the end of
+//! its block.
 //!
-//! A loan is held by the reference variables it was stored in, and by a call
-//! argument until the call returns. It is live while something holding it
-//! will still be used: borrows end at their last use, as in Rust, rather than
-//! at the end of a scope. As references cannot yet be stored in fields or
-//! returned, this only has to follow one function at a time.
+//! A loan is held by the variables it was stored in, and by a call argument
+//! until the call returns. It is live while something holding it will still
+//! be used: borrows end at their last use, as in Rust, rather than at the end
+//! of a scope. As references cannot yet be stored in fields or returned, this
+//! only has to follow one function at a time.
+//!
+//! A `BStr` view of a `String` is a loan too. A `BStr` may be stored and
+//! returned, unlike a reference, as long as it is not a view: the text of a
+//! literal lasts forever. So a value holding loans may not be stored in a
+//! tuple, struct or variant, or returned. A `BStr` parameter may be a view of
+//! the caller's, so it holds an "outside" loan, which conflicts with nothing
+//! but cannot be returned either.
 //!
 //! "Will still be used" is decided by numbering the expressions in the order
 //! they are evaluated, with two corrections: a use in another branch of the
@@ -16,7 +24,9 @@
 //! the next time around.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::typed::{Block, Bounds, Expr, ExprKind, Function, LocalId, PrintPart, Program, Stmt, Type, Types};
+use crate::typed::{
+    Block, Bounds, Expr, ExprKind, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -36,6 +46,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 /// A path element standing for following a reference: `*r` is `r` with the
 /// path `[DEREF]`, and `r.x` through it is `[DEREF, x]`.
 const DEREF: usize = usize::MAX;
+
+/// The first of the ids given to temporaries that are borrowed, which are
+/// places too: evaluating the borrow again replaces the temporary.
+const FIRST_TEMPORARY: usize = 1 << 40;
 
 #[derive(Clone, PartialEq)]
 enum Frame {
@@ -79,6 +93,9 @@ struct Loan {
     local: LocalId,
     path: Vec<usize>,
     mutable: bool,
+    /// A parameter's text, which may be a view of the caller's `String`:
+    /// nothing here can conflict with it, but it cannot be returned.
+    outside: bool,
     name: String,
     span: Span,
 }
@@ -91,9 +108,11 @@ enum Access {
     Move,
     Borrow,
     BorrowMut,
+    /// The end of the block the variable was declared in.
+    Drop,
 }
 
-/// The loans each reference variable may hold at a point.
+/// The loans each variable may hold at a point.
 type Holders = HashMap<LocalId, BTreeSet<usize>>;
 
 struct Borrows<'a> {
@@ -111,6 +130,10 @@ struct Borrows<'a> {
     holders: Holders,
     /// Loans held by the arguments of calls being evaluated.
     temporaries: Vec<usize>,
+    /// The id of each borrowed temporary, by where it is written.
+    temporary_ids: HashMap<(usize, usize), LocalId>,
+    /// Set while starting on the function's body, whose value is returned.
+    body: bool,
     errors: Vec<Diagnostic>,
     reported: HashSet<(usize, usize)>,
 }
@@ -140,13 +163,33 @@ impl<'a> Borrows<'a> {
             loans: Vec::new(),
             holders: HashMap::new(),
             temporaries: Vec::new(),
+            temporary_ids: HashMap::new(),
+            body: false,
             errors: Vec::new(),
             reported: HashSet::new(),
         }
     }
 
     fn function(&mut self, function: &Function) {
-        self.block(&function.body);
+        for (local, ty) in &function.params {
+            if ty.is_bstr_like() {
+                let name = self.names.get(local).cloned().unwrap_or_default();
+                self.loans.push(Loan {
+                    local: *local,
+                    path: Vec::new(),
+                    mutable: false,
+                    outside: true,
+                    name,
+                    span: Span::default(),
+                });
+                self.hold(*local, BTreeSet::from([self.loans.len() - 1]));
+            }
+        }
+        self.body = true;
+        let loans = self.block(&function.body);
+        if let Some(value) = &function.body.value {
+            self.no_escape(value, &loans, "returned");
+        }
     }
 
     fn point(&self, span: &Span) -> Point {
@@ -162,14 +205,51 @@ impl<'a> Borrows<'a> {
         self.next_construct
     }
 
+    /// Check a block, returning the loans its value holds. Its variables are
+    /// dropped at its end, which conflicts with the loans still live there,
+    /// including those of the value it gives.
     fn block(&mut self, block: &Block) -> BTreeSet<usize> {
+        let is_body = std::mem::take(&mut self.body);
+        let mut declared = Vec::new();
         for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let { local, ty, value, .. } => declared.push((*local, ty.clone(), value.span.clone())),
+                Stmt::LetPattern { pattern, value, .. } => {
+                    bindings(pattern, &mut |local| declared.push((local, Type::Unit, value.span.clone())))
+                }
+                _ => {}
+            }
             self.stmt(stmt);
         }
-        match &block.value {
+        let loans = match &block.value {
             Some(value) => self.expr(value, false),
             None => BTreeSet::new(),
+        };
+        // Text returned from the body that is a view is reported as that,
+        // rather than also as a variable dropped while borrowed.
+        let returned_view = is_body && block.value.as_ref().is_some_and(|v| v.ty.contains_bstr());
+        let held = if returned_view { BTreeSet::new() } else { loans.clone() };
+        self.drop_locals(&declared, &held);
+        loans
+    }
+
+    /// The end of the scope of `locals`, while `value` holds `loans`.
+    fn drop_locals(&mut self, locals: &[(LocalId, Type, Span)], loans: &BTreeSet<usize>) {
+        if locals.is_empty() {
+            return;
         }
+        self.order += 1;
+        let held = self.temporaries.len();
+        self.temporaries.extend(loans.iter().copied());
+        for (local, ty, span) in locals.iter().rev() {
+            let e = Expr {
+                kind: ExprKind::Local(*local),
+                ty: ty.clone(),
+                span: span.clone(),
+            };
+            self.access(&e, *local, &[], Access::Drop);
+        }
+        self.temporaries.truncate(held);
     }
 
     fn stmt(&mut self, stmt: &Stmt) {
@@ -178,14 +258,15 @@ impl<'a> Borrows<'a> {
                 let loans = self.expr(value, true);
                 self.hold(*local, loans);
             }
-            Stmt::LetPattern { value, .. } => {
-                self.expr(value, true);
+            Stmt::LetPattern { pattern, value, .. } => {
+                let loans = self.expr(value, true);
+                bindings(pattern, &mut |local| self.hold(local, loans.clone()));
             }
             Stmt::Assign(target, value) => {
                 let loans = self.expr(value, true);
                 self.order += 1;
                 match place(target) {
-                    // A new value for a reference variable: it holds only the new loans.
+                    // A new value for a variable: it holds only the new loans.
                     Some((local, path)) if path.is_empty() => {
                         self.access(target, local, &path, Access::Write);
                         self.hold(local, loans);
@@ -193,9 +274,11 @@ impl<'a> Borrows<'a> {
                     Some((local, path)) => {
                         self.record_use(local, &target.span);
                         self.access(target, local, &path, Access::Write);
+                        self.no_escape(value, &loans, "stored there");
                     }
                     None => {
                         self.expr(target, false);
+                        self.no_escape(value, &loans, "stored there");
                     }
                 }
             }
@@ -204,15 +287,16 @@ impl<'a> Borrows<'a> {
             }
             Stmt::Return(value) => {
                 if let Some(value) = value {
-                    self.expr(value, true);
+                    let loans = self.expr(value, true);
+                    self.no_escape(value, &loans, "returned");
                 }
             }
-            Stmt::While(cond, body) => self.loop_body(Some(cond), body),
-            Stmt::Loop(body) => self.loop_body(None, body),
+            Stmt::While(cond, body) => self.loop_body(Some(cond), body, None),
+            Stmt::Loop(body) => self.loop_body(None, body, None),
             Stmt::For(f) => {
                 self.expr(&f.start, true);
                 self.expr(&f.end, true);
-                self.loop_body(None, &f.body);
+                self.loop_body(None, &f.body, Some((f.local, f.ty.clone(), f.local_span.clone())));
             }
             Stmt::Break | Stmt::Continue => {}
         }
@@ -220,7 +304,9 @@ impl<'a> Borrows<'a> {
 
     /// Go around a loop until the loans its variables may hold stop changing.
     /// Each time round sees the same numbering, as the first pass did.
-    fn loop_body(&mut self, cond: Option<&Expr>, body: &Block) {
+    /// A `for` loop's variable is new each time round, so it is dropped at
+    /// the end of the body.
+    fn loop_body(&mut self, cond: Option<&Expr>, body: &Block, variable: Option<(LocalId, Type, Span)>) {
         let id = self.construct();
         let (order, construct) = (self.order, self.next_construct);
         self.frames.push(Frame::Loop(id));
@@ -232,7 +318,10 @@ impl<'a> Borrows<'a> {
             if let Some(cond) = cond {
                 self.expr(cond, false);
             }
-            self.block(body);
+            let loans = self.block(body);
+            if let Some(variable) = &variable {
+                self.drop_locals(std::slice::from_ref(variable), &loans);
+            }
             let next = union(seen.clone(), std::mem::take(&mut self.holders));
             if next == seen || !self.checking {
                 seen = next;
@@ -252,6 +341,10 @@ impl<'a> Borrows<'a> {
         }
     }
 
+    fn held_by(&self, local: LocalId) -> BTreeSet<usize> {
+        self.holders.get(&local).cloned().unwrap_or_default()
+    }
+
     fn record_use(&mut self, local: LocalId, span: &Span) {
         if !self.checking {
             let point = self.point(span);
@@ -260,8 +353,8 @@ impl<'a> Borrows<'a> {
     }
 
     /// Check an expression, returning the loans its value holds if it is a
-    /// reference. `consume` is whether its value is taken, which for a place
-    /// that is not `Copy` moves it.
+    /// reference or may be a view. `consume` is whether its value is taken,
+    /// which for a place that is not `Copy` moves it.
     fn expr(&mut self, e: &Expr, consume: bool) -> BTreeSet<usize> {
         self.order += 1;
         if let Some((local, path)) = place(e) {
@@ -272,53 +365,33 @@ impl<'a> Borrows<'a> {
                 Access::Read
             };
             self.access(e, local, &path, access);
-            // A reference variable passes on the loans it holds.
+            // A reference variable, or text that may be a view, passes on
+            // the loans it holds.
             return match &e.ty {
-                Type::Ref(..) if path.is_empty() => self.holders.get(&local).cloned().unwrap_or_default(),
+                Type::Ref(..) if path.is_empty() => self.held_by(local),
+                ty if ty.is_bstr_like() => self.held_by(local),
                 _ => BTreeSet::new(),
             };
         }
         let none = BTreeSet::new();
         match &e.kind {
-            ExprKind::AddressOf(inner, mutable) => {
-                let Some((local, path)) = place(inner) else {
-                    // A temporary: nothing else can reach it.
-                    self.expr(inner, false);
-                    return none;
-                };
-                self.order += 1;
-                self.record_use(local, &inner.span);
-                let access = if *mutable { Access::BorrowMut } else { Access::Borrow };
-                self.access(inner, local, &path, access);
-                let mut loans: BTreeSet<usize> = BTreeSet::new();
-                // Borrowing through a reference keeps what it borrows borrowed.
-                if path.first() == Some(&DEREF) {
-                    loans.extend(self.holders.get(&local).cloned().unwrap_or_default());
-                }
-                let name = self.name(inner);
-                self.loans.push(Loan {
-                    local,
-                    path,
-                    mutable: *mutable,
-                    name,
-                    span: e.span.clone(),
-                });
-                loans.insert(self.loans.len() - 1);
-                loans
-            }
+            ExprKind::AddressOf(inner, mutable) => self.borrow(e, inner, *mutable),
+            ExprKind::View(inner) => self.borrow(e, inner, false),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Str(_)
             | ExprKind::Local(_)
             | ExprKind::Error => none,
             ExprKind::Neg(inner) | ExprKind::Not(inner) | ExprKind::Cast(inner) => {
                 self.expr(inner, true);
                 none
             }
+            // Its loans are those of the reference followed.
             ExprKind::Deref(inner) => {
-                self.expr(inner, false);
-                none
+                let loans = self.expr(inner, false);
+                if e.ty.is_bstr_like() { loans } else { none }
             }
             ExprKind::Field(base, _) => {
                 self.expr(base, consume && !self.types.is_copy_where(&e.ty, self.bounds));
@@ -334,19 +407,51 @@ impl<'a> Borrows<'a> {
                 self.expr(r, false);
                 none
             }
-            // Arguments' loans last until the call returns.
-            ExprKind::Call(_, _, args) | ExprKind::TraitCall(_, _, _, args) => {
+            ExprKind::Concat(parts) => {
+                for part in parts {
+                    self.expr(part, false);
+                }
+                none
+            }
+            ExprKind::Clone(inner) | ExprKind::Len(inner) => {
+                self.expr(inner, false);
+                none
+            }
+            // Changes the `String` where it is, while the text added is still
+            // used: `s.push_str(&s)` would read text that growing `s` freed.
+            ExprKind::Append(target, text) => {
+                let loans = self.expr(text, false);
                 let held = self.temporaries.len();
-                for arg in args {
-                    let loans = self.expr(arg, true);
-                    self.temporaries.extend(loans);
+                self.temporaries.extend(loans);
+                self.order += 1;
+                match place(target) {
+                    Some((local, path)) => {
+                        self.record_use(local, &target.span);
+                        self.access(target, local, &path, Access::Write);
+                    }
+                    None => {
+                        self.expr(target, false);
+                    }
                 }
                 self.temporaries.truncate(held);
                 none
             }
+            // Arguments' loans last until the call returns. A generic
+            // function given text that may be a view may return it.
+            ExprKind::Call(_, type_args, args) => {
+                let generic = !type_args.is_empty();
+                self.call(e, args, generic)
+            }
+            ExprKind::TraitCall(_, _, _, args) => self.call(e, args, true),
             ExprKind::Tuple(items) | ExprKind::Struct(items) | ExprKind::Variant(_, items) => {
+                let how = match &e.kind {
+                    ExprKind::Tuple(_) => "stored in a tuple",
+                    ExprKind::Struct(_) => "stored in a struct",
+                    _ => "stored in an enum's variant",
+                };
                 for item in items {
-                    self.expr(item, true);
+                    let loans = self.expr(item, true);
+                    self.no_escape(item, &loans, how);
                 }
                 none
             }
@@ -380,18 +485,26 @@ impl<'a> Borrows<'a> {
                 loans
             }
             ExprKind::Match(m) => {
-                self.expr(&m.value, false);
+                // What a pattern binds holds what the value held.
+                let value_loans = self.expr(&m.value, false);
                 let id = self.construct();
                 let before = self.holders.clone();
                 let mut after = HashMap::new();
                 let mut loans = BTreeSet::new();
                 for (i, arm) in m.arms.iter().enumerate() {
                     self.holders = before.clone();
+                    let mut bound = Vec::new();
+                    bindings(&arm.pattern, &mut |local| bound.push((local, Type::Unit, m.value.span.clone())));
+                    for (local, ..) in &bound {
+                        self.hold(*local, value_loans.clone());
+                    }
                     self.frames.push(Frame::Branch(id, i));
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false);
                     }
-                    loans.extend(self.block(&arm.body));
+                    let arm_loans = self.block(&arm.body);
+                    self.drop_locals(&bound, &arm_loans);
+                    loans.extend(arm_loans);
                     self.frames.pop();
                     after = union(after, std::mem::take(&mut self.holders));
                 }
@@ -399,6 +512,113 @@ impl<'a> Borrows<'a> {
                 loans
             }
         }
+    }
+
+    /// `&inner`, `&mut inner`, or a `BStr` view of it: a loan on the place.
+    /// A temporary is a place of its own, which evaluating this again
+    /// replaces, as if assigning to it.
+    fn borrow(&mut self, e: &Expr, inner: &Expr, mutable: bool) -> BTreeSet<usize> {
+        let (local, path) = match place(inner) {
+            Some(found) => found,
+            None => {
+                self.expr(inner, false);
+                let next = FIRST_TEMPORARY + self.temporary_ids.len();
+                let key = (inner.span.start, inner.span.end);
+                let local = *self.temporary_ids.entry(key).or_insert(LocalId(next));
+                self.order += 1;
+                let temporary = Expr {
+                    kind: ExprKind::Local(local),
+                    ty: inner.ty.clone(),
+                    span: inner.span.clone(),
+                };
+                self.access(&temporary, local, &[], Access::Write);
+                (local, Vec::new())
+            }
+        };
+        self.order += 1;
+        self.record_use(local, &inner.span);
+        let access = if mutable { Access::BorrowMut } else { Access::Borrow };
+        self.access(inner, local, &path, access);
+        let mut loans: BTreeSet<usize> = BTreeSet::new();
+        // Borrowing through a reference keeps what it borrows borrowed, and
+        // so does borrowing text that may be a view.
+        if path.first() == Some(&DEREF) || inner.ty.is_bstr_like() {
+            loans.extend(self.held_by(local));
+        }
+        // The same borrow, met again around a loop, is the same loan, so that
+        // what variables hold stops changing.
+        let same = self.loans.iter().position(|l| {
+            !l.outside && l.local == local && l.path == path && l.mutable == mutable && l.span == e.span
+        });
+        let id = match same {
+            Some(id) => id,
+            None => {
+                let name = self.name(inner);
+                self.loans.push(Loan {
+                    local,
+                    path,
+                    mutable,
+                    outside: false,
+                    name,
+                    span: e.span.clone(),
+                });
+                self.loans.len() - 1
+            }
+        };
+        loans.insert(id);
+        loans
+    }
+
+    /// A call. Its arguments' loans last until it returns. When `generic`,
+    /// what it returns may be text it was given, so it holds their loans.
+    fn call(&mut self, e: &Expr, args: &[Expr], generic: bool) -> BTreeSet<usize> {
+        let held = self.temporaries.len();
+        let mut given = BTreeSet::new();
+        for arg in args {
+            let loans = self.expr(arg, true);
+            if arg.ty.is_bstr_like() {
+                given.extend(loans.iter().copied());
+            }
+            self.temporaries.extend(loans);
+        }
+        self.temporaries.truncate(held);
+        if !generic || !e.ty.contains_bstr() {
+            return BTreeSet::new();
+        }
+        if e.ty.is_bstr_like() {
+            return given;
+        }
+        // Text it was given could be kept in what it returns.
+        self.no_escape(e, &given, "kept in what it returns");
+        BTreeSet::new()
+    }
+
+    /// Report text that may be a view of a `String`, or a reference, being
+    /// stored or returned: `how` says which.
+    fn no_escape(&mut self, e: &Expr, loans: &BTreeSet<usize>, how: &str) {
+        if !self.checking || loans.is_empty() || !e.ty.contains_bstr() {
+            return;
+        }
+        if !self.reported.insert((e.span.start, e.span.end)) {
+            return;
+        }
+        let loan = &self.loans[*loans.iter().next().expect("not empty")];
+        let mut error = Diagnostic::error("E0239", format!("a view of a `String` cannot be {}", how))
+            .primary(e.span.clone(), "this text may be a view");
+        error = if loan.outside {
+            error.note(format!(
+                "it comes from the parameter `{}`, which may be a view of the caller's `String`",
+                loan.name
+            ))
+        } else {
+            error.secondary(loan.span.clone(), format!("a view of `{}`", loan.name))
+        };
+        error = error.help(if how == "returned" {
+            "return a `String` instead, made with `.to_string()`"
+        } else {
+            "store a `String` instead, made with `.to_string()`"
+        });
+        self.errors.push(error);
     }
 
     /// Check one use of a place against the loans that are live there.
@@ -417,13 +637,17 @@ impl<'a> Borrows<'a> {
                 live.extend(loans.iter().map(|&loan| (loan, Some(later.clone()))));
             }
         }
+        // Holders are in no particular order: report the use that comes
+        // first, so that the same program always gets the same message.
+        live.sort_by_key(|(loan, later)| (later.as_ref().map_or(0, |p| p.order + 1), *loan));
         let conflict = live.into_iter().find(|(id, _)| {
             let loan = &self.loans[*id];
-            loan.local == local
+            !loan.outside
+                && loan.local == local
                 && overlaps(&loan.path, path)
                 && match access {
                     Access::Read | Access::Borrow => loan.mutable,
-                    Access::Write | Access::Move | Access::BorrowMut => true,
+                    Access::Write | Access::Move | Access::BorrowMut | Access::Drop => true,
                 }
         });
         if let Some((id, later)) = conflict {
@@ -445,23 +669,39 @@ impl<'a> Borrows<'a> {
         if !self.reported.insert((e.span.start, e.span.end)) {
             return;
         }
-        let name = self.name(e);
+        let temporary = matches!(e.kind, ExprKind::Local(id) if id.0 >= FIRST_TEMPORARY);
+        let name = if temporary { "this temporary value".to_string() } else { format!("`{}`", self.name(e)) };
         let loan = &self.loans[loan];
         let kind = if loan.mutable { "mutably " } else { "" };
         let message = match access {
-            Access::Read => format!("cannot use `{}` while it is mutably borrowed", name),
-            Access::Write => format!("cannot change `{}` while it is borrowed", name),
-            Access::Move => format!("cannot move `{}` while it is borrowed", name),
-            Access::Borrow => format!("cannot borrow `{}` while it is mutably borrowed", name),
-            Access::BorrowMut => format!("cannot borrow `{}` as mutable while it is borrowed", name),
+            Access::Read => format!("cannot use {} while it is mutably borrowed", name),
+            Access::Write if temporary => {
+                "a temporary value is replaced while still borrowed, the next time round".to_string()
+            }
+            Access::Write => format!("cannot change {} while it is borrowed", name),
+            Access::Move => format!("cannot move {} while it is borrowed", name),
+            Access::Borrow => format!("cannot borrow {} while it is mutably borrowed", name),
+            Access::BorrowMut => format!("cannot borrow {} as mutable while it is borrowed", name),
+            Access::Drop => format!("{} does not live long enough", name),
         };
-        let mut error = Diagnostic::error("E0232", message)
-            .primary(e.span.clone(), "here")
-            .secondary(loan.span.clone(), format!("`{}` is {}borrowed here", loan.name, kind));
+        let loan_name = if temporary { "the temporary value".to_string() } else { format!("`{}`", loan.name) };
+        let mut error = Diagnostic::error("E0232", message);
+        error = match access {
+            Access::Drop => error
+                .primary(e.span.clone(), "declared here, and dropped at the end of its block")
+                .secondary(loan.span.clone(), format!("{} is {}borrowed here", loan_name, kind)),
+            _ => error
+                .primary(e.span.clone(), "here")
+                .secondary(loan.span.clone(), format!("{} is {}borrowed here", loan_name, kind)),
+        };
         error = match later {
             Some(later) => error.secondary(later.span, "and the borrow is used later here"),
+            None if access == Access::Drop => error.note("the borrow is still held when the block ends"),
             None => error.note("the borrow lasts until the call it is passed to returns"),
         };
+        if temporary {
+            error = error.help("store the value in a variable first, so it lasts");
+        }
         self.errors.push(error);
     }
 
@@ -502,5 +742,16 @@ fn place(e: &Expr) -> Option<(LocalId, Vec<usize>)> {
             Some((local, path))
         }
         _ => None,
+    }
+}
+
+/// The names a pattern binds.
+fn bindings(pattern: &Pattern, found: &mut impl FnMut(LocalId)) {
+    match pattern {
+        Pattern::Bind(local) => found(*local),
+        Pattern::Tuple(items) | Pattern::Variant(_, items) | Pattern::Or(items) => {
+            items.iter().for_each(|p| bindings(p, found))
+        }
+        Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
     }
 }

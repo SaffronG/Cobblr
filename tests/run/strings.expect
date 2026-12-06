@@ -1,0 +1,36 @@
+exit: 0
+--- stdout
+hi there 8
+tab	and "quotes"
+n = 42, half = 0.5, true
+Hello, Ann!
+red/green/blue
+[abc] [def] [] 0
+12(1, 2)
+true true true
+true true true
+abc!!
+Hello, Bob!
+Bob Smith-suffix 16
+0,1,2,3,4,
+Person { name: "Ann", age: 30 }
+true ("Ann", 1)
+Some("a \"quoted\"\nline")
+Cy 70
+circle of size 2.5
+a plain shape of size 1
+(Shape::Named("a", 1), Shape::Named("b", 2))
+Some("longer")
+Some("tiny")
+None
+Ok(3)
+Err("not a number: lots")
+still here
+item 0
+item 2
+("twice", "twice")
+said yes
+1
+x
+--- stderr
+

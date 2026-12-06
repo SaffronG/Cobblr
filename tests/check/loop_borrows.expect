@@ -1,0 +1,15 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0232]: `i` does not live long enough
+ --> loop_borrows.cblr:5:9
+  |
+5 |     for i in 0..3 {
+  |         ^ declared here, and dropped at the end of its block
+6 |         let now = &i;
+  |                   -- `i` is borrowed here
+7 |         println("{}", *last);
+  |                       ----- and the borrow is used later here
+
+1 error in loop_borrows.cblr

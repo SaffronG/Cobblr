@@ -3,8 +3,29 @@
 //! Every expression becomes a string naming its LLVM value: a constant, a
 //! temporary such as `%t4`, empty for unit, or `poison` if it is never reached.
 //! Tuples, structs and enums are LLVM struct values; see `layout` for their
-//! shapes. Printing and comparing them call helper functions, generated once
-//! per type the first time they are needed.
+//! shapes. Printing, comparing, cloning and dropping them call helper
+//! functions, generated once per type the first time they are needed.
+//!
+//! # Ownership
+//!
+//! A value that owns memory, such as a `String` or a struct holding one, is
+//! freed ("dropped") when its owner is done with it. Every variable of such a
+//! type lives in a stack slot. Moving a value out of a variable, or out of a
+//! field of one, writes zeros in its place; the all-zero value of every type
+//! owns nothing, so dropping it does nothing. At the end of a block each of
+//! its variables is dropped, whatever was moved out of it, and dropping
+//! leaves zeros behind, so dropping again is harmless. That handles moves on
+//! some paths and not others, and moves of single fields, without tracking
+//! them; LLVM removes most of the extra stores.
+//!
+//! An expression is one of three kinds (see `Kind`): a place rooted at a
+//! variable, which is moved out of when taken and only read when looked at;
+//! something reached through a reference, which is only ever read; or a new
+//! value, which belongs to what takes it. A new value that is only looked at,
+//! such as `f()` in `print("{}", f())`, is a temporary, dropped at the end of
+//! the statement. A temporary that is borrowed lasts until the function
+//! returns or the borrow is evaluated again, which the borrow checker allows
+//! only once no use of the old borrow remains.
 
 use crate::diagnostics::line_column;
 use crate::layout::Layout;
@@ -18,13 +39,21 @@ use std::fmt::Write;
 /// The value of code that is never reached.
 const POISON: &str = "poison";
 
+/// Where printing goes: no `String`, so stdout.
+const STDOUT: &str = "null";
+
 /// Functions defined in runtime/cobblr_rt.c.
 const RUNTIME: &str = "\
-declare void @cobblr_print_text(ptr, i64)
-declare void @cobblr_print_int(i64)
-declare void @cobblr_print_bool(i1 zeroext)
-declare void @cobblr_print_float(double)
-declare void @cobblr_print_f32(float)
+declare void @cobblr_write_text(ptr, ptr, i64)
+declare void @cobblr_write_quoted(ptr, ptr, i64)
+declare void @cobblr_write_int(ptr, i64)
+declare void @cobblr_write_bool(ptr, i1 zeroext)
+declare void @cobblr_write_float(ptr, double)
+declare void @cobblr_write_f32(ptr, float)
+declare void @cobblr_string_drop(ptr)
+declare void @cobblr_string_from(ptr, ptr, i64)
+declare i32 @cobblr_text_compare(ptr, i64, ptr, i64)
+declare void @cobblr_exit()
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
 
@@ -65,7 +94,7 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
     out += &functions;
     out += &codegen.helpers;
     out += &format!(
-        "; The C entry point.\ndefine i32 @main() {{\n  call void {main}()\n  ret i32 0\n}}\n"
+        "; The C entry point.\ndefine i32 @main() {{\n  call void {main}()\n  call void @cobblr_exit()\n  ret i32 0\n}}\n"
     );
     out
 }
@@ -78,7 +107,8 @@ struct Codegen<'a> {
     constants: String,
     /// Names of the string constants emitted so far, by content.
     interned: HashMap<Vec<u8>, String>,
-    /// Functions that print or compare a type, and their names by kind and type.
+    /// Functions that print, compare, clone or drop a type, and their names
+    /// by kind and type.
     helpers: String,
     helper_names: HashMap<String, String>,
     /// The function being emitted.
@@ -98,6 +128,12 @@ struct FnState {
     /// The loops being emitted, innermost last.
     loops: Vec<LoopLabels>,
     ret: Type,
+    /// For each block being emitted, outermost first, the slots of its
+    /// variables that must be dropped at its end. The first is the
+    /// function's own: its parameters, and temporaries that are borrowed.
+    scopes: Vec<Vec<(Type, String)>>,
+    /// Temporaries to drop at the end of the statement being emitted.
+    temps: Vec<(Type, String)>,
 }
 
 impl FnState {
@@ -110,6 +146,8 @@ impl FnState {
             label: "entry".to_string(),
             loops: Vec::new(),
             ret,
+            scopes: Vec::new(),
+            temps: Vec::new(),
         }
     }
 }
@@ -118,18 +156,47 @@ impl FnState {
 enum Storage {
     /// An immutable local is just its value.
     Value(String),
-    /// A mutable one is a stack slot, which LLVM turns back into a value.
+    /// A mutable one, or one that owns memory, is a stack slot, which LLVM
+    /// turns back into a value.
     Slot(String),
 }
 
 struct LoopLabels {
     on_continue: String,
     on_break: String,
+    /// How many scopes and temporaries were open outside the loop: leaving
+    /// it drops the rest.
+    scopes: usize,
+    temps: usize,
+}
+
+/// What an expression's value is, for ownership. See the module comment.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// A variable, or a field of one however deep.
+    Place,
+    /// What a reference points to, or a field of it.
+    Borrowed,
+    /// A new value.
+    Owned,
+}
+
+fn kind(e: &Expr) -> Kind {
+    match &e.kind {
+        ExprKind::Local(_) => Kind::Place,
+        ExprKind::Deref(_) => Kind::Borrowed,
+        ExprKind::Field(base, _) => match kind(base) {
+            Kind::Owned => Kind::Owned,
+            other => other,
+        },
+        _ => Kind::Owned,
+    }
 }
 
 impl<'a> Codegen<'a> {
     fn function(&mut self, function: &Function) -> String {
         self.f = FnState::new(function.ret.clone());
+        self.f.scopes.push(Vec::new());
 
         let mut params = Vec::new();
         for (id, ty) in &function.params {
@@ -140,9 +207,12 @@ impl<'a> Codegen<'a> {
             }
             let value = format!("%p{}", id.0);
             params.push(format!("{} {}", self.ty(ty), value));
-            self.f.locals.insert(*id, Storage::Value(value));
+            // The function owns what it is given, and drops it at the end.
+            self.declare(*id, ty, false, value);
         }
         let value = self.block(&function.body);
+        self.drop_temps_from(0);
+        self.drop_scopes_from(0);
         self.ret(&value);
 
         format!(
@@ -159,8 +229,14 @@ impl<'a> Codegen<'a> {
         self.layout.llvm(ty)
     }
 
-    /// Emit a block and return its value, as for `expr`.
+    fn needs_drop(&self, ty: &Type) -> bool {
+        self.program.types.needs_drop(ty)
+    }
+
+    /// Emit a block and return its value, as for `expr`. Its variables are
+    /// dropped at its end, after its value is taken.
     fn block(&mut self, block: &Block) -> String {
+        self.f.scopes.push(Vec::new());
         for stmt in &block.stmts {
             self.stmt(stmt);
         }
@@ -168,6 +244,10 @@ impl<'a> Codegen<'a> {
             Some(e) => self.expr(e),
             None => String::new(),
         };
+        let scope = self.f.scopes.pop().unwrap_or_default();
+        for (ty, slot) in scope.iter().rev() {
+            self.drop_at(ty, slot);
+        }
         if block.ty == Type::Never {
             return POISON.to_string();
         }
@@ -175,6 +255,7 @@ impl<'a> Codegen<'a> {
     }
 
     fn stmt(&mut self, stmt: &Stmt) {
+        let mark = self.f.temps.len();
         match stmt {
             Stmt::Let {
                 local,
@@ -189,20 +270,20 @@ impl<'a> Codegen<'a> {
                 pattern,
                 mutable,
                 value,
-            } => {
-                let ty = value.ty.clone();
-                let value = self.expr(value);
-                self.bind_all(pattern, &ty, &value, *mutable);
-            }
+            } => self.let_pattern(pattern, *mutable, value),
             Stmt::Assign(target, value) => self.assign_place(target, value),
             Stmt::Expr(e) => {
-                self.expr(e);
+                // A value no one takes is dropped.
+                let value = self.expr(e);
+                self.temporary(&e.ty, &value);
             }
             Stmt::Return(value) => {
                 let value = match value {
                     Some(e) => self.expr(e),
                     None => String::new(),
                 };
+                self.drop_temps_from(0);
+                self.drop_scopes_from(0);
                 self.ret(&value);
                 self.unreachable();
             }
@@ -215,7 +296,7 @@ impl<'a> Codegen<'a> {
                 );
                 self.jump(&head);
                 self.start(&head);
-                let cond = self.expr(cond);
+                let cond = self.condition(cond);
                 self.branch(&cond, &start, &end);
                 self.start(&start);
                 self.loop_body(body, &head, &end);
@@ -232,27 +313,53 @@ impl<'a> Codegen<'a> {
                 self.start(&end);
             }
             Stmt::For(f) => self.for_loop(f),
-            Stmt::Break => {
-                if let Some(to) = self.f.loops.last().map(|l| l.on_break.clone()) {
-                    self.jump(&to);
-                    self.unreachable();
-                }
+            Stmt::Break | Stmt::Continue => {
+                let Some(target) = self.f.loops.last() else {
+                    return;
+                };
+                let to = match stmt {
+                    Stmt::Break => target.on_break.clone(),
+                    _ => target.on_continue.clone(),
+                };
+                let (scopes, temps) = (target.scopes, target.temps);
+                self.drop_temps_from(temps);
+                self.drop_scopes_from(scopes);
+                self.jump(&to);
+                self.unreachable();
             }
-            Stmt::Continue => {
-                if let Some(to) = self.f.loops.last().map(|l| l.on_continue.clone()) {
-                    self.jump(&to);
-                    self.unreachable();
-                }
-            }
+        }
+        // Temporaries of a statement that never finishes are dropped where
+        // it leaves; emitting the drops again after that is harmless.
+        let pending = self.f.temps.split_off(mark.min(self.f.temps.len()));
+        for (ty, slot) in pending.iter().rev() {
+            self.drop_at(ty, slot);
         }
     }
 
+    /// A condition, whose temporaries are dropped before branching on it.
+    fn condition(&mut self, cond: &Expr) -> String {
+        let mark = self.f.temps.len();
+        let value = self.expr(cond);
+        let pending = self.f.temps.split_off(mark);
+        for (ty, slot) in pending.iter().rev() {
+            self.drop_at(ty, slot);
+        }
+        value
+    }
+
     /// Give a local its value: the value itself, or a stack slot holding it if
-    /// it can change.
+    /// it can change or owns memory. One that owns memory is dropped at the
+    /// end of the block.
     fn declare(&mut self, local: LocalId, ty: &Type, mutable: bool, value: String) {
-        let storage = if mutable && ty.is_value() {
+        let owns = self.needs_drop(ty);
+        let storage = if (mutable || owns) && ty.is_value() {
             let slot = self.slot(ty);
             self.store(ty, &value, &slot);
+            if owns {
+                if let Some(scope) = self.f.scopes.last_mut() {
+                    scope.push((ty.clone(), slot.clone()));
+                }
+            }
             Storage::Slot(slot)
         } else {
             Storage::Value(value)
@@ -260,7 +367,8 @@ impl<'a> Codegen<'a> {
         self.f.locals.insert(local, storage);
     }
 
-    /// `x = value`, `x.a.b = value` or `*r = value`: store at the place's address.
+    /// `x = value`, `x.a.b = value` or `*r = value`: drop what is there,
+    /// then store at the place's address.
     fn assign_place(&mut self, target: &Expr, value: &Expr) {
         let ty = value.ty.clone();
         let value = self.expr(value);
@@ -269,7 +377,26 @@ impl<'a> Codegen<'a> {
             return;
         }
         let address = self.address(target);
+        self.drop_at(&ty, &address);
         self.store(&ty, &value, &address);
+    }
+
+    /// `let (a, (b, _)) = value;`. Taking parts of a value that owns
+    /// memory takes the value, and the parts not named are dropped.
+    fn let_pattern(&mut self, pattern: &Pattern, mutable: bool, value: &Expr) {
+        let ty = value.ty.clone();
+        let takes = self.needs_drop(&ty) && (kind(value) == Kind::Owned || self.binds_moved(pattern, &ty));
+        if !takes {
+            let value = self.read(value);
+            self.bind_all(pattern, &ty, &value, mutable);
+            return;
+        }
+        let whole = self.expr(value);
+        let slot = self.slot(&ty);
+        self.store(&ty, &whole, &slot);
+        self.bind_all(pattern, &ty, &whole, mutable);
+        self.take_bindings(pattern, &ty, &slot);
+        self.drop_at(&ty, &slot);
     }
 
     /// A pointer to a place: a mutable local's stack slot, a field within it,
@@ -283,7 +410,7 @@ impl<'a> Codegen<'a> {
                     return slot;
                 }
             }
-            ExprKind::Field(base, index) => {
+            ExprKind::Field(base, index) if kind(base) != Kind::Owned => {
                 let base_address = self.address(base);
                 let llvm = self.ty(&base.ty);
                 return self.assign(&format!(
@@ -293,7 +420,11 @@ impl<'a> Codegen<'a> {
             ExprKind::Deref(reference) => return self.expr(reference),
             _ => {}
         }
-        let value = self.expr(e);
+        if kind(e) == Kind::Owned {
+            let value = self.expr(e);
+            return self.hold_temporary(&e.ty, &value);
+        }
+        let value = self.read(e);
         let slot = self.slot(&e.ty);
         if e.ty.is_value() {
             self.store(&e.ty, &value, &slot);
@@ -301,10 +432,57 @@ impl<'a> Codegen<'a> {
         slot
     }
 
+    /// Keep a new value that is borrowed in a slot of its own, until the
+    /// function returns or this code runs again, which drops the value before.
+    fn hold_temporary(&mut self, ty: &Type, value: &str) -> String {
+        let slot = self.slot(ty);
+        if !ty.is_value() {
+            return slot;
+        }
+        if self.needs_drop(ty) {
+            self.drop_at(ty, &slot);
+            self.f.scopes[0].push((ty.clone(), slot.clone()));
+        }
+        self.store(ty, value, &slot);
+        slot
+    }
+
+    /// A new value no one takes: dropped at the end of the statement.
+    fn temporary(&mut self, ty: &Type, value: &str) {
+        if !self.needs_drop(ty) || value == POISON {
+            return;
+        }
+        let slot = self.slot(ty);
+        self.store(ty, value, &slot);
+        self.f.temps.push((ty.clone(), slot));
+    }
+
+    /// Drop each temporary from `mark` on, without forgetting them: this is
+    /// for leaving early, when the code after still drops them.
+    fn drop_temps_from(&mut self, mark: usize) {
+        let pending: Vec<(Type, String)> = self.f.temps[mark.min(self.f.temps.len())..].to_vec();
+        for (ty, slot) in pending.iter().rev() {
+            self.drop_at(ty, slot);
+        }
+    }
+
+    /// Drop the variables of each scope from `depth` on, innermost first,
+    /// for leaving them early.
+    fn drop_scopes_from(&mut self, depth: usize) {
+        let scopes: Vec<Vec<(Type, String)>> = self.f.scopes[depth.min(self.f.scopes.len())..].to_vec();
+        for scope in scopes.iter().rev() {
+            for (ty, slot) in scope.iter().rev() {
+                self.drop_at(ty, slot);
+            }
+        }
+    }
+
     fn loop_body(&mut self, body: &Block, on_continue: &str, on_break: &str) {
         self.f.loops.push(LoopLabels {
             on_continue: on_continue.to_string(),
             on_break: on_break.to_string(),
+            scopes: self.f.scopes.len(),
+            temps: self.f.temps.len(),
         });
         self.block(body);
         self.f.loops.pop();
@@ -360,7 +538,7 @@ impl<'a> Codegen<'a> {
             format!("else{id}"),
             format!("endif{id}"),
         );
-        let cond = self.expr(&s.cond);
+        let cond = self.condition(&s.cond);
         let otherwise = if s.else_block.is_some() {
             &else_label
         } else {
@@ -398,22 +576,45 @@ impl<'a> Codegen<'a> {
     /// Try the arms in order: test the pattern, then the guard, and on failure
     /// go on to the next arm. LLVM turns a chain of equality tests into a
     /// `switch` when that is better.
+    ///
+    /// If an arm takes parts of a value that owns memory, the match takes
+    /// the value into a slot of its own. An arm that matches takes the parts
+    /// it names, once its guard has passed, and the rest is dropped after.
     fn match_expr(&mut self, m: &Match, ty: &Type) -> String {
-        let value = self.expr(&m.value);
+        let value_ty = m.value.ty.clone();
+        let takes = self.needs_drop(&value_ty)
+            && (kind(&m.value) == Kind::Owned || m.arms.iter().any(|a| self.binds_moved(&a.pattern, &value_ty)));
+        let (value, whole) = if takes {
+            let value = self.expr(&m.value);
+            let slot = self.slot(&value_ty);
+            self.store(&value_ty, &value, &slot);
+            self.f.scopes.push(vec![(value_ty.clone(), slot.clone())]);
+            (value, Some(slot))
+        } else {
+            (self.read(&m.value), None)
+        };
         self.f.locals.insert(m.local, Storage::Value(value.clone()));
         let id = self.fresh();
         let end = format!("endmatch{id}");
         let mut incoming = Vec::new();
         for (i, arm) in m.arms.iter().enumerate() {
             let next = format!("arm{id}.{}", i + 1);
-            self.test_pattern(&arm.pattern, &m.value.ty, &value, &next);
+            self.test_pattern(&arm.pattern, &value_ty, &value, &next);
             if let Some(guard) = &arm.guard {
-                let passed = self.expr(guard);
+                let passed = self.condition(guard);
                 let body = format!("body{id}.{i}");
                 self.branch(&passed, &body, &next);
                 self.start(&body);
             }
+            self.f.scopes.push(Vec::new());
+            if let Some(slot) = &whole {
+                self.take_bindings(&arm.pattern, &value_ty, slot);
+            }
             let value = self.block(&arm.body);
+            let scope = self.f.scopes.pop().unwrap_or_default();
+            for (ty, slot) in scope.iter().rev() {
+                self.drop_at(ty, slot);
+            }
             incoming.push(format!("[ {value}, %{} ]", self.f.label));
             self.jump(&end);
             self.start(&next);
@@ -422,10 +623,83 @@ impl<'a> Codegen<'a> {
         self.line("unreachable");
 
         self.start(&end);
-        if ty.is_value() {
+        let result = if ty.is_value() {
             self.assign(&format!("phi {} {}", self.ty(ty), incoming.join(", ")))
         } else {
             String::new()
+        };
+        if whole.is_some() {
+            let scope = self.f.scopes.pop().unwrap_or_default();
+            for (ty, slot) in scope.iter().rev() {
+                self.drop_at(ty, slot);
+            }
+        }
+        result
+    }
+
+    /// Whether a pattern binds by name a part of the value that is not
+    /// `Copy`, which takes that part. As the move checker decides.
+    fn binds_moved(&self, pattern: &Pattern, ty: &Type) -> bool {
+        let types = &self.program.types;
+        match pattern {
+            Pattern::Bind(_) => !types.is_copy(ty),
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => false,
+            Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
+            Pattern::Tuple(items) => {
+                let fields = types.fields(ty);
+                items.iter().zip(&fields).any(|(p, t)| self.binds_moved(p, t))
+            }
+            Pattern::Variant(v, items) => match ty {
+                Type::Enum(named, args) => {
+                    let fields = types.variant_fields(named, args, *v);
+                    items.iter().zip(&fields).any(|(p, t)| self.binds_moved(p, t))
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// The names of a pattern that own memory take their parts of the value
+    /// at `address`: they get slots of their own, dropped with the scope,
+    /// and zeros are left where the parts were.
+    fn take_bindings(&mut self, pattern: &Pattern, ty: &Type, address: &str) {
+        match pattern {
+            Pattern::Bind(local) if self.needs_drop(ty) => {
+                if let Some(Storage::Value(value)) = self.f.locals.get(local).cloned() {
+                    self.declare(*local, ty, false, value);
+                }
+                self.zero(ty, address);
+            }
+            Pattern::Tuple(items) => {
+                let fields = self.program.types.fields(ty);
+                let llvm = self.ty(ty);
+                for (i, (item, field_ty)) in items.iter().zip(&fields).enumerate() {
+                    if self.needs_drop(field_ty) {
+                        let field = self.assign(&format!(
+                            "getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 {i}"
+                        ));
+                        self.take_bindings(item, field_ty, &field);
+                    }
+                }
+            }
+            Pattern::Variant(variant, items) => {
+                let (named, args) = enum_of(ty);
+                let variant_ty = self.layout.variant(named, args, *variant);
+                let llvm = self.ty(ty);
+                let payload = self.assign(&format!(
+                    "getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"
+                ));
+                let fields = self.variant_types(ty, *variant);
+                for (i, (item, field_ty)) in items.iter().zip(&fields).enumerate() {
+                    if self.needs_drop(field_ty) {
+                        let field = self.assign(&format!(
+                            "getelementptr inbounds {variant_ty}, ptr {payload}, i32 0, i32 {i}"
+                        ));
+                        self.take_bindings(item, field_ty, &field);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -449,6 +723,11 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.assign(&format!("xor i1 {value}, true"))
                 };
+                self.continue_if(&matched, fail);
+            }
+            Pattern::Str(text) => {
+                let literal = self.str_constant(text);
+                let matched = self.compare_text(CompareOp::Equal, ty, value, &Type::BStr, &literal);
                 self.continue_if(&matched, fail);
             }
             Pattern::Tuple(items) => {
@@ -562,11 +841,16 @@ impl<'a> Codegen<'a> {
         self.line(&format!("br i1 {cond}, label %{yes}, label %{no}"));
     }
 
+    /// A stack slot. One for a type that owns memory starts as zeros, which
+    /// own nothing, so that dropping it before anything is stored is harmless.
     fn slot(&mut self, ty: &Type) -> String {
         let slot = format!("%s{}", self.fresh());
         // A unit gets an empty struct, which can be pointed to.
         let llvm = self.layout.member(ty);
         let _ = writeln!(self.f.allocas, "  {slot} = alloca {llvm}");
+        if self.needs_drop(ty) {
+            let _ = writeln!(self.f.allocas, "  store {llvm} zeroinitializer, ptr {slot}");
+        }
         slot
     }
 
@@ -574,12 +858,36 @@ impl<'a> Codegen<'a> {
         self.line(&format!("store {} {value}, ptr {slot}", self.ty(ty)));
     }
 
-    /// Emit an expression and return its LLVM value, which is empty for unit and
-    /// poison if it is never reached.
+    /// Leave zeros at an address, which own nothing.
+    fn zero(&mut self, ty: &Type, address: &str) {
+        let llvm = self.ty(ty);
+        self.line(&format!("store {llvm} zeroinitializer, ptr {address}"));
+    }
+
+    /// Emit an expression whose value is taken, and return its LLVM value,
+    /// which is empty for unit and poison if it is never reached. Taking a
+    /// place that owns memory moves out of it.
     fn expr(&mut self, expr: &Expr) -> String {
         let value = self.expr_value(expr);
         if expr.ty == Type::Never {
             return POISON.to_string();
+        }
+        if kind(expr) == Kind::Place && self.needs_drop(&expr.ty) {
+            let address = self.address(expr);
+            self.zero(&expr.ty, &address);
+        }
+        value
+    }
+
+    /// Emit an expression that is only looked at. A new value that owns
+    /// memory is dropped at the end of the statement.
+    fn read(&mut self, expr: &Expr) -> String {
+        let value = self.expr_value(expr);
+        if expr.ty == Type::Never {
+            return POISON.to_string();
+        }
+        if kind(expr) == Kind::Owned {
+            self.temporary(&expr.ty, &value);
         }
         value
     }
@@ -593,6 +901,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Float(f) => format!("0x{:016X}", f.to_bits()),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Unit => String::new(),
+            ExprKind::Str(text) => self.str_constant(text),
             ExprKind::Local(id) => match self.f.locals[id].clone() {
                 Storage::Value(value) => value,
                 Storage::Slot(slot) => self.assign(&format!("load {ty}, ptr {slot}")),
@@ -607,10 +916,14 @@ impl<'a> Codegen<'a> {
             ExprKind::If(s) => self.if_else(s, &expr.ty),
             ExprKind::Match(m) => self.match_expr(m, &expr.ty),
             ExprKind::Compare(op, l, r) => {
+                let (l_ty, r_ty) = (l.ty.clone(), r.ty.clone());
+                let l = self.read(l);
+                let r = self.read(r);
+                if l_ty.is_text() || r_ty.is_text() {
+                    return self.compare_text(*op, &l_ty, &l, &r_ty, &r);
+                }
                 // If one side is never reached, the other has the type.
-                let operand = if l.ty == Type::Never { &r.ty } else { &l.ty }.clone();
-                let l = self.expr(l);
-                let r = self.expr(r);
+                let operand = if l_ty == Type::Never { r_ty } else { l_ty };
                 self.compare(*op, &operand, &l, &r)
             }
             ExprKind::Neg(inner) => {
@@ -705,13 +1018,38 @@ impl<'a> Codegen<'a> {
                     String::new()
                 }
             }
-            ExprKind::Field(inner, index) => {
+            // A field of a new value: what is left of the value is dropped.
+            ExprKind::Field(inner, index) if kind(inner) == Kind::Owned => {
                 let value = self.expr(inner);
+                let field = self.field(&inner.ty, &value, *index);
+                if self.needs_drop(&inner.ty) {
+                    let rest = if self.needs_drop(&expr.ty) {
+                        let llvm = self.ty(&inner.ty);
+                        let member = self.layout.member(&expr.ty);
+                        self.assign(&format!("insertvalue {llvm} {value}, {member} zeroinitializer, {index}"))
+                    } else {
+                        value
+                    };
+                    self.temporary(&inner.ty, &rest);
+                }
+                field
+            }
+            ExprKind::Field(inner, index) => {
+                let value = self.read(inner);
                 self.field(&inner.ty, &value, *index)
             }
             ExprKind::Let(local, value, body) => {
+                let value_ty = value.ty.clone();
                 let value = self.expr(value);
-                self.f.locals.insert(*local, Storage::Value(value));
+                if self.needs_drop(&value_ty) {
+                    // Taken by the body; dropped after it, if it is not.
+                    let slot = self.slot(&value_ty);
+                    self.store(&value_ty, &value, &slot);
+                    self.f.temps.push((value_ty, slot.clone()));
+                    self.f.locals.insert(*local, Storage::Slot(slot));
+                } else {
+                    self.f.locals.insert(*local, Storage::Value(value));
+                }
                 self.expr(body)
             }
             ExprKind::Print(parts) => {
@@ -719,21 +1057,59 @@ impl<'a> Codegen<'a> {
                 let values: Vec<(Type, String)> = parts
                     .iter()
                     .filter_map(|p| match p {
-                        PrintPart::Value(e) => Some((e.ty.clone(), self.expr(e))),
+                        PrintPart::Value(e) => Some((e.ty.clone(), self.read(e))),
                         PrintPart::Text(_) => None,
                     })
                     .collect();
                 let mut values = values.into_iter();
                 for part in parts {
                     match part {
-                        PrintPart::Text(text) => self.print_text(text),
+                        PrintPart::Text(text) => self.write_text(text, STDOUT),
                         PrintPart::Value(_) => {
                             if let Some((ty, value)) = values.next() {
-                                self.print_value(&ty, &value);
+                                self.write_value(&ty, &value, STDOUT, false);
                             }
                         }
                     }
                 }
+                String::new()
+            }
+            // Written into a new `String`, the way `print` writes.
+            ExprKind::Concat(parts) => {
+                let values: Vec<(Type, String)> = parts.iter().map(|p| (p.ty.clone(), self.read(p))).collect();
+                let slot = self.slot(&Type::String);
+                self.zero(&Type::String, &slot);
+                for (part_ty, value) in values {
+                    self.write_value(&part_ty, &value, &slot, false);
+                }
+                self.assign(&format!("load {ty}, ptr {slot}"))
+            }
+            ExprKind::View(inner) => {
+                let string = if kind(inner) == Kind::Owned {
+                    let value = self.expr(inner);
+                    self.hold_temporary(&inner.ty, &value);
+                    value
+                } else {
+                    self.read(inner)
+                };
+                let (text, len) = self.text_parts(&inner.ty, &string);
+                let with_text = self.assign(&format!("insertvalue {ty} poison, ptr {text}, 0"));
+                self.assign(&format!("insertvalue {ty} {with_text}, i64 {len}, 1"))
+            }
+            ExprKind::Clone(inner) => {
+                let value = self.read(inner);
+                self.clone_value(&inner.ty, &value)
+            }
+            ExprKind::Len(inner) => {
+                let value = self.read(inner);
+                let (_, len) = self.text_parts(&inner.ty, &value);
+                len
+            }
+            ExprKind::Append(target, text) => {
+                let text_ty = text.ty.clone();
+                let text = self.read(text);
+                let address = self.address(target);
+                self.write_value(&text_ty, &text, &address, false);
                 String::new()
             }
             ExprKind::TraitCall(..) => unreachable!("monomorphization resolves trait calls"),
@@ -778,7 +1154,9 @@ impl<'a> Codegen<'a> {
                 ));
             }
         }
-        let slot = self.slot(ty);
+        // A plain slot: the value is only put together in it.
+        let slot = format!("%s{}", self.fresh());
+        let _ = writeln!(self.f.allocas, "  {slot} = alloca {llvm}");
         let tag = self.assign(&tagged);
         self.store(ty, &tag, &slot);
         let bytes = self.assign(&format!("getelementptr inbounds {llvm}, ptr {slot}, i32 0, i32 1"));
@@ -811,7 +1189,9 @@ impl<'a> Codegen<'a> {
         let (named, args) = enum_of(ty);
         let variant_ty = self.layout.variant(named, args, variant);
         let llvm = self.ty(ty);
-        let slot = self.slot(ty);
+        // A plain slot: the value is still owned by where it came from.
+        let slot = format!("%s{}", self.fresh());
+        let _ = writeln!(self.f.allocas, "  {slot} = alloca {llvm}");
         self.store(ty, value, &slot);
         let bytes = self.assign(&format!("getelementptr inbounds {llvm}, ptr {slot}, i32 0, i32 1"));
         let payload = self.assign(&format!("load {variant_ty}, ptr {bytes}"));
@@ -828,12 +1208,47 @@ impl<'a> Codegen<'a> {
             .collect()
     }
 
+    // ---- Text ----
+
+    /// A literal's `BStr`: its bytes, which are a constant, and its length.
+    fn str_constant(&mut self, text: &str) -> String {
+        if text.is_empty() {
+            return "{ ptr null, i64 0 }".to_string();
+        }
+        let constant = self.constant(text.as_bytes());
+        format!("{{ ptr {constant}, i64 {} }}", text.len())
+    }
+
+    /// The pointer and length of a `String` or `BStr`, which both start with them.
+    fn text_parts(&mut self, ty: &Type, value: &str) -> (String, String) {
+        let llvm = self.ty(ty);
+        let text = self.assign(&format!("extractvalue {llvm} {value}, 0"));
+        let len = self.assign(&format!("extractvalue {llvm} {value}, 1"));
+        (text, len)
+    }
+
+    /// Compare text by its bytes, a `String` or `BStr` on either side.
+    fn compare_text(&mut self, op: CompareOp, l_ty: &Type, l: &str, r_ty: &Type, r: &str) -> String {
+        if l == POISON || r == POISON {
+            return POISON.to_string();
+        }
+        let (l_text, l_len) = self.text_parts(l_ty, l);
+        let (r_text, r_len) = self.text_parts(r_ty, r);
+        let order = self.assign(&format!(
+            "call i32 @cobblr_text_compare(ptr {l_text}, i64 {l_len}, ptr {r_text}, i64 {r_len})"
+        ));
+        self.assign(&format!("icmp {} i32 {order}, 0", condition(op)))
+    }
+
     // ---- Comparing ----
 
     fn compare(&mut self, op: CompareOp, ty: &Type, l: &str, r: &str) -> String {
         if ty.is_float() {
             let llvm = self.ty(ty);
             return self.assign(&format!("fcmp {} {llvm} {l}, {r}", float_condition(op)));
+        }
+        if ty.is_text() {
+            return self.compare_text(op, ty, l, ty, r);
         }
         if ty.is_aggregate() || *ty == Type::Unit {
             let equal = self.equal(ty, l, r);
@@ -912,8 +1327,8 @@ impl<'a> Codegen<'a> {
         self.assign(&format!("phi i1 {}", incoming.join(", ")))
     }
 
-    /// The name of a function that prints or compares values of a type,
-    /// generated the first time it is needed.
+    /// The name of a function that prints, compares, clones or drops values
+    /// of a type, generated the first time it is needed.
     fn helper(&mut self, kind: &str, ty: &Type) -> String {
         let key = format!("{kind} {ty}");
         if let Some(name) = self.helper_names.get(&key) {
@@ -924,6 +1339,8 @@ impl<'a> Codegen<'a> {
         let outer = std::mem::replace(&mut self.f, FnState::new(Type::Unit));
         let text = match kind {
             "eq" => self.eq_helper(&name, ty),
+            "drop" => self.drop_helper(&name, ty),
+            "clone" => self.clone_helper(&name, ty),
             _ => self.print_helper(&name, ty),
         };
         self.f = outer;
@@ -931,36 +1348,163 @@ impl<'a> Codegen<'a> {
         name
     }
 
-    // ---- Printing ----
+    // ---- Dropping and cloning ----
 
-    fn print_text(&mut self, text: &str) {
+    /// Drop the value at an address, if it owns memory, leaving zeros.
+    fn drop_at(&mut self, ty: &Type, address: &str) {
+        if !self.needs_drop(ty) {
+            return;
+        }
+        if *ty == Type::String {
+            self.line(&format!("call void @cobblr_string_drop(ptr {address})"));
+            return;
+        }
+        let helper = self.helper("drop", ty);
+        self.line(&format!("call void {helper}(ptr {address})"));
+    }
+
+    /// Drops each field that owns memory, or each of the variant's fields.
+    fn drop_helper(&mut self, name: &str, ty: &Type) -> String {
+        let llvm = self.ty(ty);
+        match ty {
+            Type::Enum(named, args) => {
+                let count = self.program.types.enums[named.id].variants.len();
+                let tag_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr %p, i32 0, i32 0"));
+                let tag = self.assign(&format!("load i64, ptr {tag_address}"));
+                let payload = self.assign(&format!("getelementptr inbounds {llvm}, ptr %p, i32 0, i32 1"));
+                let cases: Vec<String> = (0..count).map(|v| format!("i64 {v}, label %v{v}")).collect();
+                self.line(&format!("switch i64 {tag}, label %end [ {} ]", cases.join(" ")));
+                for v in 0..count {
+                    self.start(&format!("v{v}"));
+                    let variant_ty = self.layout.variant(named, args, v);
+                    for (i, field_ty) in self.variant_types(ty, v).iter().enumerate() {
+                        if self.needs_drop(field_ty) {
+                            let field = self.assign(&format!(
+                                "getelementptr inbounds {variant_ty}, ptr {payload}, i32 0, i32 {i}"
+                            ));
+                            self.drop_at(field_ty, &field);
+                        }
+                    }
+                    self.jump("end");
+                }
+                self.start("end");
+            }
+            _ => {
+                for (i, field_ty) in self.program.types.fields(ty).iter().enumerate() {
+                    if self.needs_drop(field_ty) {
+                        let field = self.assign(&format!("getelementptr inbounds {llvm}, ptr %p, i32 0, i32 {i}"));
+                        self.drop_at(field_ty, &field);
+                    }
+                }
+            }
+        }
+        self.line("ret void");
+        format!(
+            "define internal void {name}(ptr %p) {{\nentry:\n{}{}}}\n\n",
+            self.f.allocas, self.f.body
+        )
+    }
+
+    /// A deep copy of a value: new memory for each `String` in it.
+    fn clone_value(&mut self, ty: &Type, value: &str) -> String {
+        if !self.needs_drop(ty) || value == POISON {
+            return value.to_string();
+        }
+        let helper = self.helper("clone", ty);
+        let llvm = self.ty(ty);
+        self.assign(&format!("call {llvm} {helper}({llvm} {value})"))
+    }
+
+    fn clone_helper(&mut self, name: &str, ty: &Type) -> String {
+        let llvm = self.ty(ty);
+        let result = match ty {
+            Type::String => {
+                let (text, len) = self.text_parts(ty, "%v");
+                let slot = self.slot(ty);
+                self.line(&format!("call void @cobblr_string_from(ptr {slot}, ptr {text}, i64 {len})"));
+                self.assign(&format!("load {llvm}, ptr {slot}"))
+            }
+            Type::Enum(named, _) => {
+                let count = self.program.types.enums[named.id].variants.len();
+                let tag = self.assign(&format!("extractvalue {llvm} %v, 0"));
+                let cases: Vec<String> = (0..count).map(|v| format!("i64 {v}, label %v{v}")).collect();
+                self.line(&format!("switch i64 {tag}, label %v0 [ {} ]", cases.join(" ")));
+                let mut incoming = Vec::new();
+                for v in 0..count {
+                    self.start(&format!("v{v}"));
+                    let values = self.variant_values(ty, "%v", v);
+                    let types = self.variant_types(ty, v);
+                    let cloned: Vec<String> = values
+                        .iter()
+                        .zip(&types)
+                        .map(|(value, field_ty)| self.clone_value(field_ty, value))
+                        .collect();
+                    let built = self.build_variant(ty, v, &cloned);
+                    incoming.push(format!("[ {built}, %{} ]", self.f.label));
+                    self.jump("end");
+                }
+                self.start("end");
+                self.assign(&format!("phi {llvm} {}", incoming.join(", ")))
+            }
+            _ => {
+                let types = self.program.types.fields(ty);
+                let cloned: Vec<String> = types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field_ty)| {
+                        let value = self.field(ty, "%v", i);
+                        self.clone_value(field_ty, &value)
+                    })
+                    .collect();
+                self.build(ty, &cloned)
+            }
+        };
+        self.line(&format!("ret {llvm} {result}"));
+        format!(
+            "define internal {llvm} {name}({llvm} %v) {{\nentry:\n{}{}}}\n\n",
+            self.f.allocas, self.f.body
+        )
+    }
+
+    // ---- Printing ----
+    //
+    // Values are written to `out`: stdout when it is `STDOUT`, or else the
+    // address of a `String` being built.
+
+    fn write_text(&mut self, text: &str, out: &str) {
         if text.is_empty() {
             return;
         }
         let constant = self.constant(text.as_bytes());
         self.line(&format!(
-            "call void @cobblr_print_text(ptr {constant}, i64 {})",
+            "call void @cobblr_write_text(ptr {out}, ptr {constant}, i64 {})",
             text.len()
         ));
     }
 
-    fn print_value(&mut self, ty: &Type, value: &str) {
+    /// Write a value. Text inside a tuple, struct or enum is `quoted`.
+    fn write_value(&mut self, ty: &Type, value: &str, out: &str, quoted: bool) {
         match ty {
             Type::Int32 => {
                 let value = self.assign(&format!("sext i32 {value} to i64"));
-                self.line(&format!("call void @cobblr_print_int(i64 {value})"));
+                self.line(&format!("call void @cobblr_write_int(ptr {out}, i64 {value})"));
             }
-            Type::Int64 => self.line(&format!("call void @cobblr_print_int(i64 {value})")),
-            Type::Float32 => self.line(&format!("call void @cobblr_print_f32(float {value})")),
-            Type::Float64 => self.line(&format!("call void @cobblr_print_float(double {value})")),
+            Type::Int64 => self.line(&format!("call void @cobblr_write_int(ptr {out}, i64 {value})")),
+            Type::Float32 => self.line(&format!("call void @cobblr_write_f32(ptr {out}, float {value})")),
+            Type::Float64 => self.line(&format!("call void @cobblr_write_float(ptr {out}, double {value})")),
             Type::Bool => self.line(&format!(
-                "call void @cobblr_print_bool(i1 zeroext {value})"
+                "call void @cobblr_write_bool(ptr {out}, i1 zeroext {value})"
             )),
-            Type::Unit => self.print_text("()"),
+            Type::Unit => self.write_text("()", out),
+            Type::String | Type::BStr => {
+                let (text, len) = self.text_parts(ty, value);
+                let function = if quoted { "cobblr_write_quoted" } else { "cobblr_write_text" };
+                self.line(&format!("call void @{function}(ptr {out}, ptr {text}, i64 {len})"));
+            }
             Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) => {
                 let helper = self.helper("print", ty);
                 let llvm = self.ty(ty);
-                self.line(&format!("call void {helper}({llvm} {value})"));
+                self.line(&format!("call void {helper}({llvm} {value}, ptr {out})"));
             }
             // Never reached.
             // The type checker looks through references before printing.
@@ -974,32 +1518,39 @@ impl<'a> Codegen<'a> {
         // A copy of the reference, so that `self` stays free to change.
         let program: &'a Program = self.program;
         let types = &program.types;
+        let out = "%out";
         match ty {
             Type::Tuple(items) => {
                 let items = items.clone();
-                self.print_text("(");
-                self.print_fields(ty, &items, "%v");
-                if items.len() == 1 {
-                    self.print_text(",");
+                self.write_text("(", out);
+                for (i, item_ty) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.write_text(", ", out);
+                    }
+                    let field = self.field(ty, "%v", i);
+                    self.write_value(item_ty, &field, out, true);
                 }
-                self.print_text(")");
+                if items.len() == 1 {
+                    self.write_text(",", out);
+                }
+                self.write_text(")", out);
             }
             Type::Struct(named, _) => {
                 let def = types.structs[named.id].clone();
-                self.print_text(&def.name);
+                self.write_text(&def.name, out);
                 if !def.fields.is_empty() {
-                    self.print_text(" { ");
+                    self.write_text(" { ", out);
                     // The field types for this struct's type arguments.
                     let field_types = types.fields(ty);
                     for (i, (field, field_ty)) in def.fields.iter().zip(&field_types).enumerate() {
                         if i > 0 {
-                            self.print_text(", ");
+                            self.write_text(", ", out);
                         }
-                        self.print_text(&format!("{}: ", field.name));
+                        self.write_text(&format!("{}: ", field.name), out);
                         let value = self.field(ty, "%v", i);
-                        self.print_value(field_ty, &value);
+                        self.write_value(field_ty, &value, out, true);
                     }
-                    self.print_text(" }");
+                    self.write_text(" }", out);
                 }
             }
             Type::Enum(named, _) => {
@@ -1015,21 +1566,21 @@ impl<'a> Codegen<'a> {
                 for (v, variant) in def.variants.iter().enumerate() {
                     self.start(&format!("v{v}"));
                     if builtin {
-                        self.print_text(&variant.name);
+                        self.write_text(&variant.name, out);
                     } else {
-                        self.print_text(&format!("{}::{}", def.name, variant.name));
+                        self.write_text(&format!("{}::{}", def.name, variant.name), out);
                     }
                     let fields = self.variant_types(ty, v);
                     if !fields.is_empty() {
                         let values = self.variant_values(ty, "%v", v);
-                        self.print_text("(");
+                        self.write_text("(", out);
                         for (i, (field_ty, value)) in fields.iter().zip(&values).enumerate() {
                             if i > 0 {
-                                self.print_text(", ");
+                                self.write_text(", ", out);
                             }
-                            self.print_value(field_ty, value);
+                            self.write_value(field_ty, value, out, true);
                         }
-                        self.print_text(")");
+                        self.write_text(")", out);
                     }
                     self.jump("end");
                 }
@@ -1040,19 +1591,9 @@ impl<'a> Codegen<'a> {
         self.line("ret void");
         let llvm = self.ty(ty);
         format!(
-            "define internal void {name}({llvm} %v) {{\nentry:\n{}{}}}\n\n",
+            "define internal void {name}({llvm} %v, ptr %out) {{\nentry:\n{}{}}}\n\n",
             self.f.allocas, self.f.body
         )
-    }
-
-    fn print_fields(&mut self, ty: &Type, fields: &[Type], value: &str) {
-        for (i, field_ty) in fields.iter().enumerate() {
-            if i > 0 {
-                self.print_text(", ");
-            }
-            let field = self.field(ty, value, i);
-            self.print_value(field_ty, &field);
-        }
     }
 
     // ---- Checked arithmetic ----

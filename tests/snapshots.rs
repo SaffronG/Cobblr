@@ -47,6 +47,8 @@ fn snapshots(folder: &str, command: &[&str]) {
         // Run from the folder, so messages contain only the file's name.
         let output = Command::new(env!("CARGO_BIN_EXE_cobblr"))
             .current_dir(&dir)
+            // Programs report memory they never freed, a compiler bug.
+            .env("COBBLR_CHECK_LEAKS", "1")
             .args(command)
             .arg(name)
             .output()

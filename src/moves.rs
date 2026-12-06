@@ -244,6 +244,15 @@ impl Moves<'_> {
                     }
                 }
             }
+            ExprKind::Str(_) => {}
+            // Joining, viewing, cloning and measuring only look at the values.
+            ExprKind::Concat(parts) => parts.iter().for_each(|p| self.expr(p, false)),
+            ExprKind::View(inner) | ExprKind::Clone(inner) | ExprKind::Len(inner) => self.expr(inner, false),
+            // Changes the `String` where it is, which must not have been moved.
+            ExprKind::Append(target, text) => {
+                self.expr(target, false);
+                self.expr(text, false);
+            }
             ExprKind::If(s) => {
                 self.expr(&s.cond, false);
                 let before = self.state.clone();
@@ -265,6 +274,7 @@ impl Moves<'_> {
                     self.state = before.clone();
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false);
+                        self.no_move_in_guard(&before);
                     }
                     self.block(&arm.body, true);
                     after = union(after, self.state.take());
@@ -363,8 +373,33 @@ impl Moves<'_> {
                 "to copy it instead, add `#derive(Copy)` before `{}`'s declaration",
                 named.name
             ));
+        } else if *moved_ty == Type::String {
+            error = error.help("to keep using it, pass a copy made with `.clone()`");
         }
         self.errors.push(error);
+    }
+
+    /// A guard only decides whether its arm runs: if it moved a value and
+    /// then failed, the arms after it would find the value gone.
+    fn no_move_in_guard(&mut self, before: &State) {
+        let (Some(before), Some(after)) = (before, &self.state) else {
+            return;
+        };
+        let Some(moved) = after
+            .iter()
+            .find(|m| !before.iter().any(|b| b.local == m.local && b.path == m.path))
+            .cloned()
+        else {
+            return;
+        };
+        if self.reported.insert((moved.span.start, moved.span.end)) {
+            self.errors.push(
+                Diagnostic::error("E0240", format!("a guard cannot move `{}`", moved.name))
+                    .primary(moved.span.clone(), "moved here")
+                    .note("if the guard fails, the arms after it still need the value")
+                    .help("move it in the arm's body instead"),
+            );
+        }
     }
 
     /// A reference only lends what it points to, so a value that is not
@@ -407,7 +442,7 @@ impl Moves<'_> {
     fn binds_moved(&self, pattern: &Pattern, ty: &Type) -> bool {
         match pattern {
             Pattern::Bind(_) => !self.types.is_copy_where(ty, self.bounds),
-            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => false,
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => false,
             Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
             Pattern::Tuple(items) => {
                 let fields = self.types.fields(ty);

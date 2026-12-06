@@ -21,3 +21,7 @@ writing the code, before any commit had it.
 | 2026-12-04 20:42 | [Generic code: missing, cascading and misleading errors](2026-12-04T2042-generic-diagnostic-gaps.md) | medium |
 | 2026-12-05 00:11 | [Generic struct field crashed monomorphization](2026-12-05T0011-generic-struct-field-type-crashed-mono.md) | high |
 | 2026-12-05 00:11 | [`impl Trait for (int, bool)` did not parse](2026-12-05T0011-impl-trait-for-tuple-did-not-parse.md) | medium |
+| 2026-12-05 21:46 | [The borrow checker never finished on some loops](2026-12-05T2146-borrow-checker-hung-on-loops.md) | high |
+| 2026-12-05 21:46 | [The same borrow error pointed at different lines on each run](2026-12-05T2146-borrow-error-varied-between-runs.md) | low |
+| 2026-12-05 21:46 | [`s.push_str(&s)` would have read freed memory](2026-12-05T2146-push-str-of-itself-read-freed-memory.md) | high, caught before release |
+| 2026-12-05 21:46 | [A `match` guard could move a value and free it twice](2026-12-05T2146-guard-could-move-a-bound-value.md) | high, caught before release |

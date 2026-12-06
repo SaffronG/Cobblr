@@ -15,6 +15,11 @@ pub enum Type {
     Float64,
     Bool,
     Unit,
+    /// Owned text on the heap: `{ ptr, len, cap }`.
+    String,
+    /// Text that is not owned: `{ ptr, len }`. A literal's text is in the
+    /// executable; a view of a `String` is a borrow of it.
+    BStr,
     Tuple(Vec<Type>),
     /// A struct and its type arguments.
     Struct(Named, Vec<Type>),
@@ -62,6 +67,33 @@ impl Type {
         match self {
             Type::Unit | Type::Never | Type::Error => false,
             _ => true,
+        }
+    }
+
+    /// `String` or `BStr`.
+    pub fn is_text(&self) -> bool {
+        matches!(self, Type::String | Type::BStr)
+    }
+
+    /// Whether a `BStr` is part of it, which may be a view of a `String`.
+    pub fn contains_bstr(&self) -> bool {
+        match self {
+            Type::BStr => true,
+            Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
+                items.iter().any(Type::contains_bstr)
+            }
+            Type::Ref(inner, _) => inner.contains_bstr(),
+            _ => false,
+        }
+    }
+
+    /// A `BStr`, or a reference to one, however deep: a value that may be a
+    /// view of a `String` itself, rather than hold one in a field.
+    pub fn is_bstr_like(&self) -> bool {
+        match self {
+            Type::BStr => true,
+            Type::Ref(inner, _) => inner.is_bstr_like(),
+            _ => false,
         }
     }
 
@@ -123,6 +155,8 @@ impl fmt::Display for Type {
             Type::Float64 => f.write_str("f64"),
             Type::Bool => f.write_str("bool"),
             Type::Unit => f.write_str("()"),
+            Type::String => f.write_str("String"),
+            Type::BStr => f.write_str("BStr"),
             Type::Tuple(items) if items.len() == 1 => write!(f, "({},)", items[0]),
             Type::Tuple(items) => write!(f, "({})", join_types(items)),
             Type::Struct(named, args) | Type::Enum(named, args) if args.is_empty() => {
@@ -190,6 +224,7 @@ pub struct ImplDef {
 pub struct Bounds {
     pub copy: bool,
     pub eq: bool,
+    pub clone: bool,
     /// The traits, by index in `Types::traits`.
     pub traits: Vec<usize>,
 }
@@ -231,6 +266,7 @@ pub struct VariantDef {
 pub struct Derives {
     pub copy: bool,
     pub eq: bool,
+    pub clone: bool,
 }
 
 impl Default for Types {
@@ -238,6 +274,7 @@ impl Default for Types {
         let both = Derives {
             copy: true,
             eq: true,
+            clone: true,
         };
         let variant = |name: &str, fields: Vec<Type>| VariantDef {
             name: name.to_string(),
@@ -300,7 +337,39 @@ impl Types {
             Type::Struct(named, args) => self.structs[named.id].derives.copy && args.iter().all(copy),
             Type::Enum(named, args) => self.enums[named.id].derives.copy && args.iter().all(copy),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.copy),
+            Type::String => false,
             _ => true,
+        }
+    }
+
+    /// Whether `.clone()` works on it: `Copy` types, `String`, and types
+    /// deriving `Clone`, as with `is_copy_where`.
+    pub fn is_clone_where(&self, ty: &Type, params: &[Bounds]) -> bool {
+        let clone = |t: &Type| self.is_clone_where(t, params);
+        match ty {
+            Type::Tuple(items) => items.iter().all(clone),
+            Type::Struct(named, args) => {
+                let d = self.structs[named.id].derives;
+                (d.clone || d.copy) && args.iter().all(clone)
+            }
+            Type::Enum(named, args) => {
+                let d = self.enums[named.id].derives;
+                (d.clone || d.copy) && args.iter().all(clone)
+            }
+            Type::Param(param) => params.get(param.id).is_some_and(|b| b.clone || b.copy),
+            _ => true,
+        }
+    }
+
+    /// Whether a value of the type owns memory that must be freed: whether
+    /// a `String` is part of it. Only for concrete types.
+    pub fn needs_drop(&self, ty: &Type) -> bool {
+        match ty {
+            Type::String => true,
+            Type::Tuple(_) | Type::Struct(..) => self.fields(ty).iter().any(|t| self.needs_drop(t)),
+            Type::Enum(named, args) => (0..self.enums[named.id].variants.len())
+                .any(|v| self.variant_fields(named, args, v).iter().any(|t| self.needs_drop(t))),
+            _ => false,
         }
     }
 
@@ -393,6 +462,8 @@ pub enum Stmt {
 #[derive(Debug, Clone)]
 pub struct For {
     pub local: LocalId,
+    /// Where the variable is written.
+    pub local_span: Range<usize>,
     pub ty: Type,
     pub start: Expr,
     pub end: Expr,
@@ -448,6 +519,19 @@ pub enum ExprKind {
     /// Evaluates the value, names it, then evaluates the body.
     Let(LocalId, Box<Expr>, Box<Expr>),
     Print(Vec<PrintPart>),
+    /// A string literal, a `BStr` of text in the executable.
+    Str(String),
+    /// A new `String` of the values written one after another, as `print`
+    /// writes them: `a ++ b`, `x.to_string()`. The values are only looked at.
+    Concat(Vec<Expr>),
+    /// A `BStr` of a `String`'s text, which borrows it.
+    View(Box<Expr>),
+    /// A deep copy of a value that is only looked at.
+    Clone(Box<Expr>),
+    /// The length in bytes of a `String` or `BStr`.
+    Len(Box<Expr>),
+    /// `s.push_str(t)`: the `String` place, and the text added to its end.
+    Append(Box<Expr>, Box<Expr>),
     /// Paired with `Type::Error`.
     Error,
 }
@@ -483,6 +567,8 @@ pub enum Pattern {
     Bind(LocalId),
     Int(i64),
     Bool(bool),
+    /// Text equal to this, of a `String` or `BStr`.
+    Str(String),
     Or(Vec<Pattern>),
     /// A pattern for each field of a tuple.
     Tuple(Vec<Pattern>),

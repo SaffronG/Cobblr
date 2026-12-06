@@ -1,0 +1,101 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0239]: a view of a `String` cannot be returned
+ --> string_borrows.cblr:7:36
+  |
+7 | fn pass_through(s: BStr) -> BStr { s }
+  |                                    ^ this text may be a view
+  |
+  = note: it comes from the parameter `s`, which may be a view of the caller's `String`
+  = help: return a `String` instead, made with `.to_string()`
+
+error[E0239]: a view of a `String` cannot be returned
+  --> string_borrows.cblr:12:5
+   |
+12 |     &s
+   |     ^^ this text may be a view
+   |     -- a view of `s`
+   |
+   = help: return a `String` instead, made with `.to_string()`
+
+error[E0239]: a view of a `String` cannot be stored in a struct
+  --> string_borrows.cblr:17:21
+   |
+17 |     Named <- (name: &s)
+   |                     ^^ this text may be a view
+   |                     -- a view of `s`
+   |
+   = help: store a `String` instead, made with `.to_string()`
+
+error[E0239]: a view of a `String` cannot be returned
+  --> string_borrows.cblr:22:5
+   |
+22 |     id(&s)
+   |     ^^^^^^ this text may be a view
+   |        -- a view of `s`
+   |
+   = help: return a `String` instead, made with `.to_string()`
+
+error[E0239]: a view of a `String` cannot be kept in what it returns
+  --> string_borrows.cblr:28:13
+   |
+27 |     let v: BStr = &s;
+   |                   -- a view of `s`
+28 |     let o = wrap(v);
+   |             ^^^^^^^ this text may be a view
+   |
+   = help: store a `String` instead, made with `.to_string()`
+
+error[E0232]: cannot change `s` while it is borrowed
+  --> string_borrows.cblr:36:5
+   |
+35 |     let v: BStr = &s;
+   |                   -- `s` is borrowed here
+36 |     s.push_str("b");
+   |     ^ here
+37 |     println("{}", v);
+   |                   - and the borrow is used later here
+
+error[E0232]: cannot change `s` while it is borrowed
+  --> string_borrows.cblr:42:5
+   |
+42 |     s.push_str(&s);
+   |     ^ here
+   |                -- `s` is borrowed here
+   |
+   = note: the borrow lasts until the call it is passed to returns
+
+error[E0232]: cannot move `s` while it is borrowed
+  --> string_borrows.cblr:48:13
+   |
+47 |     let v: BStr = &s;
+   |                   -- `s` is borrowed here
+48 |     let t = s;
+   |             ^ here
+49 |     println("{} {}", v, t);
+   |                      - and the borrow is used later here
+
+error[E0232]: `s` does not live long enough
+  --> string_borrows.cblr:55:17
+   |
+55 |         let s = "inner".to_string();
+   |                 ^^^^^^^^^^^^^^^^^^^ declared here, and dropped at the end of its block
+56 |         v = &s;
+   |             -- `s` is borrowed here
+58 |     println("{}", v);
+   |                   - and the borrow is used later here
+
+error[E0232]: a temporary value is replaced while still borrowed, the next time round
+  --> string_borrows.cblr:64:26
+   |
+64 |         let now: BStr = &(i.to_string());
+   |                         ---------------- the temporary value is borrowed here
+   |                          ^^^^^^^^^^^^^^^ here
+65 |         println("{} {}", last, now);
+   |                          ---- and the borrow is used later here
+   |
+   = help: store the value in a variable first, so it lasts
+
+10 errors in string_borrows.cblr
