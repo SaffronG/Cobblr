@@ -1,7 +1,7 @@
 # A `&mut` reference could be copied, so memory could be used after it was freed
 
 - **Found:** 2026-12-05, while planning lifetimes (Phase 4d)
-- **Fixed in:** Phase 4d (2026-12-17 20:00)
+- **Fixed in:** `c39f34a` (2026-12-17 19:59)
 - **Area:** type rules (`src/typed.rs`) and type checker
 - **Severity:** high (a program the compiler accepted read freed memory);
   present since Phase 3a, exploitable since `Vec` in Phase 4b
