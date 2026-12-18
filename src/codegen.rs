@@ -1615,6 +1615,20 @@ impl<'a> Codegen<'a> {
             ExprKind::Closure(c) => self.closure(c),
             ExprKind::Block(b) => self.block(b),
             ExprKind::Await(future) => self.await_expr(future, &expr.ty),
+            ExprKind::Suspend => {
+                let id = self.fresh();
+                let (resume, destroy) = (format!("suspend{id}.resume"), format!("suspend{id}.destroy"));
+                let resumed = self.assign("call i8 @llvm.coro.suspend(token none, i1 false)");
+                self.line(&format!(
+                    "switch i8 {resumed}, label %coro.suspend [ i8 0, label %{resume} i8 1, label %{destroy} ]"
+                ));
+                self.start(&destroy);
+                self.drop_temps_from(0);
+                self.drop_scopes_from(0);
+                self.jump("coro.cleanup");
+                self.start(&resume);
+                String::new()
+            }
             // The executor runs it from now on; the handle is its future's.
             ExprKind::Spawn(future) => {
                 let value = self.expr(future);

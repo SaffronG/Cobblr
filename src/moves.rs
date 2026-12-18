@@ -249,7 +249,7 @@ impl Moves<'_> {
                 args.iter().for_each(|a| self.expr(a, true))
             }
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
-            ExprKind::FnRef(..) => {}
+            ExprKind::FnRef(..) | ExprKind::Suspend => {}
             ExprKind::Block(b) => self.block(b, consume),
             // Awaiting or spawning a future uses it up.
             ExprKind::Await(inner) | ExprKind::Spawn(inner) => self.expr(inner, true),

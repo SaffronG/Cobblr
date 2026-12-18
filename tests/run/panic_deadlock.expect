@@ -1,0 +1,5 @@
+exit: 101
+--- stdout
+waiting
+--- stderr
+panic: deadlock: every task is waiting, and nothing will wake one

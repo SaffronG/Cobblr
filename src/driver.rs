@@ -131,6 +131,8 @@ const STD: &[(&str, &str)] = &[
     ("env", include_str!("std/env.cblr")),
     ("math", include_str!("std/math.cblr")),
     ("text", include_str!("std/text.cblr")),
+    ("time", include_str!("std/time.cblr")),
+    ("sync", include_str!("std/sync.cblr")),
 ];
 
 /// `pub mod std { pub mod io { ... } ... }`, from the files above.
@@ -306,6 +308,8 @@ fn link(dir: &BuildDir, ir: &str, output: &Path) -> Result<(), Failure> {
     let result = Command::new(&clang)
         // The IR names no target, so clang uses the host's and would warn.
         .args(["-O2", "-Wno-override-module"])
+        // The runtime runs blocking reads and writes on threads.
+        .args(if cfg!(windows) { &[][..] } else { &["-pthread"][..] })
         .args([&ir_path, &runtime_path])
         .arg("-o")
         .arg(output)

@@ -6,6 +6,14 @@
 
 // `getenv` is standard C; the Windows headers would rather it were not used.
 #define _CRT_SECURE_NO_WARNINGS
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#endif
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
@@ -17,6 +25,11 @@ _Noreturn void cobblr_panic(const char *message, const char *file, int32_t line,
                             int32_t column) {
     // Show what was printed before the panic first.
     fflush(stdout);
+    // The runtime's own panics have no place in the program to point at.
+    if (!file) {
+        fprintf(stderr, "panic: %s\n", message);
+        exit(101);
+    }
     fprintf(stderr, "panic: %s\n --> %s:%d:%d\n", message, file, (int)line,
             (int)column);
     exit(101);
@@ -769,9 +782,471 @@ static void handles_remove(Handles *list, void *handle) {
 
 static Handles ready;   // to resume, oldest first
 static Handles spawned; // tasks the executor owns
+static Handles running; // the coroutines being resumed, innermost last
 
 static void schedule(void *handle) {
     handles_push(&ready, handle);
+}
+
+// Resume a coroutine, which is the one running until it suspends.
+static void resume(void *handle) {
+    handles_push(&running, handle);
+    cobblr_coro_resume(handle);
+    running.len--;
+}
+
+// The coroutine running now, which is waiting for something to resume it.
+static void *current(void) {
+    if (running.len == 0) {
+        heap_bug("no task is running");
+    }
+    return running.items[running.len - 1];
+}
+
+// ---------- Time ----------
+
+#ifdef _WIN32
+static int64_t now_ms(void) {
+    return (int64_t)GetTickCount64();
+}
+#else
+static int64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+#endif
+
+// ---------- Jobs ----------
+//
+// Reading and writing files and stdin block, so each such job runs on a
+// thread of its own while the tasks go on. The coroutine that started it is
+// resumed once it is done; one destroyed meanwhile leaves the job to free
+// itself.
+
+#ifdef _WIN32
+static CRITICAL_SECTION jobs_lock;
+static CONDITION_VARIABLE jobs_done_signal;
+static int jobs_lock_ready = 0;
+static void lock_jobs(void) {
+    if (!jobs_lock_ready) {
+        InitializeCriticalSection(&jobs_lock);
+        InitializeConditionVariable(&jobs_done_signal);
+        jobs_lock_ready = 1;
+    }
+    EnterCriticalSection(&jobs_lock);
+}
+static void unlock_jobs(void) {
+    LeaveCriticalSection(&jobs_lock);
+}
+static void signal_jobs(void) {
+    WakeAllConditionVariable(&jobs_done_signal);
+}
+// Wait, with the lock held, until signalled or `ms` pass (-1: no limit).
+static void wait_jobs(int64_t ms) {
+    SleepConditionVariableCS(&jobs_done_signal, &jobs_lock, ms < 0 ? INFINITE : (DWORD)ms);
+}
+#else
+static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t jobs_done_signal = PTHREAD_COND_INITIALIZER;
+static void lock_jobs(void) {
+    pthread_mutex_lock(&jobs_lock);
+}
+static void unlock_jobs(void) {
+    pthread_mutex_unlock(&jobs_lock);
+}
+static void signal_jobs(void) {
+    pthread_cond_broadcast(&jobs_done_signal);
+}
+static void wait_jobs(int64_t ms) {
+    if (ms < 0) {
+        pthread_cond_wait(&jobs_done_signal, &jobs_lock);
+        return;
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += ms / 1000;
+    until.tv_nsec += (ms % 1000) * 1000000;
+    if (until.tv_nsec >= 1000000000) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000;
+    }
+    pthread_cond_timedwait(&jobs_done_signal, &jobs_lock, &until);
+}
+#endif
+
+enum { JOB_READ_FILE, JOB_WRITE_FILE, JOB_READ_LINE };
+
+// A job, and what it gives: its status, and text in `out`, plain memory, as
+// the thread cannot use the program's allocator.
+typedef struct Job {
+    int kind;
+    char *path;
+    char *text;
+    int64_t text_len;
+    char *out;
+    int64_t out_len, out_cap;
+    int64_t status;
+    void *handle;     // what to resume, or null once that is destroyed
+    int done;
+    struct Job *next; // in the list of jobs started and not finished
+} Job;
+
+static Job *jobs = NULL;
+
+static void job_write(Job *job, const char *text, int64_t len) {
+    if (job->out_len + len > job->out_cap) {
+        int64_t cap = job->out_cap < 64 ? 64 : job->out_cap;
+        while (cap < job->out_len + len) {
+            cap *= 2;
+        }
+        char *out = realloc(job->out, (size_t)cap);
+        if (!out) {
+            heap_bug("cannot grow a job's text");
+        }
+        job->out = out;
+        job->out_cap = cap;
+    }
+    memcpy(job->out + job->out_len, text, (size_t)len);
+    job->out_len += len;
+}
+
+static void job_error(Job *job, const char *what) {
+    job->out_len = 0;
+    job_write(job, what, (int64_t)strlen(what));
+    job_write(job, " `", 2);
+    job_write(job, job->path, (int64_t)strlen(job->path));
+    job_write(job, "`: ", 3);
+    const char *reason = strerror(errno);
+    job_write(job, reason, (int64_t)strlen(reason));
+    job->status = 1;
+}
+
+static void free_job(Job *job) {
+    free(job->path);
+    free(job->text);
+    free(job->out);
+    free(job);
+}
+
+static void run_job(Job *job) {
+    switch (job->kind) {
+    case JOB_READ_FILE: {
+        FILE *file = fopen(job->path, "rb");
+        if (!file) {
+            job_error(job, "cannot read");
+            break;
+        }
+        char buffer[4096];
+        size_t n;
+        while ((n = fread(buffer, 1, sizeof buffer, file)) > 0) {
+            job_write(job, buffer, (int64_t)n);
+        }
+        if (ferror(file)) {
+            job_error(job, "cannot read");
+        }
+        fclose(file);
+        break;
+    }
+    case JOB_WRITE_FILE: {
+        FILE *file = fopen(job->path, "wb");
+        if (!file || fwrite(job->text, 1, (size_t)job->text_len, file) != (size_t)job->text_len) {
+            job_error(job, "cannot write");
+        }
+        if (file) {
+            fclose(file);
+        }
+        break;
+    }
+    case JOB_READ_LINE: {
+        int c = getchar();
+        if (c == EOF) {
+            job->status = 1;
+            break;
+        }
+        while (c != EOF && c != '\n') {
+            char byte = (char)c;
+            job_write(job, &byte, 1);
+            c = getchar();
+        }
+        if (job->out_len > 0 && job->out[job->out_len - 1] == '\r') {
+            job->out_len--;
+        }
+        break;
+    }
+    }
+    lock_jobs();
+    job->done = 1;
+    int orphaned = job->handle == NULL;
+    if (orphaned) {
+        Job **at = &jobs;
+        while (*at && *at != job) {
+            at = &(*at)->next;
+        }
+        if (*at) {
+            *at = job->next;
+        }
+    }
+    signal_jobs();
+    unlock_jobs();
+    if (orphaned) {
+        free_job(job);
+    }
+}
+
+#ifdef _WIN32
+static DWORD WINAPI job_thread(LPVOID job) {
+    run_job((Job *)job);
+    return 0;
+}
+#else
+static void *job_thread(void *job) {
+    run_job((Job *)job);
+    return NULL;
+}
+#endif
+
+static char *copy_text(const Text *text) {
+    char *s = malloc((size_t)text->len + 1);
+    if (!s) {
+        heap_bug("cannot copy text for a job");
+    }
+    memcpy(s, text->ptr, (size_t)text->len);
+    s[text->len] = '\0';
+    return s;
+}
+
+// Start a job for the running coroutine, which is resumed once it is done.
+static int64_t start_job(Job *job) {
+    job->handle = current();
+    lock_jobs();
+    job->next = jobs;
+    jobs = job;
+    unlock_jobs();
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 0, job_thread, job, 0, NULL);
+    if (!thread) {
+        heap_bug("cannot start a thread");
+    }
+    CloseHandle(thread);
+#else
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, job_thread, job) != 0) {
+        heap_bug("cannot start a thread");
+    }
+    pthread_detach(thread);
+#endif
+    return (int64_t)(intptr_t)job;
+}
+
+static Job *new_job(int kind) {
+    Job *job = calloc(1, sizeof(Job));
+    if (!job) {
+        heap_bug("cannot make a job");
+    }
+    job->kind = kind;
+    return job;
+}
+
+int64_t cobblr_io_start_read_file(const Text *path) {
+    Job *job = new_job(JOB_READ_FILE);
+    job->path = copy_text(path);
+    return start_job(job);
+}
+
+int64_t cobblr_io_start_write_file(const Text *path, const Text *text) {
+    Job *job = new_job(JOB_WRITE_FILE);
+    job->path = copy_text(path);
+    job->text = copy_text(text);
+    job->text_len = text->len;
+    return start_job(job);
+}
+
+int64_t cobblr_io_start_read_line(void) {
+    Job *job = new_job(JOB_READ_LINE);
+    job->path = copy_text(&(Text){"<stdin>", 7});
+    return start_job(job);
+}
+
+// A finished job's status, with its text appended to `out`; the job is freed.
+int64_t cobblr_io_finish(int64_t id, String *out) {
+    Job *job = (Job *)(intptr_t)id;
+    cobblr_write_text(out, job->out ? job->out : "", job->out_len);
+    int64_t status = job->status;
+    free_job(job);
+    return status;
+}
+
+// Schedule the coroutines whose jobs are done, taking the jobs off the list.
+// With nothing ready, wait for one, or until `wait` ms pass (-1: no limit).
+// True if a job was still running when this started.
+static int collect_jobs(int64_t wait) {
+    lock_jobs();
+    int any = jobs != NULL;
+    if (any && wait != 0) {
+        int done = 0;
+        for (Job *job = jobs; job; job = job->next) {
+            done |= job->done;
+        }
+        if (!done) {
+            wait_jobs(wait);
+        }
+    }
+    Job **at = &jobs;
+    while (*at) {
+        Job *job = *at;
+        if (job->done && job->handle) {
+            *at = job->next;
+            schedule(job->handle);
+        } else {
+            at = &job->next;
+        }
+    }
+    unlock_jobs();
+    return any;
+}
+
+// The coroutine waiting for a job is destroyed: the job frees itself.
+static void forget_jobs(void *handle) {
+    lock_jobs();
+    Job **at = &jobs;
+    while (*at) {
+        Job *job = *at;
+        if (job->handle == handle) {
+            job->handle = NULL;
+            if (job->done) {
+                *at = job->next;
+                free_job(job);
+                continue;
+            }
+        }
+        at = &job->next;
+    }
+    unlock_jobs();
+}
+
+static void sleep_ms(int64_t ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000};
+    nanosleep(&t, NULL);
+#endif
+}
+
+// Coroutines waiting for a time, in the order they started waiting.
+typedef struct {
+    void *handle;
+    int64_t at;
+} Timer;
+
+static Timer *timers = NULL;
+static int64_t timer_count = 0, timer_cap = 0;
+
+int64_t cobblr_now_ms(void) {
+    return now_ms();
+}
+
+// The running coroutine is resumed `ms` milliseconds from now.
+void cobblr_timer_start(int64_t ms) {
+    if (timer_count == timer_cap) {
+        timer_cap = timer_cap < 8 ? 8 : timer_cap * 2;
+        timers = realloc(timers, (size_t)timer_cap * sizeof(Timer));
+        if (!timers) {
+            heap_bug("cannot grow the timer list");
+        }
+    }
+    timers[timer_count++] = (Timer){current(), now_ms() + (ms < 0 ? 0 : ms)};
+}
+
+// Schedule every coroutine whose time has come, earliest first. Returns
+// how long until the next, or -1 if none waits.
+static int64_t fire_timers(void) {
+    int64_t now = now_ms();
+    for (;;) {
+        int64_t first = -1;
+        for (int64_t i = 0; i < timer_count; i++) {
+            if (timers[i].at <= now && (first < 0 || timers[i].at < timers[first].at)) {
+                first = i;
+            }
+        }
+        if (first < 0) {
+            break;
+        }
+        schedule(timers[first].handle);
+        memmove(timers + first, timers + first + 1, (size_t)(timer_count - first - 1) * sizeof(Timer));
+        timer_count--;
+    }
+    int64_t wait = -1;
+    for (int64_t i = 0; i < timer_count; i++) {
+        int64_t left = timers[i].at - now;
+        if (wait < 0 || left < wait) {
+            wait = left;
+        }
+    }
+    return wait;
+}
+
+// ---------- Channels ----------
+//
+// A channel's values are kept by std::sync, in Cobblr; the runtime only
+// knows which coroutines wait for a channel, by its number.
+
+typedef struct {
+    void *handle;
+    int64_t channel;
+} Waiting;
+
+static Waiting *waiting = NULL;
+static int64_t waiting_count = 0, waiting_cap = 0;
+static int64_t channels_made = 0;
+
+int64_t cobblr_channel_new(void) {
+    return ++channels_made;
+}
+
+// The running coroutine is resumed when something is sent on `channel`.
+void cobblr_channel_wait(int64_t channel) {
+    if (waiting_count == waiting_cap) {
+        waiting_cap = waiting_cap < 8 ? 8 : waiting_cap * 2;
+        waiting = realloc(waiting, (size_t)waiting_cap * sizeof(Waiting));
+        if (!waiting) {
+            heap_bug("cannot grow the channel list");
+        }
+    }
+    waiting[waiting_count++] = (Waiting){current(), channel};
+}
+
+// Something was sent on `channel`: the first coroutine waiting for it goes on.
+void cobblr_channel_wake(int64_t channel) {
+    for (int64_t i = 0; i < waiting_count; i++) {
+        if (waiting[i].channel == channel) {
+            schedule(waiting[i].handle);
+            memmove(waiting + i, waiting + i + 1, (size_t)(waiting_count - i - 1) * sizeof(Waiting));
+            waiting_count--;
+            return;
+        }
+    }
+}
+
+static void forget_waiting(void *handle) {
+    int64_t kept = 0;
+    for (int64_t i = 0; i < waiting_count; i++) {
+        if (waiting[i].handle != handle) {
+            waiting[kept++] = waiting[i];
+        }
+    }
+    waiting_count = kept;
+}
+
+static void forget_timers(void *handle) {
+    int64_t kept = 0;
+    for (int64_t i = 0; i < timer_count; i++) {
+        if (timers[i].handle != handle) {
+            timers[kept++] = timers[i];
+        }
+    }
+    timer_count = kept;
 }
 
 // Called by a coroutine as it finishes: whoever awaits it can go on.
@@ -790,7 +1265,7 @@ void cobblr_task_done(void *handle) {
 _Bool cobblr_poll(void *future, void *self) {
     Promise *p = promise_of(future);
     if (!(p->state & (TASK_SPAWNED | TASK_DONE))) {
-        cobblr_coro_resume(future);
+        resume(future);
     }
     if (p->state & TASK_DONE) {
         return 1;
@@ -833,6 +1308,9 @@ void cobblr_task_drop(void *task) {
 void cobblr_forget(void *handle) {
     handles_remove(&ready, handle);
     handles_remove(&spawned, handle);
+    forget_timers(handle);
+    forget_waiting(handle);
+    forget_jobs(handle);
 }
 
 // Run `main`'s task, and the tasks it spawns, until it is done. Tasks left
@@ -841,13 +1319,23 @@ void cobblr_run(void *main_task) {
     promise_of(main_task)->state |= TASK_SPAWNED;
     schedule(main_task);
     while (!(promise_of(main_task)->state & TASK_DONE)) {
+        int64_t wait = fire_timers();
+        // With nothing ready, wait for a job or the next timer.
+        int jobs_running = collect_jobs(ready.len > 0 ? 0 : wait);
         if (ready.len == 0) {
-            cobblr_panic("deadlock: every task is waiting, and nothing will wake one", "<runtime>", 0, 0);
+            if (jobs_running) {
+                continue;
+            }
+            if (wait < 0) {
+                cobblr_panic("deadlock: every task is waiting, and nothing will wake one", NULL, 0, 0);
+            }
+            sleep_ms(wait);
+            continue;
         }
         void *task = ready.items[0];
         memmove(ready.items, ready.items + 1, (size_t)(ready.len - 1) * sizeof(void *));
         ready.len--;
-        cobblr_coro_resume(task);
+        resume(task);
         Promise *p = promise_of(task);
         if ((p->state & TASK_DONE) && (p->state & TASK_DETACHED)) {
             handles_remove(&spawned, task);
@@ -861,6 +1349,14 @@ void cobblr_run(void *main_task) {
     }
     free(ready.items);
     free(spawned.items);
+    free(running.items);
+    free(timers);
+    free(waiting);
+    waiting = NULL;
+    waiting_count = waiting_cap = 0;
     ready = (Handles){0};
     spawned = (Handles){0};
+    running = (Handles){0};
+    timers = NULL;
+    timer_count = timer_cap = 0;
 }

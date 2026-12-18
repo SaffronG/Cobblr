@@ -34,7 +34,19 @@ pub Path: ast::Path = {
     <p:Path> "::" <id:Ident> => ast::Path::Nested(Box::new(p), id)
 };
 
-pub DeriveAttrStruct: ast::Decl = Sp<DeriveKind>;
+pub DeriveAttrStruct: ast::Decl = {
+    Sp<DeriveKind>,
+    // `#derive(...)` may come before `pub`, as attributes do.
+    <l:@L> "#derive" "(" <ids:IdentifierList> ")" "pub" <d:DerivedItem> <r:@R> => {
+        let derived = Node::new(DeclKind::Derived(ids, Box::new(d)), l..r);
+        Node::new(DeclKind::Pub(Box::new(derived)), l..r)
+    },
+};
+
+DerivedItem: ast::Decl = {
+    StructDecl,
+    EnumDecl,
+};
 
 DeriveKind: DeclKind = {
     "#derive" "(" <ids:IdentifierList> ")" <s:StructDecl> =>

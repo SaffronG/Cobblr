@@ -245,6 +245,7 @@ impl Mono<'_> {
             }
             ExprKind::Block(b) => self.block(b, args),
             ExprKind::Await(inner) | ExprKind::Spawn(inner) => self.expr(inner, args),
+            ExprKind::Suspend => {}
             ExprKind::Closure(c) => {
                 for (_, ty) in &mut c.params {
                     *ty = ty.substitute(args);

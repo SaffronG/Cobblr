@@ -221,6 +221,10 @@ struct Borrows<'a> {
     captures: HashMap<LocalId, CaptureMode>,
     /// Whether this is a closure's body.
     closure: bool,
+    /// Whether this is the standard library's code, whose closures may keep
+    /// what they are given: `std::sync`'s channels do, and only take values
+    /// that hold no borrows.
+    trusted: bool,
     names: &'a HashMap<LocalId, String>,
     /// The bounds of the function's type parameters.
     bounds: &'a [Bounds],
@@ -270,6 +274,7 @@ impl<'a> Borrows<'a> {
             returnable: function.ret_borrows.iter().map(|&i| function.params[i].0).collect(),
             captures: HashMap::new(),
             closure: false,
+            trusted: function.name.starts_with("std::"),
             names: &function.names,
             bounds: &function.bounds,
             checking,
@@ -310,6 +315,7 @@ impl<'a> Borrows<'a> {
             returnable,
             captures: closure.captures.iter().map(|c| (c.local, c.mode)).collect(),
             closure: true,
+            trusted: self.trusted,
             names: self.names,
             bounds: self.bounds,
             checking,
@@ -497,6 +503,9 @@ impl<'a> Borrows<'a> {
                 // was made. What it was given was not.
                 if self.captures.contains_key(&into.local) {
                     if self.captures.contains_key(&from.local) {
+                        continue;
+                    }
+                    if from.outside && self.trusted {
                         continue;
                     }
                     if from.outside {
@@ -913,7 +922,7 @@ impl<'a> Borrows<'a> {
                 let flows = &self.flows[id.0];
                 self.call(e, args, &function.ret_borrows, Some(flows))
             }
-            ExprKind::FnRef(..) => none,
+            ExprKind::FnRef(..) | ExprKind::Suspend => none,
             ExprKind::Block(b) => self.block(b),
             // The result may hold what the future held.
             ExprKind::Await(inner) => {

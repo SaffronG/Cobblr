@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+a 0
+a 1
+b 0
+a 2
+b 1
+total 5
+true
+--- stderr
+

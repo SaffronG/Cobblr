@@ -660,6 +660,9 @@ pub enum ExprKind {
     Await(Box<Expr>),
     /// `spawn(f)`: the future, started as a task of its own.
     Spawn(Box<Expr>),
+    /// `suspend()`, only in the standard library's `async fn`s: suspend
+    /// until the runtime, told of the coroutine beforehand, resumes it.
+    Suspend,
     /// A trait's method, by index, on a type parameter bounded by the trait:
     /// the trait, the method, the type it is called for, and the arguments.
     /// Monomorphization turns it into a call of the right `impl`'s method.
@@ -976,6 +979,7 @@ impl Expr {
             | ExprKind::Str(_)
             | ExprKind::Global(_)
             | ExprKind::FnRef(..)
+            | ExprKind::Suspend
             | ExprKind::Error => {}
             ExprKind::Neg(e)
             | ExprKind::Not(e)
@@ -1056,6 +1060,7 @@ impl Expr {
             | ExprKind::Str(_)
             | ExprKind::Global(_)
             | ExprKind::FnRef(..)
+            | ExprKind::Suspend
             | ExprKind::Error => {}
             ExprKind::Neg(e)
             | ExprKind::Not(e)

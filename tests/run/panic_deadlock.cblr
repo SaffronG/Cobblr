@@ -1,0 +1,7 @@
+use std::sync::{channel, Sender, Receiver};
+
+async fn main() {
+    let (tx, rx): (Sender<int>, Receiver<int>) = channel();
+    println("waiting");
+    await rx.recv();
+}

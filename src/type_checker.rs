@@ -5115,6 +5115,14 @@ fn infer_call(
         // A user's own `print` is found above and takes priority.
         None if is_print(name) => return infer_print(env, name, args, span),
         None if name == "spawn" => return infer_spawn(env, args, span),
+        // The standard library's own way to wait for the runtime.
+        None if name == "suspend" && env.in_async && (env.module == "std" || env.module.starts_with("std::")) => {
+            return typed::Expr {
+                kind: typed::ExprKind::Suspend,
+                ty: Type::Unit,
+                span,
+            };
+        }
         None => {
             env.error(
                 Diagnostic::error("E0201", format!("cannot find function `{}`", name))
@@ -5199,6 +5207,16 @@ fn call_fn(
         return error_expr(span);
     };
     if !meets_bounds(env, &sig, &type_args, &span) {
+        return error_expr(span);
+    }
+    // A channel's values may go to another task, which may outlive any
+    // borrow.
+    if sig.full_name == "std::sync::channel" && type_args.iter().any(|t| env.types.may_borrow(t, true)) {
+        env.error(
+            Diagnostic::error("E0257", format!("a channel cannot carry `{}`, which may hold a borrow", type_args[0]))
+                .primary(span.clone(), "in this channel")
+                .help("send owned values, such as `String` rather than `BStr`"),
+        );
         return error_expr(span);
     }
     let checked = reborrow_args(checked, &sig.params);
