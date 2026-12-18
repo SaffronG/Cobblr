@@ -6,6 +6,7 @@
 
 // `getenv` is standard C; the Windows headers would rather it were not used.
 #define _CRT_SECURE_NO_WARNINGS
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -161,9 +162,17 @@ int32_t cobblr_text_compare(const char *a, int64_t a_len, const char *b, int64_t
 // Each function writes to `out`, a String being built, or to stdout when it
 // is null: printing and `++` share them.
 
+// What `eprint` writes to stands for stderr.
+#define STDERR_OUT ((String *)1)
+
 void cobblr_write_text(String *out, const char *text, int64_t len) {
     if (!out) {
         fwrite(text, 1, (size_t)len, stdout);
+        return;
+    }
+    if (out == STDERR_OUT) {
+        fflush(stdout);
+        fwrite(text, 1, (size_t)len, stderr);
         return;
     }
     if (len > 0) {
@@ -518,4 +527,186 @@ void cobblr_check_range(const void *items, int64_t len, int64_t start, int64_t e
                  (long long)start, (long long)end, (long long)len);
         cobblr_panic(message, file, line, column);
     }
+}
+
+// ---------- The standard library's functions ----------
+//
+// Called from Cobblr's `extern fn`s in src/std: only numbers and pointers
+// cross, which every platform passes the same way.
+
+// A `BStr`, `{ ptr, i64 }` in LLVM.
+typedef struct {
+    const char *ptr;
+    int64_t len;
+} Text;
+
+static int program_argc = 0;
+static char **program_argv = NULL;
+
+void cobblr_set_args(int32_t argc, char **argv) {
+    program_argc = argc;
+    program_argv = argv;
+}
+
+int64_t cobblr_arg_count(void) {
+    return program_argc;
+}
+
+// Append the argument at `index` to `out`.
+void cobblr_arg(int64_t index, String *out) {
+    if (index >= 0 && index < program_argc) {
+        cobblr_write_text(out, program_argv[index], (int64_t)strlen(program_argv[index]));
+    }
+}
+
+// Text as a C string, which the caller frees.
+static char *c_string(const Text *text) {
+    char *s = cobblr_alloc(text->len + 1);
+    memcpy(s, text->ptr, (size_t)text->len);
+    s[text->len] = '\0';
+    return s;
+}
+
+// Append the environment variable `name` to `out`: 1 if it is set.
+int64_t cobblr_env_var(const Text *name, String *out) {
+    char *key = c_string(name);
+    const char *value = getenv(key);
+    cobblr_free(key);
+    if (!value) {
+        return 0;
+    }
+    cobblr_write_text(out, value, (int64_t)strlen(value));
+    return 1;
+}
+
+// Append the next line of stdin to `out`, without its line ending: 0 once
+// there are no more.
+int64_t cobblr_read_line(String *out) {
+    int c = getchar();
+    if (c == EOF) {
+        return 0;
+    }
+    while (c != EOF && c != '\n') {
+        char byte = (char)c;
+        cobblr_write_text(out, &byte, 1);
+        c = getchar();
+    }
+    if (out->len > 0 && out->ptr[out->len - 1] == '\r') {
+        out->len--;
+    }
+    return 1;
+}
+
+static void write_error(String *out, const char *what, const Text *path) {
+    write_c(out, what);
+    write_c(out, " `");
+    cobblr_write_text(out, path->ptr, path->len);
+    write_c(out, "`: ");
+    write_c(out, strerror(errno));
+}
+
+// Append the whole of a file to `out`: 0, or else 1 with a message in `out`
+// instead.
+int64_t cobblr_read_file(const Text *path, String *out) {
+    char *name = c_string(path);
+    FILE *file = fopen(name, "rb");
+    cobblr_free(name);
+    if (!file) {
+        write_error(out, "cannot read", path);
+        return 1;
+    }
+    char buffer[4096];
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof buffer, file)) > 0) {
+        cobblr_write_text(out, buffer, (int64_t)n);
+    }
+    int failed = ferror(file);
+    fclose(file);
+    if (failed) {
+        out->len = 0;
+        write_error(out, "cannot read", path);
+        return 1;
+    }
+    return 0;
+}
+
+// Write `text` as the whole of a file: 0, or else 1 with a message in
+// `error`.
+int64_t cobblr_write_file(const Text *path, const Text *text, String *error) {
+    char *name = c_string(path);
+    FILE *file = fopen(name, "wb");
+    cobblr_free(name);
+    if (!file || fwrite(text->ptr, 1, (size_t)text->len, file) != (size_t)text->len) {
+        write_error(error, "cannot write", path);
+        if (file) {
+            fclose(file);
+        }
+        return 1;
+    }
+    fclose(file);
+    return 0;
+}
+
+// Append `text` to `out` with ASCII letters in upper or lower case.
+void cobblr_text_upper(const Text *text, String *out) {
+    for (int64_t i = 0; i < text->len; i++) {
+        char c = text->ptr[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        cobblr_write_text(out, &c, 1);
+    }
+}
+
+void cobblr_text_lower(const Text *text, String *out) {
+    for (int64_t i = 0; i < text->len; i++) {
+        char c = text->ptr[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = (char)(c - 'A' + 'a');
+        }
+        cobblr_write_text(out, &c, 1);
+    }
+}
+
+// Read a whole decimal integer, with an optional sign: 1 if it is one and
+// fits in 64 bits.
+int64_t cobblr_parse_int(const Text *text, int64_t *out) {
+    if (text->len == 0 || text->len > 30) {
+        return 0;
+    }
+    char buffer[32];
+    memcpy(buffer, text->ptr, (size_t)text->len);
+    buffer[text->len] = '\0';
+    if (!(buffer[0] == '-' || buffer[0] == '+' || (buffer[0] >= '0' && buffer[0] <= '9'))) {
+        return 0;
+    }
+    char *end;
+    errno = 0;
+    long long value = strtoll(buffer, &end, 10);
+    if (*end != '\0' || errno == ERANGE || end == buffer) {
+        return 0;
+    }
+    *out = (int64_t)value;
+    return 1;
+}
+
+// Read a whole decimal number: 1 if it is one.
+int64_t cobblr_parse_float(const Text *text, double *out) {
+    if (text->len == 0 || text->len > 60) {
+        return 0;
+    }
+    char buffer[64];
+    memcpy(buffer, text->ptr, (size_t)text->len);
+    buffer[text->len] = '\0';
+    char c = buffer[0];
+    if (!(c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9'))) {
+        return 0;
+    }
+    char *end;
+    double value = strtod(buffer, &end);
+    if (*end != '\0' || end == buffer) {
+        return 0;
+    }
+    *out = value;
+    return 1;
 }

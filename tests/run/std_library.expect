@@ -1,0 +1,22 @@
+exit: 0
+--- stdout
+[Hello, World]
+true true
+true Some(2)
+["a", "b", "", "c"]
+["one", "two", "three"]
+a+b+c
+MIXED mixed
+Ok(42) Err("not an integer: \"4x\"")
+Ok(2.5)
+3 9 1024
+4 3
+["alpha", "beta", "gamma"]
+true
+written
+true
+None
+1
+None
+--- stderr
+to stderr 1

@@ -92,6 +92,8 @@ pub enum Token {
     Mod,
     #[token("pub")]
     Pub,
+    #[token("extern")]
+    Extern,
     #[token("continue")]
     Continue,
     #[token("return")]

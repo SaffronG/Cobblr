@@ -1,0 +1,3 @@
+extern fn puts(text: &BStr) -> int;
+
+fn main() {}

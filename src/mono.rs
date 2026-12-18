@@ -276,7 +276,7 @@ impl Mono<'_> {
                     self.block(&mut arm.body, args);
                 }
             }
-            ExprKind::Print(parts) => {
+            ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(value) = part {
                         self.expr(value, args);

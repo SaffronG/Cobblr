@@ -55,6 +55,8 @@ pub enum DeclKind {
     Module(Ident, Option<Vec<Decl>>),
     /// `pub` before a declaration: other modules can use it.
     Pub(Box<Decl>),
+    /// `extern fn name(params) -> ret;`, a function of the C runtime.
+    Extern(Ident, Vec<Param>, Option<TypeExpr>),
 }
 
 impl Decl {

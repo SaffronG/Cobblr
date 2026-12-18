@@ -14,7 +14,7 @@ const RUNTIME: &str = include_str!("../runtime/cobblr_rt.c");
 const USAGE: &str = "\
 Usage:
   cobblr build <file> [-o <output>] [--emit-llvm]
-  cobblr run <file>
+  cobblr run <file> [-- <args>...]
   cobblr check <file>
   cobblr [file]          print the syntax tree
 
@@ -61,6 +61,8 @@ struct Options {
     file: String,
     output: Option<PathBuf>,
     emit_llvm: bool,
+    /// What `run` gives the program, after `--`.
+    program_args: Vec<String>,
 }
 
 impl Options {
@@ -68,9 +70,13 @@ impl Options {
         let mut file = None;
         let mut output = None;
         let mut emit_llvm = false;
+        let mut program_args = Vec::new();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--" if !is_build => {
+                    program_args.extend(args.by_ref().cloned());
+                }
                 "-o" if is_build => match args.next() {
                     Some(path) => output = Some(PathBuf::from(path)),
                     None => return Err(format!("-o needs a path\n\n{}", USAGE).into()),
@@ -90,6 +96,7 @@ impl Options {
                 file,
                 output,
                 emit_llvm,
+                program_args,
             }),
             None => Err(format!("no file given\n\n{}", USAGE).into()),
         }
@@ -117,6 +124,33 @@ impl Options {
 
 /// Functions written in Cobblr that come with every program: see the file.
 const PRELUDE: &str = include_str!("prelude.cblr");
+
+/// The standard library's modules, written in Cobblr: `std::io` and so on.
+const STD: &[(&str, &str)] = &[
+    ("io", include_str!("std/io.cblr")),
+    ("env", include_str!("std/env.cblr")),
+    ("math", include_str!("std/math.cblr")),
+    ("text", include_str!("std/text.cblr")),
+];
+
+/// `pub mod std { pub mod io { ... } ... }`, from the files above.
+fn std_module(sources: &mut SourceMap) -> ast::Decl {
+    let public = |decl: ast::Decl| {
+        let span = decl.span.clone();
+        ast::Decl::new(ast::DeclKind::Pub(Box::new(decl)), span)
+    };
+    let modules = STD
+        .iter()
+        .map(|(name, text)| {
+            let base = sources.add(&format!("<std::{}>", name), text);
+            let decls = parse_at(text, base).expect("the standard library parses").decls;
+            let name = ast::Ident::new(name.to_string(), base..base);
+            public(ast::Decl::new(ast::DeclKind::Module(name, Some(decls)), base..base))
+        })
+        .collect();
+    let name = ast::Ident::new("std".to_string(), 0..0);
+    public(ast::Decl::new(ast::DeclKind::Module(name, Some(modules)), 0..0))
+}
 
 /// A checked program and the files it came from.
 struct Compiled {
@@ -158,9 +192,10 @@ fn compile(file: &str) -> Result<Compiled, Failure> {
             if !errors.is_empty() {
                 return Err(errors);
             }
-            // The prelude's declarations come first.
+            // The prelude's declarations come first, and the standard library.
             let prelude = parse_at(PRELUDE, prelude_base).expect("the prelude parses");
             let user = std::mem::replace(&mut ast.decls, prelude.decls);
+            ast.decls.push(std_module(&mut sources));
             ast.decls.extend(user);
             type_checker::type_check(&ast)
         });
@@ -256,6 +291,7 @@ fn build_and_run(options: &Options) -> Result<i32, Failure> {
         .with_extension(env::consts::EXE_EXTENSION);
     link(&dir, &ir, &exe)?;
     let status = Command::new(&exe)
+        .args(&options.program_args)
         .status()
         .map_err(|e| format!("cannot run `{}`: {}", exe.display(), e))?;
     Ok(status.code().unwrap_or(1))

@@ -288,7 +288,7 @@ impl Moves<'_> {
                 self.declare(*local);
                 self.expr(body, consume);
             }
-            ExprKind::Print(parts) => {
+            ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(value) = part {
                         self.expr(value, false);

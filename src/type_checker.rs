@@ -20,14 +20,22 @@ use std::collections::{HashMap, HashSet};
 /// The driver adds the prelude, src/prelude.cblr, to every program.
 const PRELUDE_VEC: &str = "cobblr_vec_";
 
+/// The prelude's methods of text are named this, then the method.
+const PRELUDE_TEXT: &str = "cobblr_str_";
+
 pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>> {
     let mut env = TcEnv::default();
     let declared = env.declare(root);
     // Messages name the prelude's functions as the methods they provide.
     for (name, id) in &env.functions {
-        if let (Some(method), Some(id)) = (name.strip_prefix(PRELUDE_VEC), id) {
+        let shown = match (name.strip_prefix(PRELUDE_VEC), name.strip_prefix(PRELUDE_TEXT)) {
+            (Some(method), _) => format!("Vec::{}", method),
+            (_, Some(method)) => format!("String::{}", method),
+            _ => continue,
+        };
+        if let Some(id) = id {
             let sig = &mut env.signatures[id.0];
-            sig.full_name = format!("Vec::{}", method);
+            sig.full_name = shown;
             sig.prelude = true;
         }
     }
@@ -79,6 +87,8 @@ struct FnDecl<'a> {
     curried: Option<&'a [ast::Param]>,
     /// The module it is declared in, whose names its body sees.
     module: String,
+    /// Whether it is an `extern fn` of the C runtime, with no body.
+    external: bool,
 }
 
 #[derive(Clone)]
@@ -436,6 +446,11 @@ impl TcEnv {
                         declared.push(f);
                     }
                 }
+                DeclKind::Extern(name, params, ret) => {
+                    if let Some(f) = self.declare_extern(name, params, ret, item.public, &mut seen) {
+                        declared.push(f);
+                    }
+                }
                 DeclKind::Impl(generics, target, body) => {
                     self.declare_impl(generics, target, body, &mut declared)
                 }
@@ -627,7 +642,55 @@ impl TcEnv {
             self_type: self_type.cloned(),
             curried,
             module: self.module.clone(),
+            external: false,
         }
+    }
+
+    /// `extern fn name(params) -> ret;` in the standard library: a function
+    /// of the C runtime. What crosses to C must be a number or a reference,
+    /// which every platform passes the same way.
+    fn declare_extern<'a>(
+        &mut self,
+        name: &'a ast::Ident,
+        params: &'a [ast::Param],
+        ret: &'a Option<ast::TypeExpr>,
+        public: bool,
+        seen: &mut HashMap<String, Span>,
+    ) -> Option<FnDecl<'a>> {
+        if self.module != "std" && !self.module.starts_with("std::") {
+            self.error(
+                Diagnostic::error("E0254", "only the standard library can declare `extern` functions")
+                    .primary(name.span.clone(), "not in `std`"),
+            );
+            return None;
+        }
+        let path = self.qualify(&name.kind);
+        if let Some(first) = seen.insert(path.clone(), name.span.clone()) {
+            self.error(
+                Diagnostic::error("E0202", format!("`{}` is defined twice", name.kind))
+                    .primary(name.span.clone(), "defined again here")
+                    .secondary(first, "first defined here"),
+            );
+            return None;
+        }
+        // Nothing reads it: an external function's body is not checked.
+        let body: &'a ast::Block = Box::leak(Box::new(ast::Block::new(ast::BlockKind::new(Vec::new(), None), name.span.clone())));
+        let mut decl = self.declare_fn_in_scope(name, params, ret, body, None, None);
+        decl.external = true;
+        let crosses = |ty: &Type| {
+            matches!(ty, Type::Int32 | Type::Int64 | Type::Float32 | Type::Float64 | Type::Char | Type::Ref(..))
+        };
+        let sig = decl.sig.clone();
+        if let Some(bad) = sig.params.iter().chain([&sig.ret]).find(|t| !crosses(t) && **t != Type::Unit) {
+            self.error(
+                Diagnostic::error("E0254", format!("`{}` cannot be passed to or from C", bad))
+                    .primary(name.span.clone(), "in this `extern` function")
+                    .note("only numbers and references can"),
+            );
+        }
+        self.visibility.insert(path.clone(), (self.module.clone(), public));
+        self.functions.insert(path, Some(FnId(self.signatures.len() - 1)));
+        Some(decl)
     }
 
     /// `impl Type { ... }`: methods and associated functions of a struct or enum.
@@ -1758,6 +1821,11 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     }
 
     let body = match decl.curried {
+        _ if decl.external => typed::Block {
+            stmts: Vec::new(),
+            value: None,
+            ty: Type::Unit,
+        },
         // The closure taking the second group, which owns the first.
         Some(second) => {
             let closure = check_closure(env, second, decl.body, true, Some(&decl.sig.ret), decl.body.span.clone());
@@ -1773,6 +1841,7 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     let self_by_ref = matches!(decl.sig.receiver, Some(ParamMode::Ref | ParamMode::MutRef));
     typed::Function {
         name: decl.sig.full_name.clone(),
+        external: decl.external,
         ret_borrows: env.types.returned_borrows(&decl.sig.params, &decl.sig.ret, self_by_ref),
         params,
         ret: decl.sig.ret.clone(),
@@ -5523,6 +5592,14 @@ fn builtin_method(
             return Some(result);
         }
     }
+    // The methods of text in the prelude, given the text as a `BStr`.
+    if ty.is_text() {
+        if let Some(Some(id)) = env.functions.get(&format!("{}{}", PRELUDE_TEXT, name)).copied() {
+            let text = deref_all(value.clone());
+            let text = if text.ty == Type::String { view(text) } else { text };
+            return Some(call_fn(env, id, vec![text], args, None, span));
+        }
+    }
     if matches!(name, "chars" | "bytes") && ty.is_text() {
         env.error(
             Diagnostic::error("E0301", format!("`{}()` can only be used in a `for` loop, for now", name))
@@ -5833,7 +5910,7 @@ fn evaluate_last_first(env: &mut TcEnv, mut call: typed::Expr) -> typed::Expr {
     let last = match &mut call.kind {
         typed::ExprKind::Call(_, _, args) if args.len() > 1 => args.last_mut(),
         typed::ExprKind::CallValue(_, args) if !args.is_empty() => args.last_mut(),
-        typed::ExprKind::Print(parts) => parts
+        typed::ExprKind::Print(parts, _) => parts
             .iter_mut()
             .filter_map(|p| match p {
                 PrintPart::Value(e) => Some(e),
@@ -5864,14 +5941,14 @@ fn evaluate_last_first(env: &mut TcEnv, mut call: typed::Expr) -> typed::Expr {
 }
 
 fn is_print(name: &str) -> bool {
-    name == "print" || name == "println"
+    matches!(name, "print" | "println" | "eprint" | "eprintln")
 }
 
 fn infer_print(env: &mut TcEnv, name: &str, args: &[ast::Expr], span: Span) -> typed::Expr {
-    let newline = name == "println";
+    let newline = name.ends_with("ln");
     let Some((format, values)) = args.split_first() else {
         if newline {
-            return print_expr(vec![PrintPart::Text("\n".to_string())], span);
+            return print_expr(vec![PrintPart::Text("\n".to_string())], name.starts_with('e'), span);
         }
         env.error(
             Diagnostic::error("E0209", "`print` needs a format string")
@@ -5954,12 +6031,12 @@ fn infer_print(env: &mut TcEnv, name: &str, args: &[ast::Expr], span: Span) -> t
         }
         parts.extend(values.next().map(PrintPart::Value));
     }
-    print_expr(parts, span)
+    print_expr(parts, name.starts_with('e'), span)
 }
 
-fn print_expr(parts: Vec<PrintPart>, span: Span) -> typed::Expr {
+fn print_expr(parts: Vec<PrintPart>, stderr: bool, span: Span) -> typed::Expr {
     typed::Expr {
-        kind: typed::ExprKind::Print(parts),
+        kind: typed::ExprKind::Print(parts, stderr),
         ty: Type::Unit,
         span,
     }
@@ -6157,6 +6234,7 @@ fn unsupported_decl(decl: &DeclKind) -> &'static str {
         DeclKind::Import(..) => "imports",
         DeclKind::Module(..) => "modules",
         DeclKind::Pub(..) => "`pub`",
+        DeclKind::Extern(..) => "`extern` functions",
         DeclKind::Function(..) | DeclKind::AsyncFunction(..) => "functions",
     }
 }

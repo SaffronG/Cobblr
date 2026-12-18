@@ -986,7 +986,7 @@ impl<'a> Borrows<'a> {
                 self.hold(*local, loans);
                 self.expr(body, consume)
             }
-            ExprKind::Print(parts) => {
+            ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(value) = part {
                         self.expr(value, false);

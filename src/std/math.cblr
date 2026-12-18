@@ -1,0 +1,43 @@
+// std::math: numbers. Functions on floats have names of their own, as in C,
+// where an `int` version exists too: `abs` and `fabs`, `min` and `fmin`.
+
+pub let PI: f64 = 3.141592653589793;
+pub let E: f64 = 2.718281828459045;
+
+pub fn abs(n: int) -> int {
+    if n < 0 { -n } else { n }
+}
+
+pub fn min(a: int, b: int) -> int {
+    if a < b { a } else { b }
+}
+
+pub fn max(a: int, b: int) -> int {
+    if a > b { a } else { b }
+}
+
+// `base` to the power `exp`, which must not be negative; panics on overflow.
+pub fn ipow(base: int, exp: int) -> int {
+    let mut result = 1;
+    let mut i = 0;
+    while i < exp {
+        result *= base;
+        i += 1;
+    }
+    result
+}
+
+pub extern fn sqrt(x: f64) -> f64;
+pub extern fn pow(x: f64, y: f64) -> f64;
+pub extern fn floor(x: f64) -> f64;
+pub extern fn ceil(x: f64) -> f64;
+pub extern fn round(x: f64) -> f64;
+pub extern fn fabs(x: f64) -> f64;
+pub extern fn fmin(a: f64, b: f64) -> f64;
+pub extern fn fmax(a: f64, b: f64) -> f64;
+pub extern fn sin(x: f64) -> f64;
+pub extern fn cos(x: f64) -> f64;
+pub extern fn tan(x: f64) -> f64;
+pub extern fn exp(x: f64) -> f64;
+pub extern fn log(x: f64) -> f64;
+pub extern fn log10(x: f64) -> f64;

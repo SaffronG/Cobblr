@@ -42,6 +42,9 @@ const POISON: &str = "poison";
 /// Where printing goes: no `String`, so stdout.
 const STDOUT: &str = "null";
 
+/// Where `eprint` goes: stderr, which the runtime knows by this address.
+const STDERR: &str = "inttoptr (i64 1 to ptr)";
+
 /// Functions defined in runtime/cobblr_rt.c.
 const RUNTIME: &str = "\
 declare void @cobblr_write_text(ptr, ptr, i64)
@@ -64,6 +67,7 @@ declare ptr @cobblr_vec_insert(ptr, i64, i64, ptr, i32, i32)
 declare void @cobblr_vec_remove(ptr, i64, i64, ptr, ptr, i32, i32)
 declare void @cobblr_reverse(ptr, i64, i64)
 declare ptr @cobblr_alloc(i64)
+declare void @cobblr_set_args(i32, ptr)
 declare void @cobblr_env_retain(ptr)
 declare void @cobblr_env_release(ptr)
 declare void @cobblr_check_split(i64, i64, ptr, i32, i32)
@@ -109,7 +113,7 @@ pub fn emit(program: &Program, sources: &SourceMap) -> String {
     out += &functions;
     out += &codegen.helpers;
     out += &format!(
-        "; The C entry point.\ndefine i32 @main() {{\n  call void {main}()\n  call void @cobblr_exit()\n  ret i32 0\n}}\n"
+        "; The C entry point.\ndefine i32 @main(i32 %argc, ptr %argv) {{\n  call void @cobblr_set_args(i32 %argc, ptr %argv)\n  call void {main}()\n  call void @cobblr_exit()\n  ret i32 0\n}}\n"
     );
     out
 }
@@ -215,6 +219,16 @@ fn kind(e: &Expr) -> Kind {
 
 impl<'a> Codegen<'a> {
     fn function(&mut self, function: &Function) -> String {
+        // A function of the C runtime is only declared.
+        if function.external {
+            let params: Vec<String> = function
+                .params
+                .iter()
+                .filter(|(_, ty)| ty.is_value())
+                .map(|(_, ty)| self.ty(ty))
+                .collect();
+            return format!("declare {} {}({})\n\n", self.ty(&function.ret), symbol(function), params.join(", "));
+        }
         self.f = FnState::new(function.ret.clone());
         self.f.scopes.push(Vec::new());
 
@@ -1445,7 +1459,8 @@ impl<'a> Codegen<'a> {
                 }
                 self.expr(body)
             }
-            ExprKind::Print(parts) => {
+            ExprKind::Print(parts, stderr) => {
+                let out = if *stderr { STDERR } else { STDOUT };
                 // Evaluate everything first, so a panic prints none of it.
                 let values: Vec<(Type, String)> = parts
                     .iter()
@@ -1457,10 +1472,10 @@ impl<'a> Codegen<'a> {
                 let mut values = values.into_iter();
                 for part in parts {
                     match part {
-                        PrintPart::Text(text) => self.write_text(text, STDOUT),
+                        PrintPart::Text(text) => self.write_text(text, out),
                         PrintPart::Value(_) => {
                             if let Some((ty, value)) = values.next() {
-                                self.write_value(&ty, &value, STDOUT, false);
+                                self.write_value(&ty, &value, out, false);
                             }
                         }
                     }
@@ -2527,6 +2542,10 @@ fn closure_env(c: &Closure) -> Type {
 }
 
 fn symbol(function: &Function) -> String {
+    if function.external {
+        let name = function.name.rsplit("::").next().unwrap_or(&function.name);
+        return format!("@{}", name);
+    }
     format!("@\"cobblr.{}\"", function.name)
 }
 

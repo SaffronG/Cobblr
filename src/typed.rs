@@ -520,6 +520,9 @@ pub struct Global {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
+    /// Whether it is written in C, outside the program: its body is empty,
+    /// and it is called by the last part of its name.
+    pub external: bool,
     pub params: Vec<(LocalId, Type)>,
     pub ret: Type,
     /// The names of the locals that have one, for messages.
@@ -653,7 +656,8 @@ pub enum ExprKind {
     Deref(Box<Expr>),
     /// Evaluates the value, names it, then evaluates the body.
     Let(LocalId, Box<Expr>, Box<Expr>),
-    Print(Vec<PrintPart>),
+    /// `print` or `println`, or to stderr when `eprint` or `eprintln`.
+    Print(Vec<PrintPart>, bool),
     /// A string literal, a `BStr` of text in the executable.
     Str(String),
     /// A global variable, by index in `Program::globals`.
@@ -990,7 +994,7 @@ impl Expr {
             }
             ExprKind::Closure(c) => c.captures.iter().for_each(|cap| f(&cap.place)),
             ExprKind::Block(b) => b.exprs(f),
-            ExprKind::Print(parts) => {
+            ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(e) = part {
                         f(e);
@@ -1069,7 +1073,7 @@ impl Expr {
             }
             ExprKind::Closure(c) => c.captures.iter_mut().for_each(|cap| f(&mut cap.place)),
             ExprKind::Block(b) => b.exprs_mut(f),
-            ExprKind::Print(parts) => {
+            ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(e) = part {
                         f(e);

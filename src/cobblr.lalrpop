@@ -62,7 +62,16 @@ pub Declaration: ast::Decl = {
     <id:ImportDecl> => id,
     <da:DeriveAttrStruct> => da,
     <md:ModDecl> => md,
+    <ed:ExternDecl> => ed,
     <l:@L> "pub" <d:PubItem> <r:@R> => Node::new(DeclKind::Pub(Box::new(d)), l..r),
+};
+
+// A function of the runtime, written in C: only for the standard library.
+ExternDecl: ast::Decl = Sp<ExternKind>;
+
+ExternKind: DeclKind = {
+    "extern" "fn" <name:Ident> "(" <params:ParamList> ")" <ret:ReturnType?> ";" =>
+        DeclKind::Extern(name, params, ret),
 };
 
 // What `pub` may come before.
@@ -74,6 +83,7 @@ PubItem: ast::Decl = {
     <ld:LetDecl> => ld,
     <da:DeriveAttrStruct> => da,
     <md:ModDecl> => md,
+    <ed:ExternDecl> => ed,
 };
 
 // `mod name;` loads a module from its own file; `mod name { ... }` is one
@@ -722,6 +732,7 @@ extern {
     "move" => Token::Move,
     "mod" => Token::Mod,
     "pub" => Token::Pub,
+    "extern" => Token::Extern,
     "#derive" => Token::Derive,
     "::" => Token::DoubleColon,
     ":" => Token::Colon,

@@ -1,0 +1,36 @@
+// std::io: reading and writing text. `eprint` and `eprintln`, which write to
+// stderr, are built in, as `print` and `println` are.
+
+extern fn cobblr_read_line(out: &mut String) -> int;
+extern fn cobblr_read_file(path: &BStr, out: &mut String) -> int;
+extern fn cobblr_write_file(path: &BStr, text: &BStr, error: &mut String) -> int;
+
+// The next line of stdin, without its line ending, or `None` at its end.
+pub fn read_line() -> Option<String> {
+    let mut line = String::new();
+    if cobblr_read_line(&mut line) == 0 {
+        None
+    } else {
+        Some(line)
+    }
+}
+
+// The whole of a file, or why it could not be read.
+pub fn read_file(path: BStr) -> Result<String, String> {
+    let mut text = String::new();
+    if cobblr_read_file(&path, &mut text) == 0 {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+// Make `text` the whole of a file, or say why it could not be written.
+pub fn write_file(path: BStr, text: BStr) -> Result<(), String> {
+    let mut error = String::new();
+    if cobblr_write_file(&path, &text, &mut error) == 0 {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
