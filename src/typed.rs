@@ -1014,10 +1014,10 @@ impl Expr {
             | ExprKind::Variant(_, items)
             | ExprKind::Concat(items)
             | ExprKind::VecLit(items)
-            | ExprKind::VecOp(_, items) => items.iter().for_each(|e| f(e)),
+            | ExprKind::VecOp(_, items) => items.iter().for_each(&mut *f),
             ExprKind::CallValue(callee, args) => {
                 f(callee);
-                args.iter().for_each(|e| f(e));
+                args.iter().for_each(&mut *f);
             }
             ExprKind::Closure(c) => c.captures.iter().for_each(|cap| f(&cap.place)),
             ExprKind::Block(b) => b.exprs(f),
@@ -1095,10 +1095,10 @@ impl Expr {
             | ExprKind::Variant(_, items)
             | ExprKind::Concat(items)
             | ExprKind::VecLit(items)
-            | ExprKind::VecOp(_, items) => items.iter_mut().for_each(|e| f(e)),
+            | ExprKind::VecOp(_, items) => items.iter_mut().for_each(&mut *f),
             ExprKind::CallValue(callee, args) => {
                 f(callee);
-                args.iter_mut().for_each(|e| f(e));
+                args.iter_mut().for_each(&mut *f);
             }
             ExprKind::Closure(c) => c.captures.iter_mut().for_each(|cap| f(&mut cap.place)),
             ExprKind::Block(b) => b.exprs_mut(f),

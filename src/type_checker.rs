@@ -1402,17 +1402,17 @@ impl TcEnv {
 
     fn resolve_type(&mut self, ty: &ast::TypeExpr) -> Type {
         match &ty.kind {
-            TypeKind::Int32 => return Type::Int32,
-            TypeKind::Int64 => return Type::Int64,
-            TypeKind::Float32 => return Type::Float32,
-            TypeKind::Float64 => return Type::Float64,
-            TypeKind::Bool => return Type::Bool,
-            TypeKind::Tuple(items) if items.is_empty() => return Type::Unit,
+            TypeKind::Int32 => Type::Int32,
+            TypeKind::Int64 => Type::Int64,
+            TypeKind::Float32 => Type::Float32,
+            TypeKind::Float64 => Type::Float64,
+            TypeKind::Bool => Type::Bool,
+            TypeKind::Tuple(items) if items.is_empty() => Type::Unit,
             TypeKind::Tuple(items) => {
-                return Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect());
+                Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect())
             }
             TypeKind::Custom(name) if name == "Self" => {
-                return match self.self_type.clone() {
+                match self.self_type.clone() {
                     Some(ty) => ty,
                     None => {
                         self.error(
@@ -1421,18 +1421,18 @@ impl TcEnv {
                         );
                         Type::Error
                     }
-                };
+                }
             }
             // A type parameter in scope hides a type of the same name.
             TypeKind::Custom(name) if self.type_params.iter().any(|(n, ..)| n == name) => {
                 let (_, param, _) = self.type_params.iter().rev().find(|(n, ..)| n == name).expect("found above");
-                return param.clone();
+                param.clone()
             }
             TypeKind::Custom(name) if self.type_path(name).is_some() => {
                 let path = self.type_path(name).expect("checked above");
                 self.report_private(&path, &ty.span);
                 let generic = self.type_names[&path].clone();
-                return self.instantiate_type(generic, Vec::new(), name, ty.span.clone());
+                self.instantiate_type(generic, Vec::new(), name, ty.span.clone())
             }
             TypeKind::Custom(name) if self.trait_named(name).is_some() => {
                 self.error(
@@ -1440,7 +1440,7 @@ impl TcEnv {
                         .primary(ty.span.clone(), "a trait")
                         .help(format!("use a type parameter: `fn f<T: {}>(x: T)`", name)),
                 );
-                return Type::Error;
+                Type::Error
             }
             TypeKind::Generic(name, args) if name.kind == "Option" || name.kind == "Result" => {
                 let wanted = if name.kind == "Option" { 1 } else { 2 };
@@ -1458,11 +1458,10 @@ impl TcEnv {
                 }
                 let mut args = args.into_iter();
                 let first = args.next().unwrap_or(Type::Error);
-                let resolved = match args.next() {
+                match args.next() {
                     Some(second) => Type::result(first, second),
                     None => Type::option(first),
-                };
-                return resolved;
+                }
             }
             TypeKind::Custom(name) if name == "Vec" => {
                 self.error(
@@ -1470,7 +1469,7 @@ impl TcEnv {
                         .primary(ty.span.clone(), "missing `<...>`")
                         .help("write `Vec<int>`, for example"),
                 );
-                return Type::Error;
+                Type::Error
             }
             TypeKind::Custom(name) if name == "Option" || name == "Result" => {
                 self.error(
@@ -1478,7 +1477,7 @@ impl TcEnv {
                         .primary(ty.span.clone(), "missing `<...>`")
                         .help(if name == "Option" { "write `Option<int>`, for example" } else { "write `Result<int, bool>`, for example" }),
                 );
-                return Type::Error;
+                Type::Error
             }
             TypeKind::Custom(name) => {
                 let mut error = Diagnostic::error("E0203", format!("unknown type `{}`", name))
@@ -1487,17 +1486,17 @@ impl TcEnv {
                     error = error.help("use `BStr` for borrowed text or `String` for owned text");
                 }
                 self.error(error);
-                return Type::Error;
+                Type::Error
             }
-            TypeKind::Char => return Type::Char,
-            TypeKind::String => return Type::String,
-            TypeKind::BStr => return Type::BStr,
+            TypeKind::Char => Type::Char,
+            TypeKind::String => Type::String,
+            TypeKind::BStr => Type::BStr,
             TypeKind::Generic(name, args) if self.type_path(&name.kind).is_some() => {
                 let path = self.type_path(&name.kind).expect("checked above");
                 self.report_private(&path, &ty.span);
                 let generic = self.type_names[&path].clone();
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
-                return self.instantiate_type(generic, args, &name.kind, ty.span.clone());
+                self.instantiate_type(generic, args, &name.kind, ty.span.clone())
             }
             TypeKind::Generic(name, args) if (name.kind == "Future" || name.kind == "JoinHandle") && args.len() == 1 => {
                 let inner = Box::new(self.resolve_type(&args[0]));
@@ -1512,7 +1511,7 @@ impl TcEnv {
                     return Type::Error;
                 }
                 let item = self.resolve_type(&args[0]);
-                return Type::Vec(Box::new(item));
+                Type::Vec(Box::new(item))
             }
             TypeKind::Generic(name, _) => {
                 let known = ["int", "i32", "i64", "f32", "f64", "bool", "char"].contains(&name.kind.as_str());
@@ -1524,7 +1523,7 @@ impl TcEnv {
                         .primary(name.span.clone(), "not found")
                 };
                 self.error(error);
-                return Type::Error;
+                Type::Error
             }
             TypeKind::Reference(inner) | TypeKind::MutableReference(inner) => {
                 let mutable = matches!(ty.kind, TypeKind::MutableReference(_));
@@ -1532,14 +1531,14 @@ impl TcEnv {
                     return Type::Slice(Box::new(self.resolve_type(item)), mutable);
                 }
                 let inner_ty = self.resolve_type(inner);
-                return Type::Ref(Box::new(inner_ty), mutable);
+                Type::Ref(Box::new(inner_ty), mutable)
             }
             TypeKind::Slice(_) => {
                 self.error(
                     Diagnostic::error("E0203", "a slice is always borrowed")
                         .primary(ty.span.clone(), "write `&[T]`"),
                 );
-                return Type::Error;
+                Type::Error
             }
             TypeKind::Function(params, ret) => {
                 let params = params.iter().map(|t| self.resolve_type(t)).collect();
@@ -4339,10 +4338,10 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
     // Literals are fine against a value that already had an error.
     let unknown = ty.is_unknown();
     match &pattern.kind {
-        P::Wildcard => return Some(typed::Pattern::Wildcard),
+        P::Wildcard => Some(typed::Pattern::Wildcard),
         P::Path(ast::PathExpr::Single(name)) => {
             let id = env.push_name(&name.kind, ty.clone(), false, name.span.clone());
-            return Some(typed::Pattern::Bind(id));
+            Some(typed::Pattern::Bind(id))
         }
         P::Number(ast::Number::Float64(f)) => {
             env.error(
@@ -4351,7 +4350,7 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                     .note("floats are rarely exactly equal, and NaN equals nothing")
                     .help(format!("use a guard instead: `x if x == {:?} =>`", f)),
             );
-            return None;
+            None
         }
         P::Number(n) => {
             let n = match n {
@@ -4367,21 +4366,21 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                 check_literal(env, n, ty, span);
                 return None;
             }
-            return Some(typed::Pattern::Int(n));
+            Some(typed::Pattern::Int(n))
         }
         P::Char(c) => {
             if !(*ty == Type::Char || unknown) {
                 env.error(mismatch(ty, &Type::Char, span));
                 return None;
             }
-            return Some(typed::Pattern::Int(i64::from(u32::from(*c))));
+            Some(typed::Pattern::Int(i64::from(u32::from(*c))))
         }
         P::Bool(b) => {
             if !(*ty == Type::Bool || unknown) {
                 env.error(mismatch(ty, &Type::Bool, span));
                 return None;
             }
-            return Some(typed::Pattern::Bool(*b));
+            Some(typed::Pattern::Bool(*b))
         }
         // `()` matches the only unit value.
         P::Tuple(items) if items.is_empty() => {
@@ -4389,7 +4388,7 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                 env.error(mismatch(ty, &Type::Unit, span));
                 return None;
             }
-            return Some(typed::Pattern::Wildcard);
+            Some(typed::Pattern::Wildcard)
         }
         P::Tuple(items) => {
             let types = match ty {
@@ -4407,7 +4406,7 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                 }
             };
             let checked: Vec<_> = items.iter().zip(&types).map(|(p, t)| check_pattern(env, p, t)).collect();
-            return checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Tuple);
+            checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Tuple)
         }
         P::Or(alternatives) => {
             if let Some(name) = alternatives
@@ -4418,22 +4417,22 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                 return None;
             }
             let checked: Vec<_> = alternatives.iter().map(|a| check_pattern(env, a, ty)).collect();
-            return checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Or);
+            checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Or)
         }
-        P::None => return check_variant_pattern(env, ty, None, &[], span),
+        P::None => check_variant_pattern(env, ty, None, &[], span),
         P::Some(inner) => {
-            return check_variant_pattern(env, ty, None, std::slice::from_ref(&**inner), span)
+            check_variant_pattern(env, ty, None, std::slice::from_ref(&**inner), span)
         }
         P::Variant(path, items) => {
-            return check_variant_pattern(env, ty, Some(path), items, span)
+            check_variant_pattern(env, ty, Some(path), items, span)
         }
-        P::Path(path) => return check_variant_pattern(env, ty, Some(path), &[], span),
+        P::Path(path) => check_variant_pattern(env, ty, Some(path), &[], span),
         P::String(text) => {
             if !(ty.is_text() || unknown) {
                 env.error(mismatch(ty, &Type::BStr, span).note("the pattern is text"));
                 return None;
             }
-            return Some(typed::Pattern::Str(text.clone()));
+            Some(typed::Pattern::Str(text.clone()))
         }
         // Given the value if it is `Copy`, and a reference to it otherwise.
         P::Expr(test) => {
