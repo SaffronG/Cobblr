@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+before
+--- stderr
+panic: division by zero
+ --> panic_div_zero.cblr:1:23

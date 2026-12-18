@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0001]: unexpected character `@`
+ --> bad_char.cblr:2:15
+  |
+2 |     let x = 4 @ 3;
+  |               ^ not valid here

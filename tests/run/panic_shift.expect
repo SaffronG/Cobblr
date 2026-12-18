@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+-2147483648
+--- stderr
+panic: shift amount out of range
+ --> panic_shift.cblr:1:36

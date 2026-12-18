@@ -1,0 +1,28 @@
+struct Point { x: f64, y: f64 }
+struct Node { value: int, next: Node }
+struct Loop1 { other: Loop2 }
+struct Loop2 { back: (int, Loop1) }
+struct Twice { a: int, a: int }
+struct Point { z: int }
+#derive(Copy, PartialEq, Hash)
+struct Holder { p: Point }
+struct Option { x: int }
+
+fn main() {
+    let p = Point <- (x: 1.0);
+    let q = Point <- (x: 1.0, y: 2.0, z: 3.0);
+    let r = Point <- (x: 1.0, x: 2.0, y: 3.0);
+    let s = Point <- (x: 1, y: 2.0);
+    let u = Nope <- (a: 1);
+    let fine = Point <- (x: 1.0, y: 2.0);
+    let a = fine.z;
+    let b = fine.0;
+    let t = (1, 2);
+    let c = t.2;
+    let d = t.x;
+    fine.x = 5.0;
+    let e = fine == fine;
+    let f = t < t;
+    let (g, h, i) = t;
+    let j: (i32, bool) = (1, 2);
+}

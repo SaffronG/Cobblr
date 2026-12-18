@@ -1,0 +1,33 @@
+// std::sync channels (Phase 6b): tasks send values; `recv` waits for one.
+
+use std::sync::{channel, Sender, Receiver};
+use std::time::sleep;
+
+async fn producer(tx: Sender<String>, name: BStr, count: int) {
+    let mut i = 0;
+    while i < count {
+        await sleep(10);
+        tx.send(name ++ " " ++ i);
+        i += 1;
+    }
+}
+
+async fn main() {
+    let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+    let p1 = spawn(producer(tx.clone(), "a", 2));
+    let p2 = spawn(producer(tx, "b", 2));
+    let mut got = 0;
+    while got < 4 {
+        let message = await rx.recv(); //= a 0
+        //= b 0
+        //= a 1
+        //= b 1
+        println("{}", message);
+        got += 1;
+    }
+    println("{}", rx.try_recv()); //= None
+    let (itx, irx): (Sender<int>, Receiver<int>) = channel();
+    itx.send(5);
+    itx.send(6);
+    println("{} {}", await irx.recv(), await irx.recv()); //= 5 6
+}

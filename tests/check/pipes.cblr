@@ -1,0 +1,8 @@
+fn add(a: int, b: int) -> int { a + b }
+fn main() {
+    let x = 1;
+    let a = 1 |> 2;
+    let b = 1 |> x;
+    let c = 1 |> add;
+    let d = true |> add(1);
+}

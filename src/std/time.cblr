@@ -1,0 +1,15 @@
+// std::time: waiting, and measuring time.
+
+extern fn cobblr_timer_start(ms: int);
+extern fn cobblr_now_ms() -> int;
+
+// Wait `ms` milliseconds, letting other tasks run meanwhile.
+pub async fn sleep(ms: int) {
+    cobblr_timer_start(ms);
+    suspend();
+}
+
+// Milliseconds since some moment, for measuring how long things take.
+pub fn now_ms() -> int {
+    cobblr_now_ms()
+}

@@ -1,0 +1,181 @@
+# Tests and packages every push, and publishes a release for a version tag:
+#
+#     git tag v1.0.0
+#     git push origin v1.0.0
+#
+# The tag must match the version in Cargo.toml.
+name: Release
+
+on:
+  push:
+    branches: [main, llvm-backend]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml has version $version"
+            exit 1
+          fi
+
+  # Every version of clang that INSTALL.md says works.
+  clang:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { clang: 15, os: ubuntu-24.04 }
+          - { clang: 16, os: ubuntu-24.04 }
+          - { clang: 17, os: ubuntu-24.04 }
+          - { clang: 18, os: ubuntu-24.04 }
+          - { clang: 19, os: ubuntu-24.04 }
+          - { clang: 20, os: ubuntu-24.04 }
+          - { clang: 21, os: ubuntu-26.04 }
+          - { clang: 22, os: ubuntu-26.04 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y clang-${{ matrix.clang }}
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --release --locked
+        env:
+          COBBLR_CLANG: clang-${{ matrix.clang }}
+
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: x86_64, deb: amd64, name: x64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64, deb: arm64, name: arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      # Linked statically, so it runs on any distribution.
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      NAME: cobblr-linux-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+      - run: cargo test --release --locked --target "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/cobblr" "dist/$NAME"
+          sh packaging/deb.sh "${{ needs.version.outputs.version }}" ${{ matrix.deb }} "dist/$NAME" "dist/$NAME.deb"
+      - name: Install the package and use it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "./dist/$NAME.deb"
+          cobblr --version
+          cobblr run tests/run/async_timers.cblr
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ env.NAME }}", path: dist/, if-no-files-found: error }
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo test --release --locked --target aarch64-apple-darwin
+      - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Package
+        run: |
+          mkdir dist root
+          lipo -create -output root/cobblr target/{aarch64,x86_64}-apple-darwin/release/cobblr
+          cp root/cobblr dist/cobblr-macos-universal
+          pkgbuild --root root --install-location /usr/local/bin --identifier io.github.saffrong.cobblr \
+            --version "${{ needs.version.outputs.version }}" dist/cobblr-macos-universal.pkg
+      - name: Install the package and use it
+        run: |
+          sudo installer -pkg dist/cobblr-macos-universal.pkg -target /
+          /usr/local/bin/cobblr --version
+          /usr/local/bin/cobblr run tests/run/async_timers.cblr
+      - uses: actions/upload-artifact@v7
+        with: { name: cobblr-macos, path: dist/, if-no-files-found: error }
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      # So that cobblr.exe does not need the Visual C++ redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/cobblr.exe dist/cobblr-windows-x64.exe
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=${{ needs.version.outputs.version }}" `
+            "/DBinary=$PWD\dist\cobblr-windows-x64.exe" packaging\windows.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install the package, use it and uninstall it
+        shell: pwsh
+        run: |
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          Start-Process -Wait dist\cobblr-windows-x64-setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          $dir = "$env:LOCALAPPDATA\Programs\Cobblr"
+          & "$dir\cobblr.exe" --version
+          if ($LASTEXITCODE) { exit 1 }
+          & "$dir\cobblr.exe" run tests/run/async_timers.cblr
+          if ($LASTEXITCODE) { exit 1 }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($path -split ';') -notcontains $dir) { throw "not on the PATH: $path" }
+          Start-Process -Wait "$dir\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          # The uninstaller goes on in a copy of itself.
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\unins000.exe"); $i++) { Start-Sleep 1 }
+          Start-Sleep 2
+          if (Test-Path "$dir\cobblr.exe") { throw 'not uninstalled' }
+          $after = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ("$after".Trim(';') -ne "$before".Trim(';')) { throw "PATH was '$before', is now '$after'" }
+      - uses: actions/upload-artifact@v7
+        with: { name: cobblr-windows, path: dist/, if-no-files-found: error }
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, clang, linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp install.sh install.ps1 dist/
+          (cd dist && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS .)
+          # GitHub adds the source code to every release, as .zip and .tar.gz.
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Cobblr $GITHUB_REF_NAME" --notes-file INSTALL.md --generate-notes

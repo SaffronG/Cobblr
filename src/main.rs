@@ -1,12 +1,20 @@
 pub mod ast;
+pub mod borrows;
+pub mod captures;
+pub mod codegen;
+pub mod diagnostics;
+pub mod driver;
+pub mod layout;
 pub mod lexer;
+pub mod mono;
+pub mod moves;
 pub mod tokens;
 pub mod type_checker;
+pub mod typed;
 
 #[macro_use]
 extern crate lalrpop_util;
 
-use lexer::Lexer;
 use std::env;
 use std::fs;
 use std::process;
@@ -16,10 +24,14 @@ lalrpop_mod!(cobblr);
 fn main() {
     let args: Vec<String> = env::args().collect();
 
-    let source = if args.len() > 1 {
+    if let Some(code) = driver::run(&args[1..]) {
+        process::exit(code);
+    }
+
+    let (file_name, source) = if args.len() > 1 {
         let path = &args[1];
         match fs::read_to_string(path) {
-            Ok(s) => s,
+            Ok(s) => (path.as_str(), s),
             Err(e) => {
                 eprintln!("Failed to read file '{}': {}", path, e);
                 process::exit(1);
@@ -32,21 +44,17 @@ fn main() {
             eprintln!("Failed to read stdin: {}", e);
             process::exit(1);
         }
-        buf
+        ("<stdin>", buf)
     };
 
     println!("--- Lexing & Parsing ---");
 
-    let parser = cobblr::ProgramParser::new();
-    let lexer = Lexer::new(&source); // produces Iterator<Item=(usize, Result<Token, LexicalError>, usize)>
-
-    match parser.parse(lexer) {
+    match driver::parse(&source) {
         Ok(program) => {
-            // println!("{:#?}", type_checker::type_check(&program));
             println!("{:#?}", program);
         }
         Err(err) => {
-            eprintln!("ERROR: {:?}", err);
+            err.emit(&diagnostics::SourceMap::single(file_name, &source));
             process::exit(1);
         }
     }

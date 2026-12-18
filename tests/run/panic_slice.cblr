@@ -1,0 +1,5 @@
+fn main() {
+    let word = "héllo";
+    println("{}", word[0..1]);
+    println("{}", word[0..2]);
+}

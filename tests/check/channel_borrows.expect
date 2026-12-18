@@ -1,0 +1,13 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0257]: a channel cannot carry `BStr`, which may hold a borrow
+ --> channel_borrows.cblr:4:52
+  |
+4 |     let (tx, rx): (Sender<BStr>, Receiver<BStr>) = channel();
+  |                                                    ^^^^^^^^^ in this channel
+  |
+  = help: send owned values, such as `String` rather than `BStr`
+
+1 error in channel_borrows.cblr

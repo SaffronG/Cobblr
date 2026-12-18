@@ -1,0 +1,14 @@
+fn square(n: int) -> int { n * n }
+fn id<T>(x: T) -> T { x }
+fn main() {
+    let f = square;
+    println("{}", f);
+    let s = "x" ++ f;
+    f(1, 2);
+    let n = 3;
+    n(1);
+    let g = id;
+    let h: fn(bool) -> int = square;
+    let p = print;
+    f == f;
+}

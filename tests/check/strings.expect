@@ -1,0 +1,95 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0225]: `Copied` cannot derive `Copy`
+ --> strings.cblr:4:8
+  |
+4 | struct Copied { name: String }
+  |        ^^^^^^ `name` holds a `String`
+  |
+  = note: every field must be `Copy` too
+
+error[E0212]: `++` needs text on at least one side
+  --> strings.cblr:10:18
+   |
+10 |     let joined = 1 ++ 2;
+   |                  ^^^^^^ neither side is a `String` or `BStr`
+   |
+   = help: start with text, as in `"" ++ a ++ b`, or use `a.to_string()`
+
+error[E0212]: cannot join `()` to text
+  --> strings.cblr:11:23
+   |
+11 |     let unit = "a" ++ ();
+   |                       ^^ has no value
+
+error[E0214]: expected `String`, found `i64`
+  --> strings.cblr:13:25
+   |
+13 |     let mismatch = s == 5;
+   |                         ^ this is `i64`
+   |
+   = note: text can only be compared with text
+
+error[E0214]: expected `BStr`, found `String`
+  --> strings.cblr:14:24
+   |
+14 |     let a = wants_bstr(s);
+   |                        ^ this is `String`
+   |
+   = help: view it with `&`, or pass a literal
+
+error[E0214]: expected `String`, found `BStr`
+  --> strings.cblr:15:26
+   |
+15 |     let b = wants_string("literal");
+   |                          ^^^^^^^^^ this is `BStr`
+   |
+   = help: make an owned `String` of it with `.to_string()`
+
+error[E0222]: `String` has no method `into`
+  --> strings.cblr:16:15
+   |
+16 |     let c = s.into();
+   |               ^^^^ not found
+
+error[E0236]: `Plain` does not implement `Clone`
+  --> strings.cblr:18:15
+   |
+18 |     let q = p.clone();
+   |               ^^^^^ cannot be cloned
+   |
+   = help: add `#derive(Clone)` before `Plain`'s declaration
+
+error[E0216]: cannot borrow `s` as mutable
+  --> strings.cblr:19:5
+   |
+12 |     let s = "text".to_string();
+   |         - defined here
+19 |     s.push_str("more");
+   |     ^ is not mutable
+   |
+   = help: declare it with `let mut s`
+
+error[E0214]: expected `BStr`, found `&i64`
+  --> strings.cblr:21:24
+   |
+21 |     let v = wants_bstr(&n);
+   |                        ^^ only text can be viewed as a `BStr`
+
+error[E0222]: `BStr` has no method `push_str`
+  --> strings.cblr:22:17
+   |
+22 |     let w = "x".push_str("y");
+   |                 ^^^^^^^^ not found
+
+error[E0219]: `match` does not cover every value
+  --> strings.cblr:23:11
+   |
+23 |     match s {
+   |           ^ some values are not matched
+   |
+   = help: add an arm for it, or `_ => ...` for the rest
+
+12 errors in strings.cblr

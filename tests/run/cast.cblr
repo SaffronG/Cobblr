@@ -1,0 +1,1 @@
+fn f(x: i32) -> i64 { x as i64 } fn main() { let big = 4294967297; print("{} {} {}", big as i32, f(-1), f(5 as i32)); }

@@ -1,0 +1,13 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0234]: cannot tell the type of `x`
+ --> unsupported.cblr:8:14
+  |
+8 |     let e = |x| x end;
+  |              ^ nothing here says
+  |
+  = help: write it, as in `|x: int|`
+
+1 error in unsupported.cblr

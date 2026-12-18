@@ -1,0 +1,35 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0255]: `await` can only be used in an `async fn`
+ --> async_errors.cblr:4:5
+  |
+4 |     await number()
+  |     ^^^^^^^^^^^^^^ not in an `async fn`
+  |
+  = help: make the function `async fn`
+
+error[E0214]: cannot await `i64`
+ --> async_errors.cblr:8:11
+  |
+8 |     await 5;
+  |           ^ this is `i64`
+  |
+  = note: only a `Future`, from calling an `async fn`, or a `JoinHandle` can be awaited
+
+error[E0212]: cannot print `Future<i64>`
+  --> async_errors.cblr:10:19
+   |
+10 |     println("{}", f);
+   |                   ^ a function or future cannot be shown as text
+
+error[E0255]: `await` can only be used in an `async fn`
+  --> async_errors.cblr:11:16
+   |
+11 |     let c = || await number() end;
+   |                ^^^^^^^^^^^^^^ not in an `async fn`
+   |
+   = help: make the function `async fn`
+
+4 errors in async_errors.cblr

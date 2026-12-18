@@ -1,0 +1,2 @@
+fn shift(x: i32, by: i32) -> i32 { x << by }
+fn main() { println("{}", shift(1, 31)); print("{}", shift(1, 32)); }

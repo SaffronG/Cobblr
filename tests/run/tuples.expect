@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+1 true 2.5
+(1, true, 2.5)
+(false, 7)
+4 9 1 2
+(1, 0.1)
+((0, 42), 6)
+11 2
+(5,) ((), 1)
+true true
+--- stderr
+

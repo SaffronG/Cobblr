@@ -1,0 +1,14 @@
+async fn number() -> int { 1 }
+
+fn not_async() -> int {
+    await number()
+}
+
+async fn wrong() {
+    await 5;
+    let f = number();
+    println("{}", f);
+    let c = || await number() end;
+}
+
+fn main() {}

@@ -1,0 +1,23 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0248]: a closure cannot give away `s`, which it captured
+ --> closure_moves.cblr:5:29
+  |
+5 |     let f = move || consume(s) end;
+  |                             ^ this `String` would be moved
+  |
+  = note: the closure can be called again, and would find it gone
+  = help: give away a copy instead: `s.clone()`
+
+error[E0248]: a closure cannot give away `t`, which it captured
+ --> closure_moves.cblr:7:24
+  |
+7 |     let g = || consume(t) end;
+  |                        ^ this `String` would be moved
+  |
+  = note: the closure can be called again, and would find it gone
+  = help: give away a copy instead: `t.clone()`
+
+2 errors in closure_moves.cblr

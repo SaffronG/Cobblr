@@ -1,0 +1,5 @@
+use std::sync::{channel, Sender, Receiver};
+
+fn main() {
+    let (tx, rx): (Sender<BStr>, Receiver<BStr>) = channel();
+}

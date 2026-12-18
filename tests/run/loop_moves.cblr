@@ -1,0 +1,14 @@
+fn consume(s: String) {}
+
+// Each time round, `s` is a new variable, and so is the loop's.
+fn main() {
+    for i in 0..3 {
+        let s = "a".to_string();
+        consume(s);
+    }
+    let v = ["b".to_string()];
+    for t in v {
+        consume(t);
+    }
+    println("done"); //= done
+}

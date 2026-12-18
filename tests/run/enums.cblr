@@ -1,0 +1,50 @@
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Dot,
+}
+
+#derive(PartialEq, Copy)
+enum Color { Red, Green, Blue }
+
+// Variants of very different sizes share one payload.
+enum Mixed { Small(bool), Big(int, int, f64), Tiny(i32), Nothing }
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Shape::Circle(r) => 3.0 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Dot => 0.0,
+    }
+}
+
+fn describe(m: Mixed) -> int {
+    match m {
+        Mixed::Small(true) => 1,
+        Mixed::Small(false) => 2,
+        Mixed::Big(a, b, _) => a + b,
+        Mixed::Tiny(n) => n as int,
+        Mixed::Nothing => 0,
+    }
+}
+
+fn main() {
+    println("{} {} {}", area(Shape::Circle(2.0)), area(Shape::Rect(3.0, 4.0)), area(Shape::Dot)); //= 12 12 0
+    println("{}", Shape::Rect(1.5, 2.0)); //= Shape::Rect(1.5, 2)
+    println("{} {}", Color::Green, Color::Blue == Color::Blue); //= Color::Green true
+    println("{} {}", Color::Red != Color::Green, Color::Red == Color::Green); //= true false
+
+    let all = (describe(Mixed::Small(true)), describe(Mixed::Small(false)), describe(Mixed::Big(40, 2, 1.0)));
+    println("{} {} {}", all, describe(Mixed::Tiny(-7)), describe(Mixed::Nothing)); //= (1, 2, 42) -7 0
+    println("{} {}", Mixed::Big(1, 2, 3.5), Mixed::Tiny(5)); //= Mixed::Big(1, 2, 3.5) Mixed::Tiny(5)
+
+    // Patterns nest: tuples of enums, with or-patterns inside.
+    let pair = (Color::Red, Shape::Circle(1.0));
+    let n = match pair {
+        (Color::Red | Color::Green, Shape::Circle(r)) => r as int + 10,
+        (Color::Blue, Shape::Circle(_)) => 20,
+        (_, Shape::Rect(_, _)) => 30,
+        (_, Shape::Dot) => 40,
+    };
+    println("{}", n); //= 11
+}

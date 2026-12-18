@@ -1,0 +1,90 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0202]: type parameter `T` is defined twice
+ --> generics.cblr:2:17
+  |
+2 | struct Twice<T, T> { a: T }
+  |              - first defined here
+  |                 ^ defined again here
+
+error[E0212]: cannot use `+` on `T`
+ --> generics.cblr:6:30
+  |
+6 | fn add<T>(a: T, b: T) -> T { a + b }
+  |                              ^ this is `T`
+
+error[E0212]: cannot use `+` on `T`
+ --> generics.cblr:6:34
+  |
+6 | fn add<T>(a: T, b: T) -> T { a + b }
+  |                                  ^ this is `T`
+
+error[E0224]: cannot compare `T` with `==`
+ --> generics.cblr:7:34
+  |
+7 | fn same<T>(a: T, b: T) -> bool { a == b }
+  |                                  ^ this is `T`
+  |
+  = note: `T` could be any type, and not all can be compared
+
+error[E0234]: cannot tell what `T` is in `nothing`
+  --> generics.cblr:11:13
+   |
+11 |     let a = nothing();
+   |             ^^^^^^^^^ nothing here says
+   |
+   = help: give the value a type, as in `let x: Pair<int> = ...`
+
+error[E0234]: cannot tell what `T` is in `Maybe::Nope`
+  --> generics.cblr:12:13
+   |
+12 |     let b = Maybe::Nope;
+   |             ^^^^^^^^^^^ nothing here says
+   |
+   = help: give the value a type, as in `let x: Pair<int> = ...`
+
+error[E0203]: `Pair` takes 1 type argument
+  --> generics.cblr:13:12
+   |
+13 |     let c: Pair = Pair <- (left: 1, right: 2);
+   |            ^^^^ 0 given
+   |
+   = help: write `Pair<T>`, with types for T
+
+error[E0203]: `Pair` takes 1 type argument
+  --> generics.cblr:14:12
+   |
+14 |     let d: Pair<int, int> = Pair <- (left: 1, right: 2);
+   |            ^^^^^^^^^^^^^^ 2 given
+   |
+   = help: write `Pair<T>`, with types for T
+
+error[E0203]: `Option` takes 1 type argument
+  --> generics.cblr:15:12
+   |
+15 |     let e: Option<int, int> = None;
+   |            ^^^^^^^^^^^^^^^^ 2 given
+   |
+   = help: write `Option<int>`, for example
+
+error[E0214]: expected `bool`, found `i64`
+  --> generics.cblr:16:28
+   |
+16 |     let f = Pair <- (left: 1, right: true);
+   |                            ^ this is `i64`
+
+error[E0214]: expected `bool`, found `i64`
+  --> generics.cblr:17:10
+   |
+17 |     both(1, false);
+   |          ^ this is `i64`
+
+error[E0203]: `int` takes no type arguments
+  --> generics.cblr:18:12
+   |
+18 |     let g: int<bool> = 5;
+   |            ^^^^^^^^^ remove the `<...>`
+
+12 errors in generics.cblr

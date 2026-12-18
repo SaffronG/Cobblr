@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+h
+--- stderr
+panic: byte 2 is inside a character, not between two
+ --> panic_slice.cblr:4:19

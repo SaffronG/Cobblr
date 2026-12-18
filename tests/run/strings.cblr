@@ -1,0 +1,180 @@
+// Strings, and the drops that free them. The tests run with a check that every
+// allocation is freed by the end, so a missing drop fails here too.
+
+#derive(Clone, PartialEq)
+struct Person { name: String, age: int }
+
+#derive(Clone)
+enum Shape { Named(String, f64), Plain(f64) }
+
+fn greet(name: BStr) -> String {
+    "Hello, " ++ name ++ "!"
+}
+
+// Returning a literal's BStr is fine: its text lasts forever.
+fn color(n: int) -> BStr {
+    match n {
+        0 => "red",
+        1 => "green",
+        _ => "blue",
+    }
+}
+
+fn shout(s: String) -> String {
+    s ++ "!!"
+}
+
+fn describe(s: Shape) -> String {
+    match s {
+        Shape::Named(name, size) => name ++ " of size " ++ size,
+        Shape::Plain(size) => "a plain shape of size " ++ size,
+    }
+}
+
+fn first_long(words: (String, String, String)) -> Option<String> {
+    let (a, b, c) = words;
+    if a.len() > 3 {
+        return Some(a);
+    }
+    if b.len() > 3 {
+        return Some(b);
+    }
+    if c.len() > 3 { Some(c) } else { None }
+}
+
+fn parse_age(text: BStr) -> Result<int, String> {
+    match text {
+        "one" => Ok(1),
+        "two" => Ok(2),
+        other => Err("not a number: " ++ other),
+    }
+}
+
+fn total_age(a: BStr, b: BStr) -> Result<int, String> {
+    Ok(parse_age(a)? + parse_age(b)?)
+}
+
+fn dup<T: Clone>(x: T) -> (T, T) {
+    (x.clone(), x)
+}
+
+fn len_of(s: &String) -> int {
+    s.len()
+}
+
+fn add_suffix(s: &mut String) {
+    s.push_str("-suffix");
+}
+
+fn main() {
+    // Literals are BStr; printing shows the text itself.
+    let hi = "hi there";
+    println("{} {}", hi, hi.len()); //= hi there 8
+    println("{}", "tab\tand \"quotes\""); //= tab	and "quotes"
+
+    // `++` joins text with any printable value, into a new String.
+    let n = 42;
+    let s = "n = " ++ n ++ ", half = " ++ 0.5 ++ ", " ++ true;
+    println("{}", s); //= n = 42, half = 0.5, true
+    println("{}", greet("Ann")); //= Hello, Ann!
+    println("{}", color(0) ++ "/" ++ color(1) ++ "/" ++ color(7)); //= red/green/blue
+
+    // Owned copies, and `String::new`.
+    let owned: String = "abc".to_string();
+    let also: String = "def".into();
+    let empty = String::new();
+    println("[{}] [{}] [{}] {}", owned, also, empty, empty.len()); //= [abc] [def] [] 0
+    println("{}", 12.to_string() ++ (1, 2).to_string()); //= 12(1, 2)
+
+    // Comparing text, owned or not, by its bytes.
+    println("{} {} {}", owned == "abc", "abc" == owned, owned != also); //= true true true
+    println("{} {} {}", "apple" < "banana", "b" > "abc", "ab" < "abc"); //= true true true
+
+    // Moves: `shout` takes its String, and gives a new one back.
+    let loud = shout(owned);
+    println("{}", loud); //= abc!!
+
+    // Views: `&s` where a BStr is wanted.
+    let mut name = "Bob".to_string();
+    println("{}", greet(&name)); //= Hello, Bob!
+    name.push_str(" Smith");
+    add_suffix(&mut name);
+    println("{} {}", name, len_of(&name)); //= Bob Smith-suffix 16
+
+    // Building in a loop: each iteration's temporaries are freed.
+    let mut built = String::new();
+    for i in 0..5 {
+        built.push_str(&(i.to_string() ++ ","));
+        built = built ++ "";
+    }
+    println("{}", built); //= 0,1,2,3,4,
+
+    // Structs and enums holding Strings, printed with quotes inside.
+    let ann = Person <- (name: "Ann".to_string(), age: 30);
+    println("{}", ann); //= Person { name: "Ann", age: 30 }
+    let twin = ann.clone();
+    println("{} {}", twin == ann, (ann.name.clone(), 1)); //= true ("Ann", 1)
+    println("{}", Some("a \"quoted\"\nline".to_string())); //= Some("a \"quoted\"\nline")
+
+    // Moving one field leaves the others to be dropped.
+    let older = Person <- (name: "Cy".to_string(), age: 70);
+    let taken = older.name;
+    println("{} {}", taken, older.age); //= Cy 70
+
+    // A match takes the parts it binds; the rest is dropped.
+    println("{}", describe(Shape::Named("circle".to_string(), 2.5))); //= circle of size 2.5
+    println("{}", describe(Shape::Plain(1.0))); //= a plain shape of size 1
+    let shapes = (Shape::Named("a".to_string(), 1.0), Shape::Named("b".to_string(), 2.0));
+    let copied = shapes.clone();
+    println("{}", copied); //= (Shape::Named("a", 1), Shape::Named("b", 2))
+
+    // Tuples taken apart, and an early return holding Strings.
+    let words = ("to".to_string(), "be".to_string(), "longer".to_string());
+    println("{}", first_long(words)); //= Some("longer")
+    println("{}", first_long(("tiny".to_string(), "x".to_string(), "y".to_string()))); //= Some("tiny")
+    println("{}", first_long(("a".to_string(), "b".to_string(), "c".to_string()))); //= None
+
+    // Matching on text, and `?` with a String error.
+    println("{}", total_age("one", "two")); //= Ok(3)
+    println("{}", total_age("one", "lots")); //= Err("not a number: lots")
+
+    // A String moved on one path and not the other.
+    let maybe = "kept".to_string();
+    if n > 100 {
+        let gone = maybe;
+        println("{}", gone);
+    }
+    println("still here"); //= still here
+
+    // Strings in a loop with `break` and `continue`.
+    let mut count = 0;
+    loop {
+        let label = "item " ++ count;
+        count += 1;
+        if count == 2 {
+            continue;
+        }
+        if count > 3 {
+            break;
+        }
+        println("{}", label); //= item 0
+                              //= item 2
+    }
+
+    // A generic function cloning its argument.
+    let pair = dup("twice".to_string());
+    println("{}", pair); //= ("twice", "twice")
+
+    // A guard that looks at a bound String.
+    let pick = Some("yes".to_string());
+    let said = match pick {
+        Some(word) if word == "no" => "said no".to_string(),
+        Some(word) => "said " ++ word,
+        None => "silent".to_string(),
+    };
+    println("{}", said); //= said yes
+
+    // A field of a temporary.
+    println("{}", Person <- (name: "Temp".to_string(), age: 1).age); //= 1
+    println("{}", (String::new() ++ "x", 5).0); //= x
+}

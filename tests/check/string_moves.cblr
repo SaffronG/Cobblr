@@ -1,0 +1,28 @@
+fn take(s: String) -> bool { s.len() > 0 }
+
+fn used_after_move() {
+    let s = "a".to_string();
+    let t = s;
+    println("{} {}", s, t);
+}
+
+fn moved_in_guard() {
+    let maybe = Some("a".to_string());
+    match maybe {
+        Some(s) if take(s) => println("taken"),
+        _ => println("other"),
+    }
+}
+
+fn moved_in_loop() {
+    let s = "a".to_string();
+    for i in 0..3 {
+        take(s);
+    }
+}
+
+fn main() {
+    used_after_move();
+    moved_in_guard();
+    moved_in_loop();
+}

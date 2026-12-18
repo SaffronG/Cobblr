@@ -1,0 +1,29 @@
+struct Plain { n: int }
+
+fn main() {
+    let empty = [];
+    let fresh = Vec::new();
+    let mixed = [1, true];
+    let v = [1, 2, 3];
+    let bad_index = v[true];
+    let s = "text";
+    let by_position = s[0];
+    let n = 5;
+    let not_vec = n[0];
+    v.push(4);
+    let r = &v;
+    r.push(5);
+    let wrong_item = [1].push("x");
+    let plain = [Plain <- (n: 1)];
+    let found = plain.contains(Plain <- (n: 1));
+    let words = ["a".to_string()];
+    let first = words.first();
+    let compare = v < v;
+    let c: char = "c";
+    let as_float = 'a' as f64;
+    let slice_vec = v[0..1];
+    let refs: Vec<&int> = [];
+    for x in 5 {}
+    for c in "text" {}
+    let it = s.chars();
+}

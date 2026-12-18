@@ -1,0 +1,34 @@
+fn area(r: f64) -> f64 {
+    3.14159 * r * r
+}
+
+fn main() {
+    println("{} {} {}", 1.5 + 2.25, 0.1 + 0.2, 10.0 / 4.0); //= 3.75 0.30000000000000004 2.5
+    println("{} {} {}", 7.5 % 2.0, -2.5, -(1.0 - 3.0)); //= 1.5 -2.5 2
+    println("{}", area(2.0)); //= 12.56636
+    println("{} {} {}", 2.5e-3, 1E3, 6.02e23); //= 0.0025 1000 6.02e+23
+    println("{} {} {} {}", 0.0, -0.0, 1e-7, 123456.789); //= 0 -0 1e-07 123456.789
+
+    // Comparisons, including NaN, which is not equal even to itself.
+    let nan = 0.0 / 0.0;
+    println("{} {} {}", 1.5 < 2.5, 2.0 == 2.0, 1.0 >= 1.5); //= true true false
+    println("{} {} {}", nan == nan, nan != nan, nan < 1.0); //= false true false
+
+    // Division by zero is not an error for floats.
+    println("{} {} {}", 1.0 / 0.0, -1.0 / 0.0, nan); //= inf -inf NaN
+
+    // Conversions; float to int rounds toward zero and saturates.
+    let n: i32 = 7;
+    println("{} {}", n as f64 / 2.0, 1000000000000 as f64); //= 3.5 1000000000000
+    println("{} {} {}", 2.9 as int, -2.9 as i32, nan as int); //= 2 -2 0
+    println("{} {}", 1e300 as i32, -1e300 as int); //= 2147483647 -9223372036854775808
+
+    // Mutable floats, compound assignment and if values.
+    let mut total = 0.0;
+    for i in 1..=4 {
+        total += 1.0 / (i as f64);
+    }
+    println("{}", total); //= 2.083333333333333
+    let sign = if total > 2.0 { 1.0 } else { -1.0 };
+    println("{}", sign * 0.5); //= 0.5
+}

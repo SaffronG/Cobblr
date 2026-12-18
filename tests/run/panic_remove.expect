@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+["a", "b"]
+--- stderr
+panic: insertion index is 5, but the length is 2
+ --> panic_remove.cblr:5:5

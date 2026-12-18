@@ -1,0 +1,2 @@
+fn hidden_fn() {}
+pub fn shown() {}

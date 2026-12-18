@@ -1,0 +1,74 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0246]: this returns a borrow of `x`, not of `self`
+ --> lifetimes.cblr:5:9
+  |
+5 |         x
+  |         ^ borrows from `x`
+  |
+  = note: a method taking `&self` or `&mut self` can only return borrows of `self`
+  = help: return an owned value, or make it a function taking both as parameters
+
+error[E0239]: cannot return a borrow of `n`
+  --> lifetimes.cblr:11:5
+   |
+11 |     &n
+   |     ^^ this is returned
+   |     -- `n` is borrowed here
+   |
+   = note: `n` is dropped when the function returns
+   = help: return an owned value instead
+
+error[E0239]: cannot return a borrow of `n`
+  --> lifetimes.cblr:16:5
+   |
+16 |     Holder <- (r: &n)
+   |     ^^^^^^^^^^^^^^^^^ this is returned
+   |                   -- `n` is borrowed here
+   |
+   = note: `n` is dropped when the function returns
+   = help: return an owned value instead
+
+error[E0239]: cannot return a borrow of a temporary value
+  --> lifetimes.cblr:20:5
+   |
+20 |     &("a".to_string() ++ "b")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ this is returned
+   |     ------------------------- a temporary value is borrowed here
+   |
+   = note: a temporary value is dropped when the function returns
+   = help: return a `String` instead, made with `.to_string()`
+
+error[E0232]: `short` does not live long enough
+  --> lifetimes.cblr:34:21
+   |
+34 |         let short = 1;
+   |                     ^ declared here, and dropped at the end of its block
+35 |         keep.push(&short);
+   |                   ------ `short` is borrowed here
+37 |     println("{}", keep);
+   |                   ---- and the borrow is used later here
+
+error[E0232]: cannot change `names` while it is borrowed
+  --> lifetimes.cblr:43:5
+   |
+42 |     let first = names.first();
+   |                 ------------- `names` is borrowed here
+43 |     names.push("b".to_string());
+   |     ^^^^^ here
+44 |     println("{}", first);
+   |                   ----- and the borrow is used later here
+
+error[E0232]: cannot change `v` while it is borrowed
+  --> lifetimes.cblr:50:5
+   |
+49 |     let s: &[int] = &v;
+   |                     -- `v` is borrowed here
+50 |     v.push(4);
+   |     ^ here
+51 |     println("{}", s);
+   |                   - and the borrow is used later here
+
+7 errors in lifetimes.cblr

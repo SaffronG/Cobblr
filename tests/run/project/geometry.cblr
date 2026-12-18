@@ -1,0 +1,11 @@
+pub struct Point { pub x: int, pub y: int }
+
+pub let ORIGIN_X: int = 0;
+
+impl Point {
+    pub fn norm1(&self) -> int { abs(self.x) + abs(self.y) }
+}
+
+fn abs(n: int) -> int { if n < 0 { -n } else { n } }
+
+pub fn distance2(p: &Point) -> int { p.x * p.x + p.y * p.y }

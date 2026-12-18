@@ -1,0 +1,45 @@
+#derive(PartialEq)
+struct Pos { x: int, y: int }
+struct Line { from: Pos, to: Pos }
+
+fn bump(n: &mut int) { *n += 1; }
+fn length(l: &Line) -> int { (l.to.x - l.from.x) + (l.to.y - l.from.y) }
+fn shift(p: &mut Pos, by: int) { p.x += by; p.y = p.y + by; }
+fn biggest(a: &int, b: &int) -> int { if *a > *b { *a } else { *b } }
+
+fn main() {
+    // `&mut` lets a function change a variable.
+    let mut n = 1;
+    bump(&mut n);
+    bump(&mut n);
+    println("{}", n); //= 3
+
+    // `&` lends a struct without moving it, so it can be used again.
+    let l = Line <- (from: Pos <- (x: 0, y: 0), to: Pos <- (x: 3, y: 4));
+    println("{} {}", length(&l), length(&l)); //= 7 7
+    println("{}", l.to); //= Pos { x: 3, y: 4 }
+
+    // Fields through a reference, read and written.
+    let mut p = Pos <- (x: 1, y: 2);
+    shift(&mut p, 10);
+    println("{}", p); //= Pos { x: 11, y: 12 }
+
+    // References in local variables, and `.` and `==` looking through them.
+    let r = &p;
+    println("{} {} {}", r.x, *r == p, r); //= 11 true Pos { x: 11, y: 12 }
+    let m = &mut p.y;
+    *m = 100;
+    println("{}", p.y); //= 100
+
+    // The borrow ends at its last use, so `p` can change after it.
+    let q = &mut p;
+    q.x = 0;
+    p.x += 1;
+    println("{}", p.x); //= 1
+
+    // A reference to a temporary, and to an immutable local.
+    println("{}", biggest(&5, &n)); //= 5
+    let fixed = 9;
+    println("{}", biggest(&fixed, &n)); //= 9
+}
+

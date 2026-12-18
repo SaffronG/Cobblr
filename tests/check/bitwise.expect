@@ -1,0 +1,37 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0212]: cannot use `&` on `f64`
+ --> bitwise.cblr:2:13
+  |
+2 |     let a = 1.5 & 2.5;
+  |             ^^^ this is `f64`
+
+error[E0212]: cannot use `&` on `f64`
+ --> bitwise.cblr:2:19
+  |
+2 |     let a = 1.5 & 2.5;
+  |                   ^^^ this is `f64`
+
+error[E0212]: cannot use `!` on `f64`
+ --> bitwise.cblr:3:14
+  |
+3 |     let b = !2.5;
+  |              ^^^ this is `f64`
+
+error[E0212]: cannot use `<<` on `bool`
+ --> bitwise.cblr:4:13
+  |
+4 |     let c = true << 1;
+  |             ^^^^ this is `bool`
+
+error[E0214]: expected `i32`, found `i64`
+ --> bitwise.cblr:7:17
+  |
+7 |     let d = x | y;
+  |                 ^ this is `i64`
+  |
+  = help: convert it with `as i32`
+
+5 errors in bitwise.cblr

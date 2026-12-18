@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+3 30
+8
+hello, ann
+12
+(1, 2)
+101
+--- stderr
+

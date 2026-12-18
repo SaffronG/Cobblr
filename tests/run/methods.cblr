@@ -1,0 +1,56 @@
+struct Rect { w: int, h: int }
+
+impl Rect {
+    fn new(w: int, h: int) -> Self { Self <- (w: w, h: h) }
+    fn square(side: int) -> Rect { Rect::new(side, side) }
+    fn area(&self) -> int { self.w * self.h }
+    fn grow(&mut self, by: int) { self.w += by; self.h += by; }
+    fn bigger(&self, other: &Rect) -> bool { self.area() > other.area() }
+    fn into_pair(self) -> (int, int) { (self.w, self.h) }
+}
+
+// A second `impl` for the same type.
+impl Rect {
+    fn describe(&self) { println("{}x{}", self.w, self.h); }
+}
+
+enum Light { Red, Green }
+
+impl Light {
+    fn next(self) -> Light {
+        match self { Light::Red => Light::Green, Light::Green => Light::Red }
+    }
+    fn is_go(&self) -> bool { match self { Light::Green => true, _ => false } }
+}
+
+fn main() {
+    let mut r = Rect::new(2, 3);
+    println("{}", r.area()); //= 6
+    r.grow(1);
+    r.describe(); //= 3x4
+    println("{}", r.bigger(&Rect::square(3))); //= true
+
+    // Through references: `&self` from a `&`, `&mut self` from a `&mut`.
+    let shared = &r;
+    println("{}", shared.area()); //= 12
+    let unique = &mut r;
+    unique.grow(1);
+    println("{}", r.area()); //= 20
+
+    // A method taking `self` consumes its receiver.
+    println("{}", Rect::new(5, 6).into_pair()); //= (5, 6)
+
+    // Associated syntax works for methods too, with `self` written out.
+    println("{}", Rect::area(&r)); //= 20
+
+    let light = Light::Red;
+    let after = light.next();
+    println("{} {}", after, after.is_go()); //= Light::Green true
+
+    // Pipes put the value last, so they work with methods.
+    println("{}", 1 |> r.bigger_than()); //= true
+}
+
+impl Rect {
+    fn bigger_than(&self, n: int) -> bool { self.area() > n }
+}

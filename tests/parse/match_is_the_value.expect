@@ -1,0 +1,118 @@
+exit: 0
+--- stdout
+--- Lexing & Parsing ---
+Program {
+    decls: [
+        Function(
+            "f",
+            [],
+            [
+                [],
+            ],
+            None,
+            Block {
+                statements: [],
+                implicit_return: Some(
+                    If(
+                        IfStmt {
+                            cond: Identifier(
+                                "a",
+                            ),
+                            then_branch: Block {
+                                statements: [],
+                                implicit_return: Some(
+                                    Number(
+                                        Int32(
+                                            1,
+                                        ),
+                                    ),
+                                ),
+                            },
+                            else_branch: Some(
+                                Block {
+                                    statements: [],
+                                    implicit_return: Some(
+                                        Number(
+                                            Int32(
+                                                2,
+                                            ),
+                                        ),
+                                    ),
+                                },
+                            ),
+                        },
+                    ),
+                ),
+            },
+        ),
+        Function(
+            "g",
+            [],
+            [
+                [],
+            ],
+            None,
+            Block {
+                statements: [
+                    If(
+                        IfStmt {
+                            cond: Identifier(
+                                "a",
+                            ),
+                            then_branch: Block {
+                                statements: [],
+                                implicit_return: Some(
+                                    Number(
+                                        Int32(
+                                            1,
+                                        ),
+                                    ),
+                                ),
+                            },
+                            else_branch: None,
+                        },
+                    ),
+                ],
+                implicit_return: None,
+            },
+        ),
+        Function(
+            "h",
+            [],
+            [
+                [],
+            ],
+            None,
+            Block {
+                statements: [
+                    ExprStmt(
+                        Match {
+                            value: Identifier(
+                                "a",
+                            ),
+                            arms: [
+                                MatchArm {
+                                    pattern: Wildcard,
+                                    guard: None,
+                                    body: Block {
+                                        statements: [],
+                                        implicit_return: Some(
+                                            Number(
+                                                Int32(
+                                                    1,
+                                                ),
+                                            ),
+                                        ),
+                                    },
+                                },
+                            ],
+                        },
+                    ),
+                ],
+                implicit_return: None,
+            },
+        ),
+    ],
+}
+--- stderr
+

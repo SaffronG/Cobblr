@@ -1,0 +1,16 @@
+async fn length(text: &String) -> int { text.len() }
+
+async fn spawn_borrowing() {
+    let s = "x".to_string();
+    let task = spawn(length(&s));
+    await task;
+}
+
+async fn changed_while_borrowed() {
+    let mut s = "x".to_string();
+    let f = length(&s);
+    s.push_str("y");
+    await f;
+}
+
+fn main() {}

@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+before
+--- stderr
+panic: index out of bounds: the length is 3 but the index is 3
+ --> panic_index.cblr:5:19

@@ -1,0 +1,61 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0216]: cannot borrow `v` as mutable
+ --> mut_slices.cblr:5:22
+  |
+4 |     let v = [1, 2, 3];
+  |         - defined here
+5 |     let fixed = &mut v[0..2];
+  |                      ^ is not mutable
+  |
+  = help: declare it with `let mut v`
+
+error[E0216]: `reverse` needs a `&mut` slice
+ --> mut_slices.cblr:9:5
+  |
+9 |     shared.reverse();
+  |     ^^^^^^ this is `&[i64]`
+  |
+  = help: make it a `&mut` slice
+
+error[E0216]: `split_at_mut` needs a `&mut` slice
+  --> mut_slices.cblr:10:5
+   |
+10 |     shared.split_at_mut(1);
+   |     ^^^^^^ this is `&[i64]`
+   |
+   = help: make it a `&mut` slice
+
+error[E0216]: cannot borrow the items of a `&` slice as mutable
+  --> mut_slices.cblr:11:22
+   |
+11 |     let again = &mut shared[0..1];
+   |                      ^^^^^^ this is `&[i64]`
+   |
+   = help: make it a `&mut` slice
+
+error[E0222]: a slice has no method `push`
+  --> mut_slices.cblr:14:7
+   |
+14 |     s.push(4);
+   |       ^^^^ a slice cannot change its length
+   |
+   = help: call it on the `Vec` itself
+
+error[E0216]: text cannot be sliced as mutable
+  --> mut_slices.cblr:17:16
+   |
+17 |     let part = &mut text[0..1];
+   |                ^^^^^^^^^^^^^^^ a `&mut` slice of text
+   |
+   = help: change a `String` with its methods, such as `push_str`
+
+error[E0214]: expected `&mut [i64]`, found `&Vec<i64>`
+  --> mut_slices.cblr:19:15
+   |
+19 |     wants_mut(&w);
+   |               ^^ this is `&Vec<i64>`
+
+7 errors in mut_slices.cblr

@@ -1,0 +1,77 @@
+// std::io: reading and writing text. `eprint` and `eprintln`, which write to
+// stderr, are built in, as `print` and `println` are.
+
+extern fn cobblr_read_line(out: &mut String) -> int;
+extern fn cobblr_read_file(path: &BStr, out: &mut String) -> int;
+extern fn cobblr_write_file(path: &BStr, text: &BStr, error: &mut String) -> int;
+
+// The next line of stdin, without its line ending, or `None` at its end.
+pub fn read_line() -> Option<String> {
+    let mut line = String::new();
+    if cobblr_read_line(&mut line) == 0 {
+        None
+    } else {
+        Some(line)
+    }
+}
+
+// The whole of a file, or why it could not be read.
+pub fn read_file(path: BStr) -> Result<String, String> {
+    let mut text = String::new();
+    if cobblr_read_file(&path, &mut text) == 0 {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+// Make `text` the whole of a file, or say why it could not be written.
+pub fn write_file(path: BStr, text: BStr) -> Result<(), String> {
+    let mut error = String::new();
+    if cobblr_write_file(&path, &text, &mut error) == 0 {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+// The same, as tasks: each waits for its reading or writing without keeping
+// other tasks from running.
+
+extern fn cobblr_io_start_read_file(path: &BStr) -> int;
+extern fn cobblr_io_start_write_file(path: &BStr, text: &BStr) -> int;
+extern fn cobblr_io_start_read_line() -> int;
+extern fn cobblr_io_finish(job: int, out: &mut String) -> int;
+
+pub async fn read_line_async() -> Option<String> {
+    let job = cobblr_io_start_read_line();
+    suspend();
+    let mut line = String::new();
+    if cobblr_io_finish(job, &mut line) == 0 {
+        Some(line)
+    } else {
+        None
+    }
+}
+
+pub async fn read_file_async(path: BStr) -> Result<String, String> {
+    let job = cobblr_io_start_read_file(&path);
+    suspend();
+    let mut text = String::new();
+    if cobblr_io_finish(job, &mut text) == 0 {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+pub async fn write_file_async(path: BStr, text: BStr) -> Result<(), String> {
+    let job = cobblr_io_start_write_file(&path, &text);
+    suspend();
+    let mut error = String::new();
+    if cobblr_io_finish(job, &mut error) == 0 {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}

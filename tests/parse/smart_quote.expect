@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0001]: unexpected character `“` (U+201C)
+ --> smart_quote.cblr:1:9
+  |
+1 | let s = “hi;
+  |         ^ not valid here

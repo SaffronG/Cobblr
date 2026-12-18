@@ -1,0 +1,27 @@
+struct Plain { name: String }
+
+#derive(Copy)
+struct Copied { name: String }
+
+fn wants_bstr(s: BStr) -> int { s.len() }
+fn wants_string(s: String) -> int { s.len() }
+
+fn main() {
+    let joined = 1 ++ 2;
+    let unit = "a" ++ ();
+    let s = "text".to_string();
+    let mismatch = s == 5;
+    let a = wants_bstr(s);
+    let b = wants_string("literal");
+    let c = s.into();
+    let p = Plain <- (name: "x".to_string());
+    let q = p.clone();
+    s.push_str("more");
+    let n = 5;
+    let v = wants_bstr(&n);
+    let w = "x".push_str("y");
+    match s {
+        "a" => 1,
+        "b" => 2,
+    };
+}

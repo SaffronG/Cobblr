@@ -1,0 +1,1 @@
+fn printf(x: int) -> int { x } fn malloc() -> int { printf(1) } fn main() { print("{}", malloc()); }

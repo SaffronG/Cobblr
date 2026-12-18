@@ -1,0 +1,40 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0203]: a slice is always borrowed
+ --> slices.cblr:3:18
+  |
+3 | fn bare_slice(s: [int]) {}
+  |                  ^^^^^ write `&[T]`
+
+error[E0216]: cannot assign to what a `&` reference points to
+ --> slices.cblr:8:5
+  |
+8 |     s[0] = 5;
+  |     ^^^^ only readable
+  |     - this is a `&` reference
+  |
+  = help: make it a `&mut` reference
+
+error[E0222]: a slice has no method `push`
+ --> slices.cblr:9:7
+  |
+9 |     s.push(4);
+  |       ^^^^ a slice cannot change its length
+  |
+  = help: call it on the `Vec` itself
+
+error[E0214]: expected `&[bool]`, found `&Vec<i64>`
+  --> slices.cblr:10:26
+   |
+10 |     let wrong: &[bool] = &v;
+   |                          ^^ this is `&Vec<i64>`
+
+error[E0214]: expected `&[i64]`, found `&String`
+  --> slices.cblr:11:24
+   |
+11 |     let text: &[int] = &"abc".to_string();
+   |                        ^^^^^^^^^^^^^^^^^^ this is `&String`
+
+5 errors in slices.cblr

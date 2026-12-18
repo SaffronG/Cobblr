@@ -1,0 +1,33 @@
+// Reading and writing as tasks (Phase 6b): each waits on a thread of its
+// own while other tasks run.
+
+use std::io::{read_file_async, write_file_async, read_line_async};
+use std::time::sleep;
+
+async fn ticker() {
+    let mut i = 0;
+    while i < 3 {
+        await sleep(1);
+        i += 1;
+    }
+    println("ticker done");
+}
+
+async fn main() {
+    let t = spawn(ticker());
+    match await read_file_async("data/sample.txt") {
+        Ok(text) => println("{}", text.lines()), //= ["alpha", "beta", "gamma"]
+        Err(e) => println("{}", e),
+    }
+    match await write_file_async("data/out/async.txt", "written") {
+        Ok(()) => println("wrote"), //= wrote
+        Err(e) => println("{}", e),
+    }
+    match await read_file_async("data/missing.txt") {
+        Ok(_) => println("found"),
+        Err(e) => println("{}", e.starts_with("cannot read")), //= true
+    }
+    // The tests give the program no input.
+    println("{}", await read_line_async()); //= None
+    await t; //= ticker done
+}

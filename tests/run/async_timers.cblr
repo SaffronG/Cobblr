@@ -1,0 +1,37 @@
+// std::time::sleep (Phase 6b): tasks interleave by when they wake. A task
+// still waiting when `main` ends is dropped, with what it owns.
+
+use std::time::{sleep, now_ms};
+
+async fn tick(name: BStr, every: int, times: int) -> int {
+    let mut i = 0;
+    while i < times {
+        await sleep(every);
+        println("{} {}", name, i);
+        i += 1;
+    }
+    times
+}
+
+async fn never_finishes() {
+    let s = "owned".to_string();
+    await sleep(100000);
+    println("{}", s);
+}
+
+async fn main() {
+    let start = now_ms();
+    // `a` wakes at 100, 200 and 300 ms; `b` at 250 and 500.
+    let a = spawn(tick("a", 100, 3));
+    let b = spawn(tick("b", 250, 2));
+    let total = await a + await b; //= a 0
+    //= a 1
+    //= b 0
+    //= a 2
+    //= b 1
+    println("total {}", total); //= total 5
+    let forever = spawn(never_finishes());
+    await sleep(10);
+    let elapsed = now_ms() - start;
+    println("{}", elapsed >= 500 && elapsed < 5000); //= true
+}

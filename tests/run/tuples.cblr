@@ -1,0 +1,31 @@
+fn swap(p: (int, bool)) -> (bool, int) { (p.1, p.0) }
+fn min_max(a: int, b: int) -> (int, int) { if a < b { (a, b) } else { (b, a) } }
+
+fn main() {
+    let t = (1, true, 2.5);
+    println("{} {} {}", t.0, t.1, t.2); //= 1 true 2.5
+    println("{}", t); //= (1, true, 2.5)
+    println("{}", swap((7, false))); //= (false, 7)
+
+    // Destructuring, nested, with `_`.
+    let (lo, hi) = min_max(9, 4);
+    let (a, (b, _)) = (1, (2, 3));
+    println("{} {} {} {}", lo, hi, a, b); //= 4 9 1 2
+
+    // Items take their types from an annotation.
+    let small: (i32, f32) = (1, 0.1);
+    println("{}", small); //= (1, 0.1)
+
+    // Assigning to fields of a mutable tuple, nested too.
+    let mut p = ((0, 0), 5);
+    p.0.1 = 42;
+    p.1 += 1;
+    println("{}", p); //= ((0, 42), 6)
+    let mut (x, y) = (1, 2);
+    x += 10;
+    println("{} {}", x, y); //= 11 2
+
+    // A one-item tuple, unit inside a tuple, and comparing tuples.
+    println("{} {}", (5,), ((), 1)); //= (5,) ((), 1)
+    println("{} {}", (1, true) == (1, true), (1, 2) != (1, 3)); //= true true
+}

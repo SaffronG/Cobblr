@@ -1,0 +1,17 @@
+struct Pos { x: int, y: int }
+struct Holder { r: &int }
+enum Wrap { It(&int) }
+fn give() -> &int { 0 }
+fn old_style(&n: int) {}
+
+fn main() {
+    let mut n = 1;
+    let fixed = 5;
+    let w = &mut fixed;
+    let shared = &n;
+    *shared = 7;
+    let sum = shared + 1;
+    let deref_int = *n;
+    let t = (&n, 1);
+    let o = Some(&n);
+}

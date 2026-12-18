@@ -1,0 +1,15 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0216]: cannot assign to `b`
+ --> let_pattern_mut.cblr:4:5
+  |
+2 |     let (mut a, b) = (1, 2);
+  |                 - defined here
+4 |     b = 5;
+  |     ^ is not mutable
+  |
+  = help: declare it with `let mut b`
+
+1 error in let_pattern_mut.cblr

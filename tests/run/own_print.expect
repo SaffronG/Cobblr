@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+
+--- stderr
+panic: division by zero
+ --> own_print.cblr:1:35

@@ -1,0 +1,22 @@
+fn unit() { }
+fn main() {
+    let a = true + 1;
+    let b = -true;
+    let c = !1;
+    let d = 1 && true;
+    let e = true || 0;
+    let f = 1 < 2 < 3;
+    let g = true < false;
+    let h = 1 == true;
+    let i = unit() == unit();
+    let j = true as int;
+    let k = 1 as bool;
+    let l: i32 = 1;
+    let m: int = 2;
+    let n = l < m;
+    let o = l == 5000000000;
+    let p: bool = 1;
+    let q: int = true;
+    println(a);
+    println("{}", unit());
+}

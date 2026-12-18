@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+1 2
+Point { x: 1, y: 2 }
+Rect { corner: Point { x: 0, y: 0 }, width: 10, height: 5 }
+50
+1 2 = Point { x: 2, y: 1 }
+Rect { corner: Point { x: 11, y: -3.5 }, width: 20, height: 20 }
+true true
+Empty
+--- stderr
+

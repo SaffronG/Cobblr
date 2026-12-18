@@ -1,0 +1,52 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0204]: `&n` is only for `self`
+ --> references.cblr:5:15
+  |
+5 | fn old_style(&n: int) {}
+  |               ^ the reference goes in the type
+  |
+  = help: write `n: &T`
+
+error[E0214]: expected `&i64`, found `i64`
+ --> references.cblr:4:21
+  |
+4 | fn give() -> &int { 0 }
+  |                     ^ this is `i64`
+
+error[E0216]: cannot borrow `fixed` as mutable
+  --> references.cblr:10:18
+   |
+ 9 |     let fixed = 5;
+   |         ----- defined here
+10 |     let w = &mut fixed;
+   |                  ^^^^^ is not mutable
+   |
+   = help: declare it with `let mut fixed`
+
+error[E0216]: cannot assign to what a `&` reference points to
+  --> references.cblr:12:5
+   |
+12 |     *shared = 7;
+   |     ^^^^^^^ only readable
+   |      ------ this is a `&` reference
+   |
+   = help: make it a `&mut` reference
+
+error[E0212]: cannot use `+` on `&i64`
+  --> references.cblr:13:15
+   |
+13 |     let sum = shared + 1;
+   |               ^^^^^^ this is `&i64`
+   |
+   = help: use the value it points to: `*r`
+
+error[E0212]: cannot dereference `i64`
+  --> references.cblr:14:22
+   |
+14 |     let deref_int = *n;
+   |                      ^ not a reference
+
+6 errors in references.cblr

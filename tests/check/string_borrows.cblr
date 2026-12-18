@@ -1,0 +1,96 @@
+struct Named { name: BStr }
+
+fn id<T>(x: T) -> T { x }
+fn wrap<T>(x: T) -> Option<T> { Some(x) }
+
+// A parameter may be a view of the caller's String.
+fn pass_through(s: BStr) -> BStr { s }
+
+// A view of a String that is dropped when the function returns.
+fn view_of_local() -> BStr {
+    let s = "temp".to_string();
+    &s
+}
+
+fn view_in_struct() -> Named {
+    let s = "temp".to_string();
+    Named <- (name: &s)
+}
+
+fn view_through_generic() -> BStr {
+    let s = "temp".to_string();
+    id(&s)
+}
+
+fn view_in_generic_option() {
+    let s = "temp".to_string();
+    let v: BStr = &s;
+    let o = wrap(v);
+    println("{}", o);
+    let t = s;
+}
+
+fn changed_while_viewed() {
+    let mut s = "a".to_string();
+    let v: BStr = &s;
+    s.push_str("b");
+    println("{}", v);
+}
+
+fn appended_to_itself() {
+    let mut s = "a".to_string();
+    s.push_str(&s);
+}
+
+fn moved_while_viewed() {
+    let s = "a".to_string();
+    let v: BStr = &s;
+    let t = s;
+    println("{} {}", v, t);
+}
+
+fn dropped_while_viewed() {
+    let mut v: BStr = "start";
+    if true {
+        let s = "inner".to_string();
+        v = &s;
+    }
+    println("{}", v);
+}
+
+fn temporary_replaced() {
+    let mut last: BStr = "none";
+    for i in 0..3 {
+        let now: BStr = &(i.to_string());
+        println("{} {}", last, now);
+        last = now;
+    }
+}
+
+// Fine: literals last forever, and views used only while the String lives.
+fn literal_in_struct() -> Named {
+    Named <- (name: "forever")
+}
+
+fn view_used_in_time() -> int {
+    let s = "fine".to_string();
+    let v: BStr = &s;
+    let n = v.len();
+    let t = s;
+    n + t.len()
+}
+
+fn main() {
+    view_of_local();
+    view_in_struct();
+    view_through_generic();
+    view_in_generic_option();
+    changed_while_viewed();
+    appended_to_itself();
+    moved_while_viewed();
+    dropped_while_viewed();
+    temporary_replaced();
+    pass_through("x");
+    literal_in_struct();
+    view_used_in_time();
+}

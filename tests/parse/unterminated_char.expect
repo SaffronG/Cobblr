@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0007]: unterminated character literal
+ --> unterminated_char.cblr:2:13
+  |
+2 |     let c = 'a;
+  |             ^ this `'` is never closed
+  |
+  = help: a character is written `'a'`; text is written in double quotes

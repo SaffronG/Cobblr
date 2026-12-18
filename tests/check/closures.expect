@@ -1,0 +1,44 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0216]: cannot assign to `n`
+ --> closures.cblr:5:21
+  |
+4 |     let n = 0;
+  |         - defined here
+5 |     let bump = || { n += 1; };
+  |                     ^ is not mutable
+  |
+  = help: declare it with `let mut n`
+
+error[E0234]: cannot tell the type of `x`
+ --> closures.cblr:6:20
+  |
+6 |     let unknown = |x| x end;
+  |                    ^ nothing here says
+  |
+  = help: write it, as in `|x: int|`
+
+error[E0206]: this closure takes 2 parameters, but 1 expected
+ --> closures.cblr:7:11
+  |
+7 |     apply(|a, b| a end, 1);
+  |           ^^^^^^^^^^^^ `fn(i64) -> i64` is expected
+
+error[E0214]: expected `fn(bool) -> i64`, found `fn(i64) -> i64`
+ --> closures.cblr:8:34
+  |
+8 |     let wrong: fn(bool) -> int = |x: int| x end;
+  |                                  ^^^^^^^^^^^^^^ this is `fn(i64) -> i64`
+
+error[E0219]: `match` does not cover every value
+ --> closures.cblr:9:22
+  |
+9 |     let sign = match n {
+  |                      ^ some values are not matched
+  |
+  = note: arms with a closure test may not match, so they do not count
+  = help: add an arm for it, or `_ => ...` for the rest
+
+5 errors in closures.cblr

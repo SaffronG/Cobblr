@@ -1,0 +1,14 @@
+fn main() {
+    let (a, (b, _)) = t;
+    let mut x: Vec<Vec<(i32, fn(bool) -> ())>> = [];
+    *p.x = 1;
+    t.0.1 = 2;
+    a.b[0].c %= 3;
+    if a { b(); } -1;
+    if a { 1 } else if b { 2 } else { 3 };
+    match v { 1 | 2 if g => 3, (a, _) => 4, Error::Foo(x, -1) => { 5 } () => 6 };
+    let f = || { let y = 1; y };
+    let g = |x, &mut y: int| x end;
+    for (i, _) in 0..=9 { continue; }
+    match v { Some(Ok(n)) => n, _ => 0 }
+}

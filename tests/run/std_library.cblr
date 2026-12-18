@@ -1,0 +1,44 @@
+// The standard library (Phase 6a): std::io, std::env, std::math, and the
+// methods of text.
+
+use std::io;
+use std::math;
+use std::env::{args, var};
+
+fn main() {
+    let text = "  Hello, World  ".to_string();
+    println("[{}]", text.trim()); //= [Hello, World]
+    println("{} {}", text.contains("World"), "abc".starts_with("ab")); //= true true
+    println("{} {}", "abc".ends_with("bc"), "abc".find("c")); //= true Some(2)
+    println("{}", "a,b,,c".split(",")); //= ["a", "b", "", "c"]
+    println("{}", "one\ntwo\r\nthree".lines()); //= ["one", "two", "three"]
+    println("{}", "a-b-c".replace("-", "+")); //= a+b+c
+    println("{} {}", "MiXed".to_upper(), "MiXed".to_lower()); //= MIXED mixed
+    println("{} {}", "42".parse_int(), "4x".parse_int()); //= Ok(42) Err("not an integer: \"4x\"")
+    println("{}", " 2.5".trim().parse_float()); //= Ok(2.5)
+
+    println("{} {} {}", math::abs(-3), math::max(2, 9), math::ipow(2, 10)); //= 3 9 1024
+    println("{} {}", math::sqrt(16.0), math::floor(math::PI)); //= 4 3
+
+    match io::read_file("data/sample.txt") {
+        Ok(contents) => println("{}", contents.lines()), //= ["alpha", "beta", "gamma"]
+        Err(e) => println("{}", e),
+    }
+    match io::read_file("data/missing.txt") {
+        Ok(_) => println("found"),
+        Err(e) => println("{}", e.starts_with("cannot read `data/missing.txt`")), //= true
+    }
+    match io::write_file("data/out/written.txt", "x") {
+        Ok(()) => println("written"), //= written
+        Err(e) => println("{}", e),
+    }
+    match io::write_file("data/no/such/folder/x.txt", "x") {
+        Ok(()) => println("written"),
+        Err(e) => println("{}", e.starts_with("cannot write")), //= true
+    }
+    // The tests give the program no input and no arguments.
+    println("{}", io::read_line()); //= None
+    println("{}", args().len()); //= 1
+    println("{}", var("COBBLR_NO_SUCH_VARIABLE")); //= None
+    eprintln("to stderr {}", 1);
+}

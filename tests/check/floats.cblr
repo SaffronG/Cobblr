@@ -1,0 +1,10 @@
+fn main() {
+    let a: f64 = 1;
+    let b = 1.5 + 2;
+    let c: i32 = 1.5;
+    for i in 0.0..3.0 { }
+    let d: f32 = 1.5;
+    let e = true as f64;
+    let f = 2.5;
+    let g: int = f;
+}

@@ -1,0 +1,37 @@
+// std::text: what the methods of `String` and `BStr` need from C. The
+// methods themselves are in the prelude.
+
+extern fn cobblr_text_upper(text: &BStr, out: &mut String);
+extern fn cobblr_text_lower(text: &BStr, out: &mut String);
+extern fn cobblr_parse_int(text: &BStr, out: &mut int) -> int;
+extern fn cobblr_parse_float(text: &BStr, out: &mut f64) -> int;
+
+pub fn upper(text: BStr) -> String {
+    let mut out = String::new();
+    cobblr_text_upper(&text, &mut out);
+    out
+}
+
+pub fn lower(text: BStr) -> String {
+    let mut out = String::new();
+    cobblr_text_lower(&text, &mut out);
+    out
+}
+
+pub fn parse_int(text: BStr) -> Result<int, String> {
+    let mut value = 0;
+    if cobblr_parse_int(&text, &mut value) == 1 {
+        Ok(value)
+    } else {
+        Err("not an integer: \"" ++ text ++ "\"")
+    }
+}
+
+pub fn parse_float(text: BStr) -> Result<f64, String> {
+    let mut value = 0.0;
+    if cobblr_parse_float(&text, &mut value) == 1 {
+        Ok(value)
+    } else {
+        Err("not a number: \"" ++ text ++ "\"")
+    }
+}

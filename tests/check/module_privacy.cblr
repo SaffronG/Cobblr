@@ -1,0 +1,19 @@
+mod private;
+mod inner {
+    pub struct Secret { value: int, pub label: int }
+    struct Hidden { n: int }
+    pub fn make() -> Secret { Secret <- (value: 1, label: 2) }
+    mod deep {
+        pub fn f() -> int { 1 }
+    }
+}
+
+fn main() {
+    private::hidden_fn();
+    private::shown(1);
+    let s = inner::make();
+    println("{}", s.value);
+    println("{}", s.label);
+    let h: inner::Hidden = inner::make();
+    println("{}", inner::deep::f());
+}

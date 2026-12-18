@@ -1,0 +1,4 @@
+// shapes.cblr's own modules are in the folder shapes/.
+pub mod circle;
+
+pub fn count() -> int { 1 }

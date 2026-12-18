@@ -1,0 +1,6 @@
+fn main() {
+    let mut v = [1, 2, 3];
+    let (a, b) = v.split_at_mut(3);
+    println("{} {}", a, b);
+    v.split_at_mut(4);
+}

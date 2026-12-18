@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+6
+3x4
+true
+12
+20
+(5, 6)
+20
+Light::Green true
+true
+--- stderr
+

@@ -1,0 +1,1 @@
+fn f(x: int) -> int { 1 / x } fn main() { print("before"); print("{}", f(0)); }

@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+true false
+true false
+<1> false
+<3><4> false
+<5> true
+<7><8><9> true
+true false true
+true true false true
+--- stderr
+

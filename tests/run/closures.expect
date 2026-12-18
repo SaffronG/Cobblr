@@ -1,0 +1,17 @@
+exit: 0
+--- stdout
+40
+6
+1 2 3
+7
+2
+21 2
+hi ann
+10
+[1, 2]
+21
+medium
+long hello
+0 6
+--- stderr
+

@@ -1,0 +1,27 @@
+exit: 0
+--- stdout
+--- Lexing & Parsing ---
+Program {
+    decls: [
+        Derived(
+            [
+                "A",
+                "B",
+            ],
+            Struct(
+                "P",
+                [],
+                [
+                    StructMember {
+                        name: "x",
+                        ty: Int32,
+                        init: None,
+                        public: false,
+                    },
+                ],
+            ),
+        ),
+    ],
+}
+--- stderr
+

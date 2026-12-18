@@ -1,0 +1,217 @@
+// Cobblr's prelude: functions written in Cobblr that come with every program.
+// `v.map(f)` on a `Vec` or slice calls `cobblr_vec_map(&v, f)`, and so on:
+// each borrows the items, and gives the closure a reference to each.
+//
+// Messages call these `Vec::map` and so on.
+
+fn cobblr_vec_map<T, U>(items: &[T], f: fn(&T) -> U) -> Vec<U> {
+    let mut out: Vec<U> = [];
+    for item in items {
+        out.push(f(item));
+    }
+    out
+}
+
+fn cobblr_vec_filter<T: Clone>(items: &[T], keep: fn(&T) -> bool) -> Vec<T> {
+    let mut out: Vec<T> = [];
+    for item in items {
+        if keep(item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+fn cobblr_vec_fold<T, A>(items: &[T], init: A, f: fn(A, &T) -> A) -> A {
+    let mut acc = init;
+    for item in items {
+        acc = f(acc, item);
+    }
+    acc
+}
+
+fn cobblr_vec_any<T>(items: &[T], test: fn(&T) -> bool) -> bool {
+    for item in items {
+        if test(item) {
+            return true;
+        }
+    }
+    false
+}
+
+fn cobblr_vec_all<T>(items: &[T], test: fn(&T) -> bool) -> bool {
+    for item in items {
+        if !test(item) {
+            return false;
+        }
+    }
+    true
+}
+
+fn cobblr_vec_find<T>(items: &[T], test: fn(&T) -> bool) -> Option<&T> {
+    for item in items {
+        if test(item) {
+            return Some(item);
+        }
+    }
+    None
+}
+
+fn cobblr_vec_for_each<T>(items: &[T], f: fn(&T)) {
+    for item in items {
+        f(item);
+    }
+}
+
+// ---------- Text ----------
+//
+// `s.trim()` on a `String` or `BStr` calls `cobblr_str_trim(s)`, given the
+// text as a `BStr`, and so on. Positions are in bytes; the text is only
+// sliced where a whole match starts or ends, which is between characters.
+
+// The bytes of some text, to look at by position.
+fn cobblr_bytes(text: BStr) -> Vec<int> {
+    let mut out: Vec<int> = [];
+    for b in text.bytes() {
+        out.push(b);
+    }
+    out
+}
+
+// Whether the bytes `part` are in `text` from position `at`.
+fn cobblr_bytes_at(text: &Vec<int>, part: &Vec<int>, at: int) -> bool {
+    if at + part.len() > text.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < part.len() {
+        if text[at + i] != part[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn cobblr_is_space(b: int) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn cobblr_str_trim(text: BStr) -> BStr {
+    let bytes = cobblr_bytes(text);
+    let mut start = 0;
+    while start < bytes.len() && cobblr_is_space(bytes[start]) {
+        start += 1;
+    }
+    let mut stop = bytes.len();
+    while stop > start && cobblr_is_space(bytes[stop - 1]) {
+        stop -= 1;
+    }
+    text[start..stop]
+}
+
+fn cobblr_str_starts_with(text: BStr, prefix: BStr) -> bool {
+    cobblr_bytes_at(&cobblr_bytes(text), &cobblr_bytes(prefix), 0)
+}
+
+fn cobblr_str_ends_with(text: BStr, suffix: BStr) -> bool {
+    let t = cobblr_bytes(text);
+    let s = cobblr_bytes(suffix);
+    s.len() <= t.len() && cobblr_bytes_at(&t, &s, t.len() - s.len())
+}
+
+// The byte position of the first `part` in `text`.
+fn cobblr_str_find(text: BStr, part: BStr) -> Option<int> {
+    let t = cobblr_bytes(text);
+    let p = cobblr_bytes(part);
+    let mut at = 0;
+    while at + p.len() <= t.len() {
+        if cobblr_bytes_at(&t, &p, at) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+fn cobblr_str_contains(text: BStr, part: BStr) -> bool {
+    match cobblr_str_find(text, part) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+// The pieces between each `sep`; all of `text` when `sep` is empty.
+fn cobblr_str_split(text: BStr, sep: BStr) -> Vec<BStr> {
+    let t = cobblr_bytes(text);
+    let s = cobblr_bytes(sep);
+    let mut parts: Vec<BStr> = [];
+    if s.len() == 0 {
+        parts.push(text);
+        return parts;
+    }
+    let mut start = 0;
+    let mut at = 0;
+    while at + s.len() <= t.len() {
+        if cobblr_bytes_at(&t, &s, at) {
+            parts.push(text[start..at]);
+            at += s.len();
+            start = at;
+        } else {
+            at += 1;
+        }
+    }
+    parts.push(text[start..]);
+    parts
+}
+
+// The lines, without their line endings, `\n` or `\r\n`.
+fn cobblr_str_lines(text: BStr) -> Vec<BStr> {
+    let t = cobblr_bytes(text);
+    let mut lines: Vec<BStr> = [];
+    let mut start = 0;
+    let mut at = 0;
+    while at <= t.len() {
+        if at == t.len() || t[at] == 10 {
+            if at < t.len() || start < t.len() {
+                let mut stop = at;
+                if stop > start && t[stop - 1] == 13 {
+                    stop -= 1;
+                }
+                lines.push(text[start..stop]);
+            }
+            start = at + 1;
+        }
+        at += 1;
+    }
+    lines
+}
+
+fn cobblr_str_replace(text: BStr, from: BStr, to: BStr) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    for part in cobblr_str_split(text, from) {
+        if !first {
+            out.push_str(to);
+        }
+        out.push_str(part);
+        first = false;
+    }
+    out
+}
+
+fn cobblr_str_to_upper(text: BStr) -> String {
+    std::text::upper(text)
+}
+
+fn cobblr_str_to_lower(text: BStr) -> String {
+    std::text::lower(text)
+}
+
+fn cobblr_str_parse_int(text: BStr) -> Result<int, String> {
+    std::text::parse_int(text)
+}
+
+fn cobblr_str_parse_float(text: BStr) -> Result<f64, String> {
+    std::text::parse_float(text)
+}

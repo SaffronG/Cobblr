@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+100 200 300 5
+42
+1 2 3
+-1 11
+zero one other zero 
+said 3
+unit
+1.25
+--- stderr
+

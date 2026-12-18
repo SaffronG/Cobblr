@@ -1,0 +1,88 @@
+fn add(names: &mut Vec<BStr>, name: BStr) {
+    names.push(name);
+}
+
+fn add_twice(names: &mut Vec<BStr>, name: BStr) {
+    add(names, name);
+    add(names, name);
+}
+
+fn add_local(names: &mut Vec<BStr>) {
+    let made = "made".to_string();
+    names.push(&made);
+}
+
+fn add_local_by_call(names: &mut Vec<BStr>) {
+    let made = "made".to_string();
+    add(names, &made);
+}
+
+fn countdown(names: &mut Vec<BStr>, name: BStr, steps: int) {
+    if steps == 0 {
+        names.push(name);
+    } else {
+        countdown(names, name, steps - 1);
+    }
+}
+
+fn changed_after_add() {
+    let mut names: Vec<BStr> = [];
+    let mut name = "ann".to_string();
+    add_twice(&mut names, &name);
+    name.push_str("e");
+    println("{}", names);
+}
+
+fn dropped_after_add() {
+    let mut names: Vec<BStr> = [];
+    if true {
+        let short = "bo".to_string();
+        countdown(&mut names, &short, 2);
+    }
+    println("{}", names);
+}
+
+struct Pair { first: &int, second: &int }
+
+fn through_a_field() {
+    let mut a = 1;
+    let b = 2;
+    let p = Pair <- (first: &a, second: &b);
+    let q = &*p.first;
+    a = 5;
+    println("{}", *q);
+}
+
+fn through_a_tuple() {
+    let mut v = [1, 2, 3];
+    let h = (&v, 1);
+    let item = &h.0[0];
+    v.push(4);
+    println("{}", *item);
+}
+
+struct Holder { n: int }
+
+impl Holder {
+    fn pass<T>(&self, x: T) -> T { x }
+}
+
+fn generic_result() {
+    let h = Holder <- (n: 1);
+    let mut s = "abc".to_string();
+    let view = h.pass(&s);
+    s.push_str("d");
+    println("{}", view);
+}
+
+fn first_of(v: &Vec<int>) -> &int { &v[0] }
+
+// A reference to a returned reference keeps what that borrows borrowed.
+fn borrow_of_returned_reference() {
+    let mut v = [1, 2, 3];
+    let r = &first_of(&v);
+    v.push(4);
+    println("{}", **r);
+}
+
+fn main() {}

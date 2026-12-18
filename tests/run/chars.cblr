@@ -1,0 +1,56 @@
+// Characters, and taking text apart: chars(), bytes() and slices.
+
+fn count_vowels(text: BStr) -> int {
+    let mut n = 0;
+    for c in text.chars() {
+        match c {
+            'a' | 'e' | 'i' | 'o' | 'u' => { n += 1; },
+            _ => {}
+        }
+    }
+    n
+}
+
+fn reversed(text: BStr) -> String {
+    let mut letters: Vec<char> = [];
+    for c in text.chars() {
+        letters.push(c);
+    }
+    let mut out = String::new();
+    while !letters.is_empty() {
+        match letters.pop() {
+            Some(c) => { out = out ++ c; },
+            None => {}
+        }
+    }
+    out
+}
+
+fn main() {
+    let c = 'x';
+    println("{} {} {}", c, c as int, (c, 'y')); //= x 120 ('x', 'y')
+    println("{} {} {}", 'a' < 'b', 'z' == 'z', '\'' as int); //= true true 39
+    println("{}", ['\n', '\\', 'é']); //= ['\n', '\\', 'é']
+    println("[{}]", "letter " ++ 'q' ++ '!'); //= [letter q!]
+
+    // chars() decodes UTF-8; bytes() gives each byte.
+    let word = "héllo";
+    let mut chars: Vec<char> = [];
+    for ch in word.chars() {
+        chars.push(ch);
+    }
+    println("{} {}", chars, word.len()); //= ['h', 'é', 'l', 'l', 'o'] 6
+    let mut bytes: Vec<int> = [];
+    for b in "hé".bytes() {
+        bytes.push(b);
+    }
+    println("{}", bytes); //= [104, 195, 169]
+    println("{} {}", count_vowels("education"), reversed("stressed")); //= 5 desserts
+
+    // Slices are byte ranges of text, owned or not.
+    let owned = "hello world".to_string();
+    let hello: BStr = owned[0..5];
+    println("[{}] [{}] [{}]", hello, owned[6..11], "abc"[1..=2]); //= [hello] [world] [bc]
+    println("[{}]", word[1..3]); //= [é]
+    println("{}", owned[0..0].len()); //= 0
+}

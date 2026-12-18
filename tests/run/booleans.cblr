@@ -1,0 +1,15 @@
+fn yes(name: int) -> bool { print("<{}>", name); true }
+fn no(name: int) -> bool { print("<{}>", name); false }
+fn is_even(n: int) -> bool { n % 2 == 0 }
+fn main() {
+    println("{} {}", true, !true); //= true false
+    println("{} {}", 1 < 2 && 2 < 3, 1 > 2 || 2 > 3); //= true false
+    println(" {}", no(1) && yes(2)); //= <1> false
+    println(" {}", yes(3) && no(4)); //= <3><4> false
+    println(" {}", yes(5) || no(6)); //= <5> true
+    println(" {}", no(7) || yes(8) && yes(9)); //= <7><8><9> true
+    println("{} {} {}", is_even(4) == true, is_even(3) != false, !is_even(3)); //= true false true
+    let mut flag = false;
+    flag = !flag;
+    println("{} {} {} {}", flag, 3 <= 3, 3 >= 4, -1 < 1); //= true true false true
+}

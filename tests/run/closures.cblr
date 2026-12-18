@@ -1,0 +1,75 @@
+// Closures (Phase 5b): capturing by reference, by `&mut` and by `move`, field
+// by field; shared state; closures in generic code, pipes and match tests.
+
+struct Point { x: int, y: int }
+
+fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
+
+fn compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
+    move |x| g(f(x)) end
+}
+
+fn adder(n: int) -> fn(int) -> int { move |x| x + n end }
+
+// What a `move` closure owns can change, and its copies share it.
+fn counter() -> fn() -> int {
+    let mut count = 0;
+    move || { count += 1; count }
+}
+
+fn map_all<T, U>(items: &Vec<T>, f: fn(&T) -> U) -> Vec<U> {
+    let mut out: Vec<U> = [];
+    for item in items { out.push(f(item)); }
+    out
+}
+
+fn main() {
+    let k = 10;
+    println("{}", apply(|x| x * k end, 4)); //= 40
+    let add5 = adder(5);
+    println("{}", add5(1)); //= 6
+    let next = counter();
+    let same = next;
+    println("{} {} {}", next(), next(), same()); //= 1 2 3
+
+    let mut total = 0;
+    let add = |n: int| { total += n; };
+    add(3);
+    add(4);
+    println("{}", total); //= 7
+
+    // Only `p.x` is captured, so `p.y` can be read meanwhile.
+    let mut p = Point <- (x: 1, y: 2);
+    let bump = || { p.x += 10; };
+    bump();
+    println("{}", p.y); //= 2
+    bump();
+    println("{} {}", p.x, p.y); //= 21 2
+
+    let name = "ann".to_string();
+    let greet = move |g: BStr| g ++ " " ++ name end;
+    println("{}", greet("hi")); //= hi ann
+    let inc_then_double = compose(|x: int| x + 1 end, |x: int| x * 2 end);
+    println("{}", inc_then_double(4)); //= 10
+    let words = ["a".to_string(), "bb".to_string()];
+    println("{}", map_all(&words, |w| w.len() end)); //= [1, 2]
+    println("{}", 7 |> |n| n * 3 end); //= 21
+
+    // A test is given the value if it is `Copy`, and a reference otherwise.
+    let n = 5;
+    let size = match n {
+        (|x| x <= 1 end) => "small",
+        (|x| x < 10 end) => "medium",
+        _ => "big",
+    };
+    println("{}", size); //= medium
+    let s = "hello".to_string();
+    let kind = match s {
+        (|t| t.len() > 3 end) => "long",
+        _ => "short",
+    };
+    println("{} {}", kind, s); //= long hello
+
+    let early = |x: int| { if x < 0 { return 0; } x * 2 };
+    println("{} {}", early(-3), early(3)); //= 0 6
+}

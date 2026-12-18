@@ -1,0 +1,48 @@
+fn identity<T>(x: T) -> T { x }
+fn swap<A, B>(p: (A, B)) -> (B, A) { (p.1, p.0) }
+fn first_some<T>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match a { Some(x) => Some(x), None => b }
+}
+fn nothing<T>() -> Option<T> { None }
+
+struct Pair<T> { left: T, right: T }
+
+impl<T> Pair<T> {
+    fn new(left: T, right: T) -> Self { Pair <- (left: left, right: right) }
+    fn flip(self) -> Pair<T> { Pair::new(self.right, self.left) }
+}
+
+enum Tree<T> { Leaf(T), Empty }
+
+impl<T> Tree<T> {
+    fn or(self, fallback: T) -> T {
+        match self { Tree::Leaf(x) => x, Tree::Empty => fallback }
+    }
+}
+
+// Generic functions calling generic functions.
+fn wrap<T>(x: T) -> Option<T> { let y = identity(x); Some(identity(y)) }
+
+fn main() {
+    // Each call gets its own copy, for its own types.
+    println("{} {} {}", identity(5), identity(true), identity((1, 2.5))); //= 5 true (1, 2.5)
+    println("{}", swap((1, false))); //= (false, 1)
+    println("{}", first_some(None, Some(3))); //= Some(3)
+
+    // The expected type says what `T` is.
+    let none: Option<i32> = nothing();
+    println("{}", none); //= None
+
+    // Literals take `T` from the other arguments.
+    let small: i32 = 7;
+    let p = Pair::new(1, small);
+    println("{}", p); //= Pair { left: 1, right: 7 }
+    println("{}", p.flip()); //= Pair { left: 7, right: 1 }
+
+    let q = Pair <- (left: Some(1.5), right: None);
+    println("{}", q); //= Pair { left: Some(1.5), right: None }
+
+    let t: Tree<int> = Tree::Empty;
+    println("{} {}", t.or(4), Tree::Leaf(9).or(0)); //= 4 9
+    println("{}", wrap(Pair::new(1, 2))); //= Some(Pair { left: 1, right: 2 })
+}

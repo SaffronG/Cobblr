@@ -1,0 +1,28 @@
+fn is_prime(n: int) -> bool {
+    if n < 2 { return false; }
+    let mut i = 2;
+    while i * i <= n {
+        if n % i == 0 { return false; }
+        i += 1;
+    }
+    true
+}
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn collatz(n: int) -> int {
+    let mut n = n;
+    let mut steps = 0;
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+        steps += 1;
+    }
+    steps
+}
+fn main() {
+    let mut sum = 0;
+    for i in 1..1000 { if i % 3 == 0 || i % 5 == 0 { sum += i; } }
+    println("{}", sum); //= 233168
+    let mut count = 0;
+    for n in 0..10000 { if is_prime(n) { count += 1; } }
+    println("{}", count); //= 1229
+    println("{} {}", fib(25), collatz(27)); //= 75025 111
+}

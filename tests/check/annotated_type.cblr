@@ -1,0 +1,1 @@
+fn f() -> i32 { 1 } fn main() { let z: int = f(); let y: i32 = 1; y + z; }

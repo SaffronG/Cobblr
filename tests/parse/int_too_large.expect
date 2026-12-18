@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0003]: integer literal is too large
+ --> int_too_large.cblr:1:9
+  |
+1 | let a = 9223372036854775808;
+  |         ^^^^^^^^^^^^^^^^^^^ does not fit in 64 bits
+  |
+  = note: the largest integer literal is 9223372036854775807

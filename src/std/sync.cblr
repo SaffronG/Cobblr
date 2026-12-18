@@ -1,0 +1,77 @@
+// std::sync: channels, for tasks to pass values to each other.
+//
+// A channel's values wait in a queue owned by a closure, which the sender
+// and receiver share by holding copies of it.
+
+extern fn cobblr_channel_new() -> int;
+extern fn cobblr_channel_wait(channel: int);
+extern fn cobblr_channel_wake(channel: int);
+
+enum Op<T> {
+    Send(T),
+    Take,
+}
+
+// Sends values to its receiver. Copies send to the same channel.
+#derive(Clone)
+pub struct Sender<T> {
+    queue: fn(Op<T>) -> Option<T>,
+    channel: int,
+}
+
+// Receives what the senders send, in the order they sent it.
+#derive(Clone)
+pub struct Receiver<T> {
+    queue: fn(Op<T>) -> Option<T>,
+    channel: int,
+}
+
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+    let mut items: Vec<T> = [];
+    let queue = move |op: Op<T>| {
+        match op {
+            Op::Send(value) => {
+                items.push(value);
+                None
+            }
+            Op::Take => {
+                if items.is_empty() {
+                    None
+                } else {
+                    Some(items.remove(0))
+                }
+            }
+        }
+    };
+    let channel = cobblr_channel_new();
+    (Sender <- (queue: queue, channel: channel), Receiver <- (queue: queue, channel: channel))
+}
+
+impl<T> Sender<T> {
+    pub fn send(&self, value: T) {
+        self.queue(Op::Send(value));
+        cobblr_channel_wake(self.channel);
+    }
+}
+
+impl<T> Receiver<T> {
+    // The next value, waiting for one to be sent if there is none yet.
+    pub async fn recv(&self) -> T {
+        loop {
+            match self.queue(Op::Take) {
+                Some(value) => {
+                    return value;
+                }
+                None => {
+                    cobblr_channel_wait(self.channel);
+                    suspend();
+                }
+            }
+        }
+    }
+
+    // The next value if one is waiting, without waiting.
+    pub fn try_recv(&self) -> Option<T> {
+        self.queue(Op::Take)
+    }
+}

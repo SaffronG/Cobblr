@@ -1,0 +1,20 @@
+fn f(p: int) {
+    p = 1;
+    let x = 1;
+    x += 1;
+    let mut y: i32 = 1;
+    y = true;
+    y += 5000000000;
+    y *= x;
+    let mut b = true;
+    b += 1;
+    b = 3;
+    for i in 0..3 { i = 1; }
+    missing = 1;
+    main = 1;
+    a[0] = 1;
+    s.x = 1;
+    t.0 = 1;
+    *r = 1;
+}
+fn main() { f(1); }

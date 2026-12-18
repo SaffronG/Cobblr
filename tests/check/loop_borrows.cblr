@@ -1,0 +1,22 @@
+fn main() {
+    carried();
+    let a = 1;
+    let mut last = &a;
+    for i in 0..3 {
+        let now = &i;
+        println("{}", *last);
+        last = now;
+    }
+}
+
+// Fine: a borrow carried around a loop of something that lasts. This used
+// to hang the borrow checker.
+fn carried() {
+    let a = 1;
+    let b = 2;
+    let mut r = &a;
+    for i in 0..3 {
+        println("{}", *r);
+        r = &b;
+    }
+}

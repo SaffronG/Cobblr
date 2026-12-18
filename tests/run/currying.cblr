@@ -1,0 +1,30 @@
+// Curried functions (Phase 5c): parameters in two groups, given one at a
+// time; the first call gives a function taking the second.
+
+struct Scale { factor: int }
+
+impl Scale {
+    fn times(&self)(n: int) -> int { self.factor * n }
+}
+
+fn add(a: int)(b: int) -> int { a + b }
+fn greet(greeting: BStr)(name: BStr) -> String { greeting ++ ", " ++ name }
+fn pair<T: Copy>(x: T)(y: T) -> (T, T) { (x, y) }
+
+struct Handler { run: fn(int) -> int }
+
+fn main() {
+    let add1 = add(1);
+    println("{} {}", add1(2), add(10)(20)); //= 3 30
+    // A piped value goes to the function a complete call gives.
+    println("{}", 5 |> add(3)); //= 8
+    let hello = greet("hello");
+    println("{}", hello("ann")); //= hello, ann
+    let s = Scale <- (factor: 3);
+    println("{}", s.times()(4)); //= 12
+    println("{}", pair(1)(2)); //= (1, 2)
+
+    // A field holding a function is called like a method.
+    let h = Handler <- (run: add(100));
+    println("{}", h.run(1)); //= 101
+}

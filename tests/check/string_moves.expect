@@ -1,0 +1,35 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0228]: `s` was moved
+ --> string_moves.cblr:6:22
+  |
+5 |     let t = s;
+  |             - moved here
+6 |     println("{} {}", s, t);
+  |                      ^ used here after the move
+  |
+  = note: `String` is not `Copy`, so using it moves it
+  = help: to keep using it, pass a copy made with `.clone()`
+
+error[E0240]: a guard cannot move `s`
+  --> string_moves.cblr:12:25
+   |
+12 |         Some(s) if take(s) => println("taken"),
+   |                         ^ moved here
+   |
+   = note: if the guard fails, the arms after it still need the value
+   = help: move it in the arm's body instead
+
+error[E0228]: `s` was moved
+  --> string_moves.cblr:20:14
+   |
+20 |         take(s);
+   |              ^ used here after the move
+   |              - moved here, the time before around the loop
+   |
+   = note: `String` is not `Copy`, so using it moves it
+   = help: to keep using it, pass a copy made with `.clone()`
+
+3 errors in string_moves.cblr

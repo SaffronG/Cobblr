@@ -1,0 +1,20 @@
+fn double(x: int) -> int { x * 2 }
+fn add(a: int, b: int) -> int { a + b }
+fn sub(a: int, b: int) -> int { a - b }
+fn small(x: i32) -> i32 { x + 1 }
+fn say(n: int) -> int { print("{} ", n); n }
+
+fn main() {
+    println("{}", 5 |> double); //= 10
+    // The value is the last argument.
+    println("{}", 5 |> sub(100)); //= 95
+    println("{}", 1 |> add(2) |> double |> sub(1)); //= -5
+    // A literal takes the parameter's type.
+    println("{}", 41 |> small); //= 42
+    // `+` binds tighter than `|>`.
+    println("{}", 1 + 2 |> double); //= 6
+    // The piped value is evaluated first, as written.
+    let r = say(1) |> add(say(2));
+    println("= {}", r); //= 1 2 = 3
+    20 |> println("{} {}", 10); //= 10 20
+}

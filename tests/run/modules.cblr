@@ -1,0 +1,27 @@
+// Modules (Phase 6a): from files, folders and in place, with `use`,
+// `import`, `pub`, and paths through `super`.
+
+mod project;
+mod util {
+    pub fn twice(n: int) -> int { n * 2 }
+    fn hidden() -> int { 1 }
+    pub fn uses_hidden() -> int { hidden() + super::top() }
+}
+
+use project::geometry::Point;
+import project::shapes::circle::{area, Circle};
+
+fn top() -> int { 100 }
+
+fn main() {
+    let p = Point <- (x: 3, y: -4);
+    println("{}", project::geometry::distance2(&p)); //= 25
+    println("{}", p.norm1()); //= 7
+    println("{}", util::twice(21)); //= 42
+    println("{}", util::uses_hidden()); //= 101
+    let c = Circle <- (r: 2);
+    println("{} {}", area(&c), project::geometry::ORIGIN_X); //= 12 0
+    let f = util::twice;
+    println("{}", f(5)); //= 10
+    println("{}", project::shapes::count()); //= 1
+}

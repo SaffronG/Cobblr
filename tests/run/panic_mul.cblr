@@ -1,0 +1,1 @@
+fn f(x: int) -> int { x * x } fn main() { print("{}", f(9223372036854775807)); }

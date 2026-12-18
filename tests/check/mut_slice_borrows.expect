@@ -1,0 +1,55 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0232]: cannot change `v` while it is borrowed
+ --> mut_slice_borrows.cblr:4:5
+  |
+3 |     let (a, b) = v.split_at_mut(1);
+  |                  ----------------- `v` is mutably borrowed here
+4 |     v.push(4);
+  |     ^ here
+5 |     a[0] = 1;
+  |     ---- and the borrow is used later here
+
+error[E0232]: cannot borrow `v` as mutable while it is borrowed
+  --> mut_slice_borrows.cblr:11:18
+   |
+10 |     let s = &mut v[0..2];
+   |             ------------ `v` is mutably borrowed here
+11 |     let t = &mut v[1..3];
+   |                  ^ here
+12 |     s[0] = 1;
+   |     ---- and the borrow is used later here
+
+error[E0232]: cannot change `s[_]` while it is borrowed
+  --> mut_slice_borrows.cblr:20:5
+   |
+19 |     let t = &mut s[0..1];
+   |             ------------ `s` is mutably borrowed here
+20 |     s[1] = 5;
+   |     ^^^^ here
+21 |     t[0] = 1;
+   |     ---- and the borrow is used later here
+
+error[E0232]: cannot change `v` while it is borrowed
+  --> mut_slice_borrows.cblr:28:9
+   |
+26 |     let s = &mut v[0..3];
+   |             ------------ `v` is mutably borrowed here
+28 |         v.push(*x);
+   |         ^ here
+   |
+   = note: the loop keeps it borrowed while it runs
+
+error[E0232]: cannot borrow `v[_]` while it is mutably borrowed
+  --> mut_slice_borrows.cblr:35:18
+   |
+34 |     let s = &mut v[0..2];
+   |             ------------ `v` is mutably borrowed here
+35 |     let first = &v[0];
+   |                  ^^^^ here
+36 |     s[0] = *first;
+   |     ---- and the borrow is used later here
+
+5 errors in mut_slice_borrows.cblr

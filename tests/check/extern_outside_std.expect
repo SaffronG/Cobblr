@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0254]: only the standard library can declare `extern` functions
+ --> extern_outside_std.cblr:1:11
+  |
+1 | extern fn puts(text: &BStr) -> int;
+  |           ^^^^ not in `std`
+
+1 error in extern_outside_std.cblr

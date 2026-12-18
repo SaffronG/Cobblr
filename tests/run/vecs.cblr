@@ -1,0 +1,113 @@
+// Vec: literals, indexing, methods, loops, and the drops of the items.
+
+#derive(Clone, PartialEq)
+struct Item { name: String, count: int }
+
+fn total(counts: &Vec<int>) -> int {
+    let mut sum = 0;
+    for n in counts {
+        sum += *n;
+    }
+    sum
+}
+
+fn double_all(counts: &mut Vec<int>) {
+    for n in counts {
+        *n = *n * 2;
+    }
+}
+
+fn names(items: Vec<Item>) -> String {
+    let mut out = String::new();
+    for item in items {
+        out.push_str(&item.name);
+        out.push_str(";");
+    }
+    out
+}
+
+fn make(n: int) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for i in 0..n {
+        v.push("s" ++ i);
+    }
+    v
+}
+
+fn main() {
+    // Literals, printing, and indexing.
+    let v = [3, 1, 4, 1, 5];
+    println("{} {} {} {}", v, v.len(), v[0], v[4]); //= [3, 1, 4, 1, 5] 5 3 5
+    let small: Vec<i32> = [1, 2];
+    println("{} {}", small, small[1] + 1); //= [1, 2] 3
+    let empty: Vec<int> = [];
+    println("{} {} {}", empty, empty.len(), empty.is_empty()); //= [] 0 true
+
+    // Changing items, and growing past the first allocation.
+    let mut grow: Vec<int> = Vec::new();
+    for i in 0..10 {
+        grow.push(i * i);
+    }
+    grow[0] = 100;
+    grow[9] += 1;
+    println("{}", grow); //= [100, 1, 4, 9, 16, 25, 36, 49, 64, 82]
+
+    // pop, insert, remove, contains, first, last, clear.
+    println("{} {}", grow.pop(), grow.len()); //= Some(82) 9
+    grow.insert(0, -1);
+    grow.insert(grow.len(), 7);
+    println("{} {}", grow.remove(1), grow); //= 100 [-1, 1, 4, 9, 16, 25, 36, 49, 64, 7]
+    println("{} {}", grow.contains(49), grow.contains(&50)); //= true false
+    println("{} {}", grow.first(), grow.last()); //= Some(-1) Some(7)
+    grow.clear();
+    println("{} {} {}", grow, grow.pop(), grow.first()); //= [] None None
+
+    // Loops by reference, reading and changing.
+    let mut counts = [1, 2, 3];
+    println("{}", total(&counts)); //= 6
+    double_all(&mut counts);
+    println("{}", counts); //= [2, 4, 6]
+
+    // Strings in a Vec: printed quoted, moved out by `for`, and dropped.
+    let words = make(3);
+    println("{} {}", words, words[2]); //= ["s0", "s1", "s2"] s2
+    println("{}", words[1].len()); //= 2
+    let first: BStr = &words[0];
+    println("{}", first); //= s0
+    let mut copy = words.clone();
+    copy[0] = "changed".to_string();
+    copy[1].push_str("!");
+    println("{} {} {}", copy, words, copy == words); //= ["changed", "s1!", "s2"] ["s0", "s1", "s2"] false
+    println("{}", words == make(3)); //= true
+
+    // Structs in a Vec, and a `for` that takes them.
+    let items = [Item <- (name: "a".to_string(), count: 1), Item <- (name: "b".to_string(), count: 2)];
+    println("{}", items); //= [Item { name: "a", count: 1 }, Item { name: "b", count: 2 }]
+    println("{}", items[1].count); //= 2
+    println("{}", names(items)); //= a;b;
+
+    // Leaving a `for` that owns its items early drops the rest.
+    for w in make(5) {
+        if w == "s2" {
+            break;
+        }
+        print("{} ", w);
+    }
+    println(""); //= s0 s1
+
+    // Nested Vecs, removed and popped items that own memory.
+    let mut grid: Vec<Vec<String>> = [make(2), make(1)];
+    grid[1].push("x".to_string());
+    println("{}", grid); //= [["s0", "s1"], ["s0", "x"]]
+    let row = grid.remove(0);
+    println("{} {}", row, grid.pop()); //= ["s0", "s1"] Some(["s0", "x"])
+
+    // A Vec of Options, and of tuples.
+    let maybe = [Some(1), None, Some(3)];
+    println("{} {}", maybe, maybe.contains(None)); //= [Some(1), None, Some(3)] true
+    let pairs = [(1, "one".to_string()), (2, "two".to_string())];
+    for pair in &pairs {
+        print("{}={} ", pair.0, pair.1);
+    }
+    println(""); //= 1=one 2=two
+}

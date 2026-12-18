@@ -1,0 +1,3 @@
+fn f<T>(x: T) -> T { x }
+impl<T> Show<T> for Stack<T> { fn a(&self, &mut b: i32) {} }
+trait Q { fn r() -> i32; }

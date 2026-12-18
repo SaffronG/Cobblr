@@ -1,0 +1,120 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0202]: `area` is defined twice
+ --> methods.cblr:7:8
+  |
+4 |     fn area(&self) -> int { self.w * self.h }
+  |        ---- first defined here
+7 |     fn area(&self) -> int { 0 }
+  |        ^^^^ defined again here
+
+error[E0204]: `self` can only be the first parameter of a method
+ --> methods.cblr:8:20
+  |
+8 |     fn bad(x: int, self) {}
+  |                    ^^^^ not allowed here
+
+error[E0204]: `self` has the type of the `impl`
+ --> methods.cblr:9:14
+  |
+9 |     fn typed(self: Rect) {}
+  |              ^^^^ remove the type
+  |
+  = help: write `self`, `&self` or `&mut self`
+
+error[E0233]: cannot add methods to `i64`
+  --> methods.cblr:13:6
+   |
+13 | impl int { fn double(self) -> int { self * 2 } }
+   |      ^^^ not declared in this program
+   |
+   = note: methods can only be added to your own structs and enums
+
+error[E0233]: cannot add methods to `Option<i64>`
+  --> methods.cblr:14:6
+   |
+14 | impl Option<int> { fn get(self) -> int { 0 } }
+   |      ^^^^^^^^^^^ not declared in this program
+   |
+   = note: methods can only be added to your own structs and enums
+
+error[E0203]: unknown type `Missing`
+  --> methods.cblr:15:6
+   |
+15 | impl Missing { fn f() {} }
+   |      ^^^^^^^ not found
+
+error[E0216]: cannot assign to what a `&` reference points to
+  --> methods.cblr:10:24
+   |
+10 |     fn sneaky(&self) { self.w = 5; }
+   |                        ^^^^^^ only readable
+   |                        ---- this is a `&` reference
+   |
+   = help: make it a `&mut` reference
+
+error[E0216]: cannot borrow `r` as mutable
+  --> methods.cblr:19:5
+   |
+18 |     let r = Rect::make();
+   |         - defined here
+19 |     r.grow();
+   |     ^ is not mutable
+   |
+   = help: declare it with `let mut r`
+
+error[E0222]: `Rect` has no method `volume`
+  --> methods.cblr:20:15
+   |
+20 |     let a = r.volume();
+   |               ^^^^^^ not found
+
+error[E0222]: `Rect` has no method `w`
+  --> methods.cblr:21:15
+   |
+21 |     let b = r.w();
+   |               ^ not found
+   |
+   = note: `w` is a field, not a method
+
+error[E0222]: `Rect::make` has no `self`
+  --> methods.cblr:22:15
+   |
+22 |     let c = r.make();
+   |               ^^^^ not a method
+   |
+   = help: call it as `Rect::make(...)`
+
+error[E0222]: `Rect` has no function `nothing`
+  --> methods.cblr:23:19
+   |
+23 |     let d = Rect::nothing();
+   |                   ^^^^^^^ not found
+   |
+   = help: add it in an `impl Rect { ... }` block
+
+error[E0206]: `Rect::area` takes 0 arguments, but 1 was given
+  --> methods.cblr:24:13
+   |
+ 4 |     fn area(&self) -> int { self.w * self.h }
+   |        ---- defined here
+24 |     let e = r.area(1);
+   |             ^^^^^^^^^ in this call
+
+error[E0216]: `Rect::grow` needs `&mut self`
+  --> methods.cblr:26:5
+   |
+26 |     shared.grow();
+   |     ^^^^^^ this is a `&` reference
+   |
+   = help: make it a `&mut` reference
+
+error[E0203]: `Self` is only meaningful in an `impl`
+  --> methods.cblr:27:12
+   |
+27 |     let s: Self = r;
+   |            ^^^^ not in an `impl`
+
+15 errors in methods.cblr

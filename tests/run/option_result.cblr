@@ -1,0 +1,45 @@
+fn half(n: int) -> Option<int> {
+    if n % 2 == 0 { Some(n / 2) } else { None }
+}
+
+fn quarter(n: int) -> Option<int> {
+    let h = half(n)?;
+    half(h)
+}
+
+fn parse_digit(d: int) -> Result<int, bool> {
+    if d >= 0 && d < 10 { Ok(d) } else { Err(d < 0) }
+}
+
+fn sum_digits(a: int, b: int) -> Result<int, bool> {
+    Ok(parse_digit(a)? + parse_digit(b)?)
+}
+
+fn main() {
+    println("{} {}", half(10), half(7)); //= Some(5) None
+    println("{} {} {}", quarter(12), quarter(6), quarter(5)); //= Some(3) None None
+    println("{} {}", sum_digits(3, 4), sum_digits(3, 40)); //= Ok(7) Err(false)
+    println("{}", sum_digits(-1, 4)); //= Err(true)
+
+    // `None` takes its type from the other side.
+    let x = half(4);
+    println("{} {}", x == None, x == Some(2)); //= false true
+    let y: Option<i32> = if x == None { None } else { Some(1) };
+    println("{}", y); //= Some(1)
+
+    let label = match parse_digit(12) {
+        Ok(d) if d > 5 => d,
+        Ok(_) => 0,
+        Err(true) => -1,
+        Err(false) => -2,
+    };
+    println("{}", label); //= -2
+
+    // Options of tuples, and nested options.
+    let nested: Option<Option<(int, bool)>> = Some(Some((1, true)));
+    println("{}", nested); //= Some(Some((1, true)))
+    match nested {
+        Some(Some((n, true))) => println("yes {}", n), //= yes 1
+        Some(Some((_, false))) | Some(None) | None => println("no"),
+    }
+}

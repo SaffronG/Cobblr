@@ -1,0 +1,21 @@
+fn f(a: i32, a: int) -> int { a; }
+fn f() {}
+fn g(x) -> bool { true }
+struct P { x: int }
+fn h(p: P, s: string) -> i32 { undefined(1) + q }
+fn main() {
+    let x: i32 = 5000000000;
+    let y: i32 = 5;
+    let z: int = y;
+    h(1);
+    print("{} {}", z);
+    print("{0}", z);
+    print(z);
+    let mut w = 1;
+    w = 2;
+    if z { }
+    y();
+    y + z;
+    print("{}", print("a"));
+    z
+}

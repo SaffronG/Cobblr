@@ -1,0 +1,13 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0251]: cannot find module `absent`
+ --> modules.cblr:2:5
+  |
+2 | mod absent;
+  |     ^^^^^^ no file for it
+  |
+  = help: create `absent.cblr` or `absent/mod.cblr`
+
+1 error in modules.cblr

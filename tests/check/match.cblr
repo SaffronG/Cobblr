@@ -1,0 +1,23 @@
+fn main() {
+    let n = 5;
+    let b = true;
+    let f = 1.5;
+
+    // Not every value is covered.
+    let a = match n { 0 => 1, 1 => 2 };
+    let c = match b { true => 1 };
+    let d = match n { x if x > 0 => 1, 0 => 2 };
+
+    // Arms that can never match.
+    let e = match n { _ => 1, 0 => 2 };
+    let g = match b { true => 1, false => 2, _ => 3 };
+    let h = match n { 1 | 2 => 1, 2 | 3 => 2, _ => 3 };
+
+    // Patterns of the wrong type, and float patterns.
+    let i = match b { 1 => 1, _ => 2 };
+    let j = match n { true => 1, _ => 2 };
+    let k = match f { 1.5 => 1, _ => 2 };
+    let l = match n { 0 => 1, _ => true };
+    let x: i32 = 1;
+    let m = match x { 3000000000 => 1, _ => 2 };
+}

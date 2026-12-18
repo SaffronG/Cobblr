@@ -1,0 +1,48 @@
+fn halves_outlive_vec() {
+    let mut v = [1, 2, 3];
+    let (a, b) = v.split_at_mut(1);
+    v.push(4);
+    a[0] = 1;
+}
+
+fn overlapping() {
+    let mut v = [1, 2, 3];
+    let s = &mut v[0..2];
+    let t = &mut v[1..3];
+    s[0] = 1;
+    t[0] = 1;
+}
+
+fn reslice_then_parent() {
+    let mut v = [1, 2, 3];
+    let s = &mut v[0..3];
+    let t = &mut s[0..1];
+    s[1] = 5;
+    t[0] = 1;
+}
+
+fn change_while_looping() {
+    let mut v = [1, 2, 3];
+    let s = &mut v[0..3];
+    for x in s {
+        v.push(*x);
+    }
+}
+
+fn shared_while_mut() {
+    let mut v = [1, 2, 3];
+    let s = &mut v[0..2];
+    let first = &v[0];
+    s[0] = *first;
+}
+
+// Fine: each half is changed on its own, and the Vec after both.
+fn fine() {
+    let mut v = [1, 2, 3];
+    let (a, b) = v.split_at_mut(1);
+    a[0] = b[0];
+    b[1] = a[0];
+    v.push(4);
+}
+
+fn main() {}
