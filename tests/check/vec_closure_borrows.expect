@@ -1,0 +1,15 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0232]: cannot change `v` while it is borrowed
+ --> vec_closure_borrows.cblr:4:5
+  |
+3 |     let big = v.find(|x| *x > 1 end);
+  |               - `v` is borrowed here
+4 |     v.push(4);
+  |     ^ here
+5 |     println("{}", big);
+  |                   --- and the borrow is used later here
+
+1 error in vec_closure_borrows.cblr

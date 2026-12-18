@@ -1,0 +1,9 @@
+struct Token { text: String }
+
+fn main() {
+    let tokens = [Token <- (text: "a".to_string())];
+    tokens.filter(|t| true end);
+    let v = [1, 2];
+    v.map();
+    v.any(|x| *x + 1 end);
+}

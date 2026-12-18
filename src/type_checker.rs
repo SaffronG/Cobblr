@@ -16,9 +16,27 @@ use crate::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Check a whole program, reporting every error found rather than just the first.
+/// Functions written in Cobblr that come with every program: see the file.
+const PRELUDE: &str = include_str!("prelude.cblr");
+
+/// The prelude's functions are named this, then the method they provide.
+const PRELUDE_VEC: &str = "cobblr_vec_";
+
 pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>> {
+    let prelude = crate::driver::parse(PRELUDE).expect("the prelude parses");
+    let mut decls = prelude.decls;
+    decls.extend(root.decls.iter().cloned());
+    let root = ast::Program { decls };
     let mut env = TcEnv::default();
-    let declared = env.declare(root);
+    let declared = env.declare(&root);
+    // Messages name the prelude's functions as the methods they provide.
+    for (name, id) in &env.functions {
+        if let (Some(method), Some(id)) = (name.strip_prefix(PRELUDE_VEC), id) {
+            let sig = &mut env.signatures[id.0];
+            sig.full_name = format!("Vec::{}", method);
+            sig.prelude = true;
+        }
+    }
 
     let functions = declared
         .iter()
@@ -84,6 +102,8 @@ struct Signature {
     receiver: Option<ParamMode>,
     /// Whether it is curried, taking its parameters in two groups.
     curried: bool,
+    /// Whether it is the prelude's, whose spans are not in the user's file.
+    prelude: bool,
 }
 
 #[derive(Clone)]
@@ -393,6 +413,7 @@ impl TcEnv {
             params: param_types,
             ret: ret_ty,
             curried: curried.is_some(),
+            prelude: false,
             ret_span: ret.as_ref().map(|t| t.span.clone()),
             generics: self.type_params.iter().map(|(n, ..)| n.clone()).collect(),
             bounds: self.bounds(),
@@ -4641,8 +4662,10 @@ fn call_fn(
                 }
             ),
         )
-        .primary(span.clone(), "in this call")
-        .secondary(sig.name.span.clone(), "defined here");
+        .primary(span.clone(), "in this call");
+        if !sig.prelude {
+            error = error.secondary(sig.name.span.clone(), "defined here");
+        }
         if sig.curried {
             error = error.help(format!("`{}` is curried: give its groups one at a time, as in `f(a)(b)`", sig.name.kind));
         }
@@ -5271,6 +5294,16 @@ fn vec_method(
     span: Span,
 ) -> Option<typed::Expr> {
     use typed::VecOp;
+    // The methods taking closures are the prelude's functions, given the
+    // items as a slice.
+    if let Some(Some(id)) = env.functions.get(&format!("{}{}", PRELUDE_VEC, method.kind)).copied() {
+        let value = deref_all(value.clone());
+        let items = match &value.ty {
+            Type::Vec(_) => slice_of(value, false),
+            _ => reslice(value, false),
+        };
+        return Some(call_fn(env, id, vec![items], args, None, span));
+    }
     let (op, params, ret) = match method.kind.as_str() {
         "push" => (VecOp::Push, vec![item.clone()], Type::Unit),
         "pop" => (VecOp::Pop, vec![], Type::option(item.clone())),

@@ -1,0 +1,25 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0236]: `Token` does not implement `Clone`
+ --> vec_closures.cblr:5:5
+  |
+5 |     tokens.filter(|t| true end);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ needed for `T` in `Vec::filter`
+  |
+  = help: add `#derive(Clone)` before `Token`'s declaration
+
+error[E0206]: `Vec::map` takes 1 argument, but 0 were given
+ --> vec_closures.cblr:7:5
+  |
+7 |     v.map();
+  |     ^^^^^^^ in this call
+
+error[E0214]: expected `bool`, found `i64`
+ --> vec_closures.cblr:8:15
+  |
+8 |     v.any(|x| *x + 1 end);
+  |               ^^^^^^ this is `i64`
+
+3 errors in vec_closures.cblr

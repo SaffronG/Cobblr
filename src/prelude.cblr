@@ -1,0 +1,65 @@
+// Cobblr's prelude: functions written in Cobblr that come with every program.
+// `v.map(f)` on a `Vec` or slice calls `cobblr_vec_map(&v, f)`, and so on:
+// each borrows the items, and gives the closure a reference to each.
+//
+// Messages call these `Vec::map` and so on. Nothing here may panic, as a
+// panic would point at the user's file.
+
+fn cobblr_vec_map<T, U>(items: &[T], f: fn(&T) -> U) -> Vec<U> {
+    let mut out: Vec<U> = [];
+    for item in items {
+        out.push(f(item));
+    }
+    out
+}
+
+fn cobblr_vec_filter<T: Clone>(items: &[T], keep: fn(&T) -> bool) -> Vec<T> {
+    let mut out: Vec<T> = [];
+    for item in items {
+        if keep(item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+fn cobblr_vec_fold<T, A>(items: &[T], init: A, f: fn(A, &T) -> A) -> A {
+    let mut acc = init;
+    for item in items {
+        acc = f(acc, item);
+    }
+    acc
+}
+
+fn cobblr_vec_any<T>(items: &[T], test: fn(&T) -> bool) -> bool {
+    for item in items {
+        if test(item) {
+            return true;
+        }
+    }
+    false
+}
+
+fn cobblr_vec_all<T>(items: &[T], test: fn(&T) -> bool) -> bool {
+    for item in items {
+        if !test(item) {
+            return false;
+        }
+    }
+    true
+}
+
+fn cobblr_vec_find<T>(items: &[T], test: fn(&T) -> bool) -> Option<&T> {
+    for item in items {
+        if test(item) {
+            return Some(item);
+        }
+    }
+    None
+}
+
+fn cobblr_vec_for_each<T>(items: &[T], f: fn(&T)) {
+    for item in items {
+        f(item);
+    }
+}

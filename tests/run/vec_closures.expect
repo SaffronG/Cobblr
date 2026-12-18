@@ -1,0 +1,17 @@
+exit: 0
+--- stdout
+[2, 4, 6, 8, 10] [1, 2, 3, 4, 5]
+[1, 3, 5]
+15
+true false
+Some(3)
+small 1
+small 2
+[4, 3] ["pear"]
+["a"]
+3
+[102, 103, 104]
+55
+Some("fig")
+--- stderr
+

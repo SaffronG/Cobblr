@@ -1,0 +1,30 @@
+// The Vec and slice methods taking closures (Phase 5d), from the prelude:
+// each borrows the items and gives the closure a reference to each.
+
+struct Item { name: String, price: int }
+
+fn main() {
+    let v = [1, 2, 3, 4, 5];
+    let doubled = v.map(|x| *x * 2 end);
+    println("{} {}", doubled, v); //= [2, 4, 6, 8, 10] [1, 2, 3, 4, 5]
+    println("{}", v.filter(|x| *x % 2 == 1 end)); //= [1, 3, 5]
+    println("{}", v.fold(0, |acc, x| acc + *x end)); //= 15
+    println("{} {}", v.any(|x| *x > 4 end), v.all(|x| *x > 4 end)); //= true false
+    println("{}", v.find(|x| *x > 2 end)); //= Some(3)
+    let limit = 3;
+    v.for_each(|x| { if *x < limit { println("small {}", x); } }); //= small 1
+    //= small 2
+
+    let words = ["pear".to_string(), "fig".to_string()];
+    let lengths = words.map(|w| w.len() end);
+    println("{} {}", lengths, words.filter(|w| w.len() > 3 end)); //= [4, 3] ["pear"]
+    let items = [Item <- (name: "a".to_string(), price: 3)];
+    println("{}", items.map(|i| i.name.clone() end)); //= ["a"]
+    println("{}", items.fold(0, |sum, i| sum + i.price end)); //= 3
+
+    let s = &v[1..4];
+    println("{}", s.map(|x| *x + 100 end)); //= [102, 103, 104]
+    let total = v.map(|x| *x * *x end).fold(0, |a, b| a + *b end);
+    println("{}", total); //= 55
+    println("{}", words.find(|w| w.len() == 3 end)); //= Some("fig")
+}
