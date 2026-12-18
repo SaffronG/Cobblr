@@ -16,19 +16,13 @@ use crate::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Check a whole program, reporting every error found rather than just the first.
-/// Functions written in Cobblr that come with every program: see the file.
-const PRELUDE: &str = include_str!("prelude.cblr");
-
 /// The prelude's functions are named this, then the method they provide.
+/// The driver adds the prelude, src/prelude.cblr, to every program.
 const PRELUDE_VEC: &str = "cobblr_vec_";
 
 pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>> {
-    let prelude = crate::driver::parse(PRELUDE).expect("the prelude parses");
-    let mut decls = prelude.decls;
-    decls.extend(root.decls.iter().cloned());
-    let root = ast::Program { decls };
     let mut env = TcEnv::default();
-    let declared = env.declare(&root);
+    let declared = env.declare(root);
     // Messages name the prelude's functions as the methods they provide.
     for (name, id) in &env.functions {
         if let (Some(method), Some(id)) = (name.strip_prefix(PRELUDE_VEC), id) {
@@ -83,6 +77,8 @@ struct FnDecl<'a> {
     /// A curried function's second group of parameters: it returns a
     /// closure taking them, whose body is the function's.
     curried: Option<&'a [ast::Param]>,
+    /// The module it is declared in, whose names its body sees.
+    module: String,
 }
 
 #[derive(Clone)]
@@ -159,6 +155,49 @@ struct TcEnv {
     global_decls: Vec<GlobalDecl>,
     /// Each global's value, once checked; `None` after an error.
     globals: Vec<Option<typed::Global>>,
+    /// The module being declared or checked: its path, as `shapes::circle`,
+    /// or empty for the program's own top level. Items are known by their
+    /// path within all the modules, as `shapes::circle::area`.
+    module: String,
+    /// Each module, by path, and the module it is in.
+    modules: HashMap<String, String>,
+    /// What each module's `use` declarations bring in: names, and the paths
+    /// they stand for, as written there.
+    imports: HashMap<String, HashMap<String, String>>,
+    /// For each item by path, the module it is declared in and whether it is
+    /// `pub`. A method is `Type::method`.
+    visibility: HashMap<String, (String, bool)>,
+    /// Which fields of each struct, by index, are `pub`.
+    public_fields: HashMap<usize, Vec<bool>>,
+}
+
+/// A declaration and the module it is in, once the modules are flattened.
+struct Item<'a> {
+    module: String,
+    public: bool,
+    decl: &'a ast::Decl,
+}
+
+/// `name` in the module `module`.
+fn in_module(module: &str, name: &str) -> String {
+    if module.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}::{}", module, name)
+    }
+}
+
+/// Whether the module `inner` is `outer` or inside it.
+fn within(inner: &str, outer: &str) -> bool {
+    outer.is_empty() || inner == outer || inner.starts_with(&format!("{}::", outer))
+}
+
+/// A path as written: `a::b::c`.
+fn path_text(path: &ast::Path) -> String {
+    match path {
+        ast::Path::Single(id) => id.kind.clone(),
+        ast::Path::Nested(base, id) => format!("{}::{}", path_text(base), id.kind),
+    }
 }
 
 /// `let NAME: T = value;` at the top level. Globals may use each other in
@@ -168,6 +207,8 @@ struct GlobalDecl {
     ty: Option<ast::TypeExpr>,
     value: ast::Expr,
     state: GlobalState,
+    /// The module it is declared in, whose names its value sees.
+    module: String,
 }
 
 #[derive(Clone)]
@@ -180,6 +221,147 @@ enum GlobalState {
 }
 
 impl TcEnv {
+    /// `name` declared in the module being declared.
+    fn qualify(&self, name: &str) -> String {
+        in_module(&self.module, name)
+    }
+
+    /// The paths a name may stand for in the module being checked, most
+    /// likely first: in that module, brought in by its `use`, or at the top
+    /// level, which every module sees. A path may start with `crate`,
+    /// `self` or `super`, or with a module any of those ways.
+    fn candidates(&self, name: &str) -> Vec<String> {
+        self.candidates_from(&self.module, name, 0)
+    }
+
+    fn candidates_from(&self, module: &str, name: &str, depth: usize) -> Vec<String> {
+        let (first, rest) = match name.split_once("::") {
+            Some((first, rest)) => (first, Some(rest)),
+            None => (name, None),
+        };
+        let join = |base: &str| match rest {
+            Some(rest) => in_module(base, rest),
+            None => base.to_string(),
+        };
+        match first {
+            "crate" => return rest.map(str::to_string).into_iter().collect(),
+            "self" => return vec![join(module)],
+            "super" => {
+                let parent = self.modules.get(module).cloned().unwrap_or_default();
+                return match rest {
+                    Some(rest) => self.candidates_from(&parent, &format!("self::{}", rest), depth),
+                    None => vec![parent],
+                };
+            }
+            _ => {}
+        }
+        let mut found = vec![join(&in_module(module, first))];
+        if depth < 8 {
+            if let Some(path) = self.imports.get(module).and_then(|i| i.get(first)) {
+                for base in self.candidates_from(module, path, depth + 1) {
+                    found.push(join(&base));
+                }
+            }
+        }
+        found.push(name.to_string());
+        found
+    }
+
+    /// Whether the item `path`, declared as `visibility` records, can be
+    /// used from the module being checked: it is `pub`, or that module is
+    /// inside the one declaring it. So are the modules on the way.
+    fn can_see(&self, path: &str) -> bool {
+        let mut prefix = String::new();
+        for part in path.split("::") {
+            prefix = in_module(&prefix, part);
+            if let Some((owner, public)) = self.visibility.get(&prefix) {
+                if !public && !within(&self.module, owner) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Report the use of an item that is not `pub` outside its module.
+    /// True if it was reported.
+    fn report_private(&mut self, path: &str, span: &Span) -> bool {
+        if self.can_see(path) {
+            return false;
+        }
+        let mut prefix = String::new();
+        let mut hidden = path.to_string();
+        for part in path.split("::") {
+            prefix = in_module(&prefix, part);
+            if matches!(self.visibility.get(&prefix), Some((owner, false)) if !within(&self.module, owner)) {
+                hidden = prefix.clone();
+                break;
+            }
+        }
+        let owner = self.visibility.get(&hidden).map(|(o, _)| o.clone()).unwrap_or_default();
+        let place = if owner.is_empty() { "the top level".to_string() } else { format!("module `{}`", owner) };
+        self.error(
+            Diagnostic::error("E0252", format!("`{}` is private", hidden))
+                .primary(span.clone(), "used outside its module")
+                .note(format!("it is declared in {} without `pub`", place))
+                .help("add `pub` before its declaration"),
+        );
+        true
+    }
+
+    /// The function a name or path stands for: `Some(None)` if it exists but
+    /// could not be declared.
+    fn function_named(&self, name: &str) -> Option<Option<FnId>> {
+        self.candidates(name).iter().find_map(|path| self.functions.get(path).copied())
+    }
+
+    fn global_named(&self, name: &str) -> Option<usize> {
+        self.candidates(name).iter().find_map(|path| self.global_names.get(path).copied())
+    }
+
+    fn trait_named(&self, name: &str) -> Option<usize> {
+        self.candidates(name).iter().find_map(|path| self.trait_names.get(path).copied())
+    }
+
+    /// Record the modules and `use` declarations in `decls`, in the module
+    /// `module`, and list the other declarations with the module they are in.
+    fn flatten<'a>(&mut self, decls: &'a [ast::Decl], module: &str, items: &mut Vec<Item<'a>>) {
+        for decl in decls {
+            let (decl, public) = match &decl.kind {
+                DeclKind::Pub(inner) => (&**inner, true),
+                _ => (decl, false),
+            };
+            match &decl.kind {
+                DeclKind::Module(name, body) => {
+                    let path = in_module(module, &name.kind);
+                    self.modules.insert(path.clone(), module.to_string());
+                    self.visibility.insert(path.clone(), (module.to_string(), public));
+                    self.flatten(body.as_deref().unwrap_or(&[]), &path, items);
+                }
+                DeclKind::Import(path, names) => {
+                    let path = path_text(path);
+                    let imports = self.imports.entry(module.to_string()).or_default();
+                    match names {
+                        None => {
+                            let name = path.rsplit("::").next().unwrap_or(&path).to_string();
+                            imports.insert(name, path);
+                        }
+                        Some(names) => {
+                            for name in names {
+                                imports.insert(name.kind.clone(), format!("{}::{}", path, name.kind));
+                            }
+                        }
+                    }
+                }
+                _ => items.push(Item {
+                    module: module.to_string(),
+                    public,
+                    decl,
+                }),
+            }
+        }
+    }
+
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -232,19 +414,25 @@ impl TcEnv {
     /// Record every top-level name, so that functions can call ones declared
     /// after them. Returns the functions whose bodies should be checked.
     fn declare<'a>(&mut self, root: &'a ast::Program) -> Vec<FnDecl<'a>> {
-        self.declare_types(root);
+        let mut items = Vec::new();
+        self.flatten(&root.decls, "", &mut items);
+        self.declare_types(&items);
 
         let mut declared = Vec::new();
         let mut seen: HashMap<String, Span> = HashMap::new();
-        for decl in &root.decls {
+        for item in &items {
+            self.module = item.module.clone();
+            let decl = item.decl;
             match &decl.kind {
                 DeclKind::Function(..) | DeclKind::AsyncFunction(..) => {
                     let Some(name) = self.declare_name(decl, &mut seen) else {
                         continue;
                     };
-                    self.functions.insert(name.clone(), None);
+                    let path = self.qualify(&name);
+                    self.functions.insert(path.clone(), None);
+                    self.visibility.insert(path.clone(), (item.module.clone(), item.public));
                     if let Some(f) = self.declare_fn(decl, None) {
-                        self.functions.insert(name, Some(FnId(self.signatures.len() - 1)));
+                        self.functions.insert(path, Some(FnId(self.signatures.len() - 1)));
                         declared.push(f);
                     }
                 }
@@ -254,7 +442,12 @@ impl TcEnv {
                 DeclKind::ImplTrait(generics, trait_ty, target, body) => {
                     self.declare_trait_impl(generics, trait_ty, target, body, &mut declared)
                 }
-                DeclKind::Let(binding, ty, value) => self.declare_global(binding, ty.as_ref(), value, &mut seen),
+                DeclKind::Let(binding, ty, value) => {
+                    self.declare_global(binding, ty.as_ref(), value, &mut seen);
+                    if let BindingKind::Name(name) = &binding.kind {
+                        self.visibility.insert(self.qualify(name), (item.module.clone(), item.public));
+                    }
+                }
                 DeclKind::LetMut(binding, ..) => self.error(
                     Diagnostic::error("E0244", "a global variable cannot be `mut`")
                         .primary(binding.span.clone(), "globals cannot change")
@@ -270,6 +463,7 @@ impl TcEnv {
                 }
             }
         }
+        self.module.clear();
         // Globals are checked once every name is known, before the
         // functions that use them.
         for id in 0..self.global_decls.len() {
@@ -283,7 +477,8 @@ impl TcEnv {
         let (DeclKind::Function(name, ..) | DeclKind::AsyncFunction(name, ..)) = &decl.kind else {
             return None;
         };
-        if let Some(first) = seen.get(&name.kind) {
+        let key = self.qualify(&name.kind);
+        if let Some(first) = seen.get(&key) {
             self.error(
                 Diagnostic::error("E0202", format!("`{}` is defined twice", name.kind))
                     .primary(name.span.clone(), "defined again here")
@@ -291,7 +486,7 @@ impl TcEnv {
             );
             return None;
         }
-        seen.insert(name.kind.clone(), name.span.clone());
+        seen.insert(key, name.span.clone());
         Some(name.kind.clone())
     }
 
@@ -307,7 +502,8 @@ impl TcEnv {
             self.unsupported("tuple patterns in global variables", binding.span.clone());
             return;
         };
-        if let Some(first) = seen.get(name) {
+        let path = self.qualify(name);
+        if let Some(first) = seen.get(&path) {
             self.error(
                 Diagnostic::error("E0202", format!("`{}` is defined twice", name))
                     .primary(binding.span.clone(), "defined again here")
@@ -315,13 +511,14 @@ impl TcEnv {
             );
             return;
         }
-        seen.insert(name.clone(), binding.span.clone());
-        self.global_names.insert(name.clone(), self.global_decls.len());
+        seen.insert(path.clone(), binding.span.clone());
+        self.global_names.insert(path, self.global_decls.len());
         self.global_decls.push(GlobalDecl {
             name: ast::Ident::new(name.clone(), binding.span.clone()),
             ty: ty.cloned(),
             value: value.clone(),
             state: GlobalState::Unchecked,
+            module: self.module.clone(),
         });
         self.globals.push(None);
     }
@@ -400,7 +597,7 @@ impl TcEnv {
 
         let full_name = match self_type {
             Some(ty) => format!("{}::{}", ty, name.kind),
-            None => name.kind.clone(),
+            None => self.qualify(&name.kind),
         };
         let mut ret_ty = ret.as_ref().map_or(Type::Unit, |t| self.resolve_type(t));
         if let Some(second) = curried {
@@ -429,6 +626,7 @@ impl TcEnv {
             type_params: self.type_params.clone(),
             self_type: self_type.cloned(),
             curried,
+            module: self.module.clone(),
         }
     }
 
@@ -465,12 +663,17 @@ impl TcEnv {
         };
         self.self_type = Some(ty.clone());
         for decl in body {
+            let (decl, public) = match &decl.kind {
+                DeclKind::Pub(inner) => (&**inner, true),
+                _ => (decl, false),
+            };
             let mut seen = self.method_spans.remove(&key).unwrap_or_default();
             let name = self.declare_name(decl, &mut seen);
             self.method_spans.insert(key.clone(), seen);
             let Some(name) = name else {
                 continue;
             };
+            self.visibility.insert(format!("{}::{}", ty, name), (self.module.clone(), public));
             let methods = self.methods.entry(key.clone()).or_default();
             methods.insert(name.clone(), None);
             if let Some(f) = self.declare_fn(decl, Some(&ty)) {
@@ -489,19 +692,26 @@ impl TcEnv {
         self.methods.get(&method_key(ty)?)?.get(name).copied()
     }
 
+    /// The path of the struct or enum a name or path refers to.
+    fn type_path(&self, name: &str) -> Option<String> {
+        self.candidates(name).into_iter().find(|path| self.type_names.contains_key(path))
+    }
+
     /// The struct or enum a name refers to, including `Self` in an `impl`.
     fn type_by_name(&self, name: &str) -> Option<Type> {
         match name {
             "Self" => self.self_type.clone(),
-            _ => self.type_names.get(name).cloned(),
+            _ => self.candidates(name).iter().find_map(|path| self.type_names.get(path).cloned()),
         }
     }
 
     /// Declare the structs and enums: first every name, so that a type can
     /// refer to one declared after it, then their fields.
-    fn declare_types(&mut self, root: &ast::Program) {
+    fn declare_types(&mut self, items: &[Item]) {
         let mut found = Vec::new();
-        for decl in &root.decls {
+        for item in items {
+            self.module = item.module.clone();
+            let decl = item.decl;
             let (inner, derives) = match &decl.kind {
                 DeclKind::Derived(derives, inner) => (&**inner, derives.as_slice()),
                 _ => (decl, &[][..]),
@@ -523,11 +733,14 @@ impl TcEnv {
                                 .help("put the bound on the functions and `impl` blocks that need it"),
                         );
                     }
+                    // Known, and shown, by its path within all the modules.
+                    let path = self.qualify(&name.kind);
+                    self.visibility.insert(path.clone(), (item.module.clone(), item.public));
                     let ty = match &inner.kind {
                         DeclKind::Struct(..) => {
-                            let named = named(self.types.structs.len(), &name.kind);
+                            let named = named(self.types.structs.len(), &path);
                             self.types.structs.push(typed::StructDef {
-                                name: name.kind.clone(),
+                                name: path.clone(),
                                 fields: Vec::new(),
                                 derives,
                                 params: generics.len(),
@@ -536,9 +749,9 @@ impl TcEnv {
                             Type::Struct(named, params)
                         }
                         _ => {
-                            let named = named(self.types.enums.len(), &name.kind);
+                            let named = named(self.types.enums.len(), &path);
                             self.types.enums.push(typed::EnumDef {
-                                name: name.kind.clone(),
+                                name: path.clone(),
                                 params: generics.len(),
                                 variants: Vec::new(),
                                 derives,
@@ -546,14 +759,16 @@ impl TcEnv {
                             Type::Enum(named, params)
                         }
                     };
-                    self.type_names.insert(name.kind.clone(), ty.clone());
-                    found.push((inner, ty));
+                    self.type_names.insert(path, ty.clone());
+                    found.push((inner, ty, item.module.clone()));
                 }
                 DeclKind::Trait(name, _) => {
                     if self.define_type_name(name) {
-                        self.trait_names.insert(name.kind.clone(), self.types.traits.len());
+                        let path = self.qualify(&name.kind);
+                        self.visibility.insert(path.clone(), (item.module.clone(), item.public));
+                        self.trait_names.insert(path.clone(), self.types.traits.len());
                         self.types.traits.push(typed::TraitDef {
-                            name: name.kind.clone(),
+                            name: path,
                             methods: Vec::new(),
                         });
                     }
@@ -562,7 +777,8 @@ impl TcEnv {
             }
         }
 
-        for (decl, ty) in &found {
+        for (decl, ty, module) in &found {
+            self.module = module.clone();
             let generics = match &decl.kind {
                 DeclKind::Struct(_, generics, _) | DeclKind::Enum(_, generics, _) => generics,
                 _ => continue,
@@ -580,14 +796,16 @@ impl TcEnv {
             self.type_params = outer;
         }
         // Traits, once every type they may mention is known.
-        for decl in &root.decls {
-            if let DeclKind::Trait(name, methods) = &decl.kind {
-                if let Some(&id) = self.trait_names.get(&name.kind) {
+        for item in items {
+            self.module = item.module.clone();
+            if let DeclKind::Trait(name, methods) = &item.decl.kind {
+                if let Some(&id) = self.trait_names.get(&self.qualify(&name.kind)) {
                     self.declare_trait_methods(id, methods);
                 }
             }
         }
-        for (decl, ty) in &found {
+        for (decl, ty, module) in &found {
+            self.module = module.clone();
             let name = match &decl.kind {
                 DeclKind::Struct(name, ..) | DeclKind::Enum(name, ..) => name,
                 _ => continue,
@@ -629,8 +847,8 @@ impl TcEnv {
                 "Clone" => bounds.clone = true,
                 // Every type can be printed already.
                 "Debug" => {}
-                other => match self.trait_names.get(other) {
-                    Some(&id) => bounds.traits.push(id),
+                other => match self.trait_named(other) {
+                    Some(id) => bounds.traits.push(id),
                     None => self.error(
                         Diagnostic::error("E0236", format!("unknown trait `{}`", other))
                             .primary(name.span.clone(), "not found"),
@@ -719,8 +937,8 @@ impl TcEnv {
     ) {
         let outer = self.enter_generics(generics);
         let trait_id = match &trait_ty.kind {
-            TypeKind::Custom(name) => match self.trait_names.get(name) {
-                Some(&id) => Some(id),
+            TypeKind::Custom(name) => match self.trait_named(name) {
+                Some(id) => Some(id),
                 None if name == "Copy" || name == "PartialEq" => {
                     self.error(
                         Diagnostic::error("E0236", format!("`{}` is derived, not implemented", name))
@@ -767,6 +985,11 @@ impl TcEnv {
         let mut seen = HashMap::new();
         let mut ok = true;
         for decl in body {
+            // A trait's methods are as visible as the trait: `pub` adds nothing.
+            let decl = match &decl.kind {
+                DeclKind::Pub(inner) => &**inner,
+                _ => decl,
+            };
             let Some(name) = self.declare_name(decl, &mut seen) else {
                 ok = false;
                 continue;
@@ -893,12 +1116,13 @@ impl TcEnv {
         let builtin = ["Option", "Result", "String", "BStr"];
         let mut error = Diagnostic::error("E0202", format!("type `{}` is defined twice", name.kind))
             .primary(name.span.clone(), "defined again here");
+        let path = self.qualify(&name.kind);
         if builtin.contains(&name.kind.as_str()) {
             error = error.note("it is a built-in type");
-        } else if let Some(first) = self.type_spans.get(&name.kind) {
+        } else if let Some(first) = self.type_spans.get(&path) {
             error = error.secondary(first.clone(), "first defined here");
         } else {
-            self.type_spans.insert(name.kind.clone(), name.span.clone());
+            self.type_spans.insert(path, name.span.clone());
             return true;
         }
         self.error(error);
@@ -922,6 +1146,7 @@ impl TcEnv {
                 ty,
             });
             self.defaults[id].push(member.init.clone());
+            self.public_fields.entry(id).or_default().push(member.public);
         }
     }
 
@@ -1122,11 +1347,13 @@ impl TcEnv {
                 let (_, param, _) = self.type_params.iter().rev().find(|(n, ..)| n == name).expect("found above");
                 return param.clone();
             }
-            TypeKind::Custom(name) if self.type_names.contains_key(name) => {
-                let generic = self.type_names[name].clone();
+            TypeKind::Custom(name) if self.type_path(name).is_some() => {
+                let path = self.type_path(name).expect("checked above");
+                self.report_private(&path, &ty.span);
+                let generic = self.type_names[&path].clone();
                 return self.instantiate_type(generic, Vec::new(), name, ty.span.clone());
             }
-            TypeKind::Custom(name) if self.trait_names.contains_key(name) => {
+            TypeKind::Custom(name) if self.trait_named(name).is_some() => {
                 self.error(
                     Diagnostic::error("E0203", format!("`{}` is a trait, not a type", name))
                         .primary(ty.span.clone(), "a trait")
@@ -1184,8 +1411,10 @@ impl TcEnv {
             TypeKind::Char => return Type::Char,
             TypeKind::String => return Type::String,
             TypeKind::BStr => return Type::BStr,
-            TypeKind::Generic(name, args) if self.type_names.contains_key(&name.kind) => {
-                let generic = self.type_names[&name.kind].clone();
+            TypeKind::Generic(name, args) if self.type_path(&name.kind).is_some() => {
+                let path = self.type_path(&name.kind).expect("checked above");
+                self.report_private(&path, &ty.span);
+                let generic = self.type_names[&path].clone();
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
                 return self.instantiate_type(generic, args, &name.kind, ty.span.clone());
             }
@@ -1258,7 +1487,9 @@ fn check_global(env: &mut TcEnv, id: usize) -> Type {
     let value_expr = env.global_decls[id].value.clone();
     let name = env.global_decls[id].name.clone();
 
-    // A global's value sees no variables, only other globals.
+    // A global's value sees no variables, only other globals, from the
+    // module it is declared in.
+    let outer_module = std::mem::replace(&mut env.module, env.global_decls[id].module.clone());
     let scopes = std::mem::take(&mut env.scopes);
     env.push_scope();
     let errors = env.errors.len();
@@ -1274,6 +1505,7 @@ fn check_global(env: &mut TcEnv, id: usize) -> Type {
         }
     };
     env.scopes = scopes;
+    env.module = outer_module;
 
     let mut ty = ty;
     if env.errors.len() == errors {
@@ -1501,6 +1733,7 @@ fn check_main(env: &mut TcEnv) -> Option<FnId> {
 }
 
 fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
+    env.module = decl.module.clone();
     env.next_local = 0;
     env.names.clear();
     env.self_type = decl.self_type.clone();
@@ -1891,8 +2124,8 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
             let Some(local) = env.lookup(name) else {
                 // A global, or a function, can be read and borrowed, but not
                 // changed.
-                let function = matches!(env.functions.get(name), Some(Some(_)));
-                if env.global_names.contains_key(name) || function {
+                let function = matches!(env.function_named(name), Some(Some(_)));
+                if env.global_named(name).is_some() || function {
                     let expr = infer_name(env, name, span);
                     if expr.ty.is_unknown() {
                         return None;
@@ -2013,7 +2246,7 @@ fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span:
 /// Report a place that cannot be changed: a variable without `mut`, or one
 /// reached through a `&` reference. `action` is "assign to" or "borrow".
 fn require_writable(env: &mut TcEnv, place: &Place, target: &ast::Expr, action: &str) {
-    if let Some(name) = place.global.as_ref().filter(|n| !env.global_names.contains_key(*n)) {
+    if let Some(name) = place.global.as_ref().filter(|n| env.global_named(n).is_none()) {
         let what = if action == "borrow" { "borrow the function `{}` as mutable" } else { "assign to the function `{}`" };
         env.error(
             Diagnostic::error("E0216", format!("cannot {}", what.replace("{}", name)))
@@ -2731,17 +2964,13 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
     let found = match &expr.kind {
         ExprKind::Call(callee, args) => infer_call(env, callee, args, Some(expected), span),
         ExprKind::StructLit(name, fields) => infer_struct_literal(env, name, fields, Some(expected), span),
-        ExprKind::FieldAccess(base, variant) => match &base.kind {
-            ExprKind::Identifier(type_name) => {
-                let type_name = ast::Ident::new(type_name.clone(), base.span.clone());
-                path_expr(env, &type_name, variant, Some(expected), span)
-            }
-            _ => infer_expr(env, expr),
-        },
+        ExprKind::FieldAccess(base, variant) if path_of(base).is_some() => {
+            path_value(env, expr, base, variant, Some(expected), span)
+        }
         // A function named where a function type is expected, which tells a
         // generic one's type arguments.
-        ExprKind::Identifier(name) if env.lookup(name).is_none() && !env.global_names.contains_key(name) => {
-            match env.functions.get(name).copied() {
+        ExprKind::Identifier(name) if env.lookup(name).is_none() && env.global_named(name).is_none() => {
+            match env.function_named(name) {
                 Some(Some(id)) => fn_value(env, id, Some(expected), span),
                 _ => infer_expr(env, expr),
             }
@@ -2891,10 +3120,8 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::TupleIndex(base, index) => return infer_tuple_index(env, base, *index, span),
         ExprKind::DotAccess(base, field) => return infer_field(env, base, field, span),
         ExprKind::StructLit(name, fields) => return infer_struct_literal(env, name, fields, None, span),
-        ExprKind::FieldAccess(base, variant) if matches!(base.kind, ExprKind::Identifier(_)) => {
-            let ExprKind::Identifier(type_name) = &base.kind else { unreachable!() };
-            let type_name = ast::Ident::new(type_name.clone(), base.span.clone());
-            return path_expr(env, &type_name, variant, None, span);
+        ExprKind::FieldAccess(base, variant) if path_of(base).is_some() => {
+            return path_value(env, expr, base, variant, None, span);
         }
         ExprKind::Variant(name, payload) => {
             return builtin_variant(env, name, payload.as_deref(), None, span)
@@ -3212,6 +3439,21 @@ fn tuple_index_of(env: &mut TcEnv, base: typed::Expr, index: usize, span: Span) 
     }
 }
 
+/// Report the use of a field that is not `pub` outside its struct's module.
+fn report_private_field(env: &mut TcEnv, named: &typed::Named, index: usize, span: &Span) {
+    let public = env.public_fields.get(&named.id).and_then(|p| p.get(index)).copied().unwrap_or(true);
+    let owner = env.visibility.get(&*named.name).map(|(o, _)| o.clone()).unwrap_or_default();
+    if public || within(&env.module, &owner) {
+        return;
+    }
+    let field = env.types.structs[named.id].fields[index].name.clone();
+    env.error(
+        Diagnostic::error("E0253", format!("field `{}` of `{}` is private", field, named.name))
+            .primary(span.clone(), "used outside its module")
+            .help(format!("add `pub` before `{}` in the struct's declaration", field)),
+    );
+}
+
 /// `p.x`
 fn infer_field(env: &mut TcEnv, base: &ast::Expr, field: &ast::Ident, span: Span) -> typed::Expr {
     let base = infer_expr(env, base);
@@ -3225,6 +3467,8 @@ fn field_of(env: &mut TcEnv, base: typed::Expr, field: &ast::Ident, span: Span) 
             let def = &env.types.structs[named.id];
             match def.fields.iter().position(|f| f.name == field.kind) {
                 Some(i) => {
+                    let named = named.clone();
+                    report_private_field(env, &named, i, &field.span);
                     // The field's type for this struct's type arguments.
                     let ty = env.types.fields(&base.ty)[i].clone();
                     field_expr(base, i, ty, span)
@@ -3299,6 +3543,7 @@ fn infer_struct_literal(
         }
     };
     let def = env.types.structs[named.id].clone();
+    env.report_private(&def.name, &name.span);
     // A generic struct's type arguments come from the expected type and the
     // fields' values.
     let mut solver = Solver::new(def.params);
@@ -3326,7 +3571,10 @@ fn infer_struct_literal(
                 infer_expr(env, value);
                 ok = false;
             }
-            Some(i) => written.push((i, value)),
+            Some(i) => {
+                report_private_field(env, &named, i, &field.span);
+                written.push((i, value));
+            }
         }
     }
     let to_check: Vec<(&ast::Expr, &Type)> = written.iter().map(|(i, v)| (*v, &def.fields[*i].ty)).collect();
@@ -3438,7 +3686,9 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
             span,
         };
     }
-    if let Some(&id) = env.global_names.get(name) {
+    if let Some(id) = env.global_named(name) {
+        let path = env.candidates(name).into_iter().find(|p| env.global_names.contains_key(p)).unwrap_or_default();
+        env.report_private(&path, &span);
         let ty = check_global(env, id);
         if ty.is_unknown() {
             return error_expr(span);
@@ -3449,7 +3699,7 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
             span,
         };
     }
-    match env.functions.get(name).copied() {
+    match env.function_named(name) {
         Some(Some(id)) => return fn_value(env, id, None, span),
         // Declared with an error, which has been reported.
         Some(None) => return error_expr(span),
@@ -3619,6 +3869,7 @@ fn place_name(names: &HashMap<typed::LocalId, String>, types: &typed::Types, pla
 /// the type expected, as nothing else says what they are.
 fn fn_value(env: &mut TcEnv, id: FnId, expected: Option<&Type>, span: Span) -> typed::Expr {
     let sig = env.signatures[id.0].clone();
+    env.report_private(&sig.full_name, &span);
     let ty = Type::Fn(sig.params.clone(), Box::new(sig.ret.clone()));
     if sig.generics.is_empty() {
         return typed::Expr {
@@ -3703,6 +3954,35 @@ fn call_value(env: &mut TcEnv, callee: typed::Expr, args: &[ast::Expr], span: Sp
         ty: *ret,
         span,
     }
+}
+
+/// A path written with `::`, as `a::b::c`, if the expression is one.
+fn path_of(expr: &ast::Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Identifier(name) => Some(name.clone()),
+        ExprKind::FieldAccess(base, item) => Some(format!("{}::{}", path_of(base)?, item.kind)),
+        _ => None,
+    }
+}
+
+/// A path not called: a function or global in a module, or else `Type::item`.
+fn path_value(
+    env: &mut TcEnv,
+    expr: &ast::Expr,
+    base: &ast::Expr,
+    item: &ast::Ident,
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
+    let full = path_of(expr).expect("a path");
+    if let Some(Some(id)) = env.function_named(&full) {
+        return fn_value(env, id, expected, span);
+    }
+    if env.global_named(&full).is_some() {
+        return infer_name(env, &full, span);
+    }
+    let type_name = ast::Ident::new(path_of(base).expect("a path"), base.span.clone());
+    path_expr(env, &type_name, item, expected, span)
 }
 
 /// `Type::item` not called: a variant of an enum, or else a function or
@@ -4611,9 +4891,13 @@ fn infer_call(
 ) -> typed::Expr {
     // `Shape::Circle(r)` builds a variant; `Rect::new(1, 2)` calls an
     // associated function.
+    // `geometry::area(1)` calls a function in a module.
     if let ExprKind::FieldAccess(base, item) = &callee.kind {
-        if let ExprKind::Identifier(type_name) = &base.kind {
-            let type_name = ast::Ident::new(type_name.clone(), base.span.clone());
+        if let (Some(full), Some(type_path)) = (path_of(callee), path_of(base)) {
+            if let Some(Some(id)) = env.function_named(&full) {
+                return call_fn(env, id, Vec::new(), args, expected, span);
+            }
+            let type_name = ast::Ident::new(type_path, base.span.clone());
             return infer_path_call(env, &type_name, item, args, expected, span);
         }
     }
@@ -4649,7 +4933,7 @@ fn infer_call(
         return error_expr(span);
     }
 
-    let id = match env.functions.get(name).copied() {
+    let id = match env.function_named(name) {
         Some(Some(id)) => id,
         // Already reported, but its arguments can still be checked.
         Some(None) => {
@@ -4687,6 +4971,7 @@ fn call_fn(
     span: Span,
 ) -> typed::Expr {
     let sig = env.signatures[id.0].clone();
+    env.report_private(&sig.full_name, &span);
     let given = checked.len() + args.len();
     if given != sig.params.len() {
         // A method's receiver is not counted, as it is not written in the parentheses.
@@ -4984,7 +5269,7 @@ fn infer_path_call(
     span: Span,
 ) -> typed::Expr {
     // `Vec::new()`, an empty `Vec` of the type expected.
-    if type_name.kind == "Vec" && item.kind == "new" && !env.type_names.contains_key("Vec") {
+    if type_name.kind == "Vec" && item.kind == "new" && env.type_by_name("Vec").is_none() {
         if !args.is_empty() {
             env.error(
                 Diagnostic::error("E0206", format!("`Vec::new` takes no arguments, but {} given", args.len()))
@@ -5511,7 +5796,7 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
     // a function, as a curried function does: that function is called.
     if let ExprKind::Call(callee, args) = &target.kind {
         if let ExprKind::Identifier(name) = &callee.kind {
-            let named = env.lookup(name).is_none().then(|| env.functions.get(name).copied().flatten()).flatten();
+            let named = env.lookup(name).is_none().then(|| env.function_named(name).flatten()).flatten();
             if let Some(id) = named {
                 let sig = &env.signatures[id.0];
                 if sig.params.len() == args.len() && matches!(sig.ret, Type::Fn(..)) {
@@ -5869,7 +6154,9 @@ fn unsupported_decl(decl: &DeclKind) -> &'static str {
         DeclKind::Trait(..) => "traits",
         DeclKind::Impl(..) | DeclKind::ImplTrait(..) => "`impl` blocks",
         DeclKind::Let(..) | DeclKind::LetMut(..) => "global variables",
-        DeclKind::Import(_) => "imports",
+        DeclKind::Import(..) => "imports",
+        DeclKind::Module(..) => "modules",
+        DeclKind::Pub(..) => "`pub`",
         DeclKind::Function(..) | DeclKind::AsyncFunction(..) => "functions",
     }
 }

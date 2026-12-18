@@ -1,0 +1,3 @@
+// A module in a folder of its own: its modules are files beside it.
+pub mod geometry;
+pub mod shapes;

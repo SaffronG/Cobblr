@@ -88,6 +88,10 @@ pub enum Token {
     End,
     #[token("move")]
     Move,
+    #[token("mod")]
+    Mod,
+    #[token("pub")]
+    Pub,
     #[token("continue")]
     Continue,
     #[token("return")]

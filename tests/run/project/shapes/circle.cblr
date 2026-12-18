@@ -1,0 +1,3 @@
+pub struct Circle { pub r: int }
+
+pub fn area(c: &Circle) -> int { 3 * c.r * c.r }

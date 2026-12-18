@@ -92,17 +92,40 @@ impl Diagnostic {
         self
     }
 
-    pub fn emit(&self, file_name: &str, source: &str) {
-        eprint!("{}", self.render(file_name, source));
+    pub fn emit(&self, sources: &SourceMap) {
+        eprint!("{}", self.render(sources));
     }
 
-    pub fn render(&self, file_name: &str, source: &str) -> String {
+    /// Draw it against the files its spans are in. Labels in another file
+    /// than the primary one get a heading of their own.
+    pub fn render(&self, sources: &SourceMap) -> String {
         let mut out = format!("{}[{}]: {}\n", self.severity, self.code, self.message);
 
-        let mut labels: Vec<(&Label, SourceLine)> = self
+        // Each label, made relative to its file.
+        let located: Vec<(Label, &SourceFile)> = self
             .labels
             .iter()
-            .map(|label| (label, SourceLine::at(source, label.span.start)))
+            .map(|label| {
+                let file = sources.file(label.span.start);
+                let local = Label {
+                    span: label.span.start - file.base..label.span.end.max(label.span.start) - file.base,
+                    ..label.clone()
+                };
+                (local, file)
+            })
+            .collect();
+        let main_file = located
+            .iter()
+            .find(|(l, _)| l.primary)
+            .or(located.first())
+            .map(|(_, f)| f.base);
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            located.iter().partition(|(_, f)| Some(f.base) == main_file);
+        let file_name = here.first().map_or("", |(_, f)| f.name.as_str());
+
+        let mut labels: Vec<(&Label, SourceLine)> = here
+            .iter()
+            .map(|(label, file)| (label, SourceLine::at(&file.text, label.span.start)))
             .collect();
         labels.sort_by_key(|(label, _)| label.span.start);
 
@@ -135,6 +158,18 @@ impl Diagnostic {
             out.push('\n');
         }
 
+        for (label, file) in &elsewhere {
+            let line = SourceLine::at(&file.text, label.span.start);
+            out += &format!("{}::: {}:{}:{}\n", blank, file.name, line.number, line.column(label.span.start));
+            out += &format!("{} |\n", blank);
+            let row = format!("{:>gutter$} | {}", line.number, expand_tabs(line.text));
+            out += row.trim_end();
+            out.push('\n');
+            let row = format!("{} | {}", blank, line.underline(label));
+            out += row.trim_end();
+            out.push('\n');
+        }
+
         if !labels.is_empty() && (!self.notes.is_empty() || self.help.is_some()) {
             out += &format!("{} |\n", blank);
         }
@@ -145,6 +180,55 @@ impl Diagnostic {
             out += &format!("{} = help: {}\n", blank, help);
         }
         out
+    }
+}
+
+/// A file of source, and where its offsets start among all the files'.
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    pub name: String,
+    pub text: String,
+    pub base: usize,
+}
+
+/// Every file a program is made of. Each has its own range of offsets, so
+/// that a span says which file it is in.
+#[derive(Debug, Clone, Default)]
+pub struct SourceMap {
+    files: Vec<SourceFile>,
+}
+
+impl SourceMap {
+    /// A map of one file, starting at offset 0.
+    pub fn single(name: &str, text: &str) -> Self {
+        let mut map = SourceMap::default();
+        map.add(name, text);
+        map
+    }
+
+    /// Add a file, returning the offset its spans start at. A gap after the
+    /// last keeps a span at a file's very end in that file.
+    pub fn add(&mut self, name: &str, text: &str) -> usize {
+        let base = self.files.last().map_or(0, |f| f.base + f.text.len() + 1);
+        self.files.push(SourceFile {
+            name: name.to_string(),
+            text: text.to_string(),
+            base,
+        });
+        base
+    }
+
+    /// The file an offset is in.
+    pub fn file(&self, offset: usize) -> &SourceFile {
+        let index = self.files.partition_point(|f| f.base <= offset).saturating_sub(1);
+        &self.files[index]
+    }
+
+    /// The file, line and column of an offset.
+    pub fn locate(&self, offset: usize) -> (&str, usize, usize) {
+        let file = self.file(offset);
+        let (line, column) = line_column(&file.text, offset - file.base);
+        (&file.name, line, column)
     }
 }
 
@@ -253,8 +337,10 @@ impl From<LexicalError> for Diagnostic {
     }
 }
 
-/// Convert a parser error. `source` is used to quote tokens as they were written.
-pub fn from_parse_error(err: ParseError<usize, Token, LexicalError>, source: &str) -> Diagnostic {
+/// Convert a parser error. `source` is used to quote tokens as they were
+/// written; its spans start at `base`.
+pub fn from_parse_error(err: ParseError<usize, Token, LexicalError>, source: &str, base: usize) -> Diagnostic {
+    let quote = |source: &str, span: Span| quote(source, span.start - base..span.end - base);
     match err {
         ParseError::User { error } => error.into(),
         ParseError::UnrecognizedToken {

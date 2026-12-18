@@ -27,7 +27,7 @@
 //! returns or the borrow is evaluated again, which the borrow checker allows
 //! only once no use of the old borrow remains.
 
-use crate::diagnostics::line_column;
+use crate::diagnostics::SourceMap;
 use crate::layout::Layout;
 use crate::typed::{
     BinaryOp, Block, CaptureMode, Closure, CompareOp, Expr, ExprKind, For, ForSource, Function, If, LocalId, Match, Pattern,
@@ -71,12 +71,11 @@ declare void @cobblr_exit()
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
 
-pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
+pub fn emit(program: &Program, sources: &SourceMap) -> String {
     let mut codegen = Codegen {
         program,
         layout: Layout::new(&program.types),
-        source,
-        file_name,
+        sources,
         constants: String::new(),
         interned: HashMap::new(),
         helpers: String::new(),
@@ -118,8 +117,7 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
 struct Codegen<'a> {
     program: &'a Program,
     layout: Layout<'a>,
-    source: &'a str,
-    file_name: &'a str,
+    sources: &'a SourceMap,
     constants: String,
     /// Names of the string constants emitted so far, by content.
     interned: HashMap<Vec<u8>, String>,
@@ -2456,8 +2454,9 @@ impl<'a> Codegen<'a> {
     /// The file, line and column of an expression, as the runtime's panicking
     /// functions take them last.
     fn location(&mut self, at: &Expr) -> String {
-        let file = self.constant(&c_string(self.file_name));
-        let (line, column) = line_column(self.source, at.span.start);
+        let (name, line, column) = self.sources.locate(at.span.start);
+        let name = name.to_string();
+        let file = self.constant(&c_string(&name));
         format!("ptr {file}, i32 {line}, i32 {column}")
     }
 

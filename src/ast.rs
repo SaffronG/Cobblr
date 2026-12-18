@@ -47,8 +47,14 @@ pub enum DeclKind {
     ImplTrait(Vec<GenericParam>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods
     Let(Binding, Option<TypeExpr>, Expr),
     LetMut(Binding, Option<TypeExpr>, Expr),
-    Import(Path),
+    /// `use a::b;`, or `use a::{b, c};` with the names in braces.
+    Import(Path, Option<Vec<Ident>>),
     Derived(Vec<Ident>, Box<Decl>),
+    /// `mod name;`, whose declarations the driver loads from its file, or
+    /// `mod name { ... }`.
+    Module(Ident, Option<Vec<Decl>>),
+    /// `pub` before a declaration: other modules can use it.
+    Pub(Box<Decl>),
 }
 
 impl Decl {
@@ -104,6 +110,8 @@ pub struct StructMember {
     pub name: Ident,
     pub ty: TypeExpr,
     pub init: Option<Expr>,
+    /// Whether it is `pub`: other modules can use it.
+    pub public: bool,
 }
 
 impl StructMember {
@@ -112,13 +120,18 @@ impl StructMember {
             name,
             ty,
             init: None,
+            public: false,
         }
+    }
+    pub fn public(self, public: bool) -> Self {
+        StructMember { public, ..self }
     }
     pub fn field_init(name: Ident, ty: TypeExpr, init: Expr) -> Self {
         StructMember {
             name,
             ty,
             init: Some(init),
+            public: false,
         }
     }
 }

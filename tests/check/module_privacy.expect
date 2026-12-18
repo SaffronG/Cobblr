@@ -1,0 +1,56 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0252]: `private::hidden_fn` is private
+  --> module_privacy.cblr:12:5
+   |
+12 |     private::hidden_fn();
+   |     ^^^^^^^^^^^^^^^^^^^^ used outside its module
+   |
+   = note: it is declared in module `private` without `pub`
+   = help: add `pub` before its declaration
+
+error[E0206]: `private::shown` takes 0 arguments, but 1 was given
+  --> module_privacy.cblr:13:5
+   |
+13 |     private::shown(1);
+   |     ^^^^^^^^^^^^^^^^^ in this call
+  ::: private/mod.cblr:2:8
+   |
+ 2 | pub fn shown() {}
+   |        ----- defined here
+
+error[E0253]: field `value` of `inner::Secret` is private
+  --> module_privacy.cblr:15:21
+   |
+15 |     println("{}", s.value);
+   |                     ^^^^^ used outside its module
+   |
+   = help: add `pub` before `value` in the struct's declaration
+
+error[E0252]: `inner::Hidden` is private
+  --> module_privacy.cblr:17:12
+   |
+17 |     let h: inner::Hidden = inner::make();
+   |            ^^^^^^^^^^^^^ used outside its module
+   |
+   = note: it is declared in module `inner` without `pub`
+   = help: add `pub` before its declaration
+
+error[E0214]: expected `inner::Hidden`, found `inner::Secret`
+  --> module_privacy.cblr:17:28
+   |
+17 |     let h: inner::Hidden = inner::make();
+   |                            ^^^^^^^^^^^^^ this is `inner::Secret`
+
+error[E0252]: `inner::deep` is private
+  --> module_privacy.cblr:18:19
+   |
+18 |     println("{}", inner::deep::f());
+   |                   ^^^^^^^^^^^^^^^^ used outside its module
+   |
+   = note: it is declared in module `inner` without `pub`
+   = help: add `pub` before its declaration
+
+6 errors in module_privacy.cblr

@@ -60,14 +60,42 @@ pub Declaration: ast::Decl = {
     <ip:ImplDecl> => ip,
     <ld:LetDecl> => ld,
     <id:ImportDecl> => id,
-    <da:DeriveAttrStruct> => da 
+    <da:DeriveAttrStruct> => da,
+    <md:ModDecl> => md,
+    <l:@L> "pub" <d:PubItem> <r:@R> => Node::new(DeclKind::Pub(Box::new(d)), l..r),
+};
+
+// What `pub` may come before.
+PubItem: ast::Decl = {
+    <fd:FunctionDecl> => fd,
+    <sd:StructDecl> => sd,
+    <ed:EnumDecl> => ed,
+    <td:TraitDecl> => td,
+    <ld:LetDecl> => ld,
+    <da:DeriveAttrStruct> => da,
+    <md:ModDecl> => md,
+};
+
+// `mod name;` loads a module from its own file; `mod name { ... }` is one
+// written in place.
+ModDecl: ast::Decl = Sp<ModKind>;
+
+ModKind: DeclKind = {
+    "mod" <name:Ident> ";" => DeclKind::Module(name, None),
+    "mod" <name:Ident> "{" <decls:Declarations> "}" => DeclKind::Module(name, Some(decls)),
 };
 
 pub ImportDecl: ast::Decl = Sp<ImportKind>;
 
 ImportKind: DeclKind = {
-    "use" <path:Path> ";" => DeclKind::Import(path),
-    "import" <path:Path> ";" => DeclKind::Import(path)
+    UseKeyword <path:Path> ";" => DeclKind::Import(path, None),
+    UseKeyword <path:Path> "::" "{" <names:Comma<Ident>> "}" ";" => DeclKind::Import(path, Some(names)),
+};
+
+// `use` and `import` mean the same.
+UseKeyword: () = {
+    "use",
+    "import",
 };
 
 pub IdentifierList: Vec<ast::Ident> = {
@@ -103,10 +131,10 @@ StructKind: DeclKind = {
 };
 
 StructMember: ast::StructMember = {
-    <id:Ident> ":" <ty:TypeExpr> =>
-        ast::StructMember::field(id, ty),
-    <id:Ident> ":" <ty:TypeExpr> "=" <e:Expr> =>
-        ast::StructMember::field_init(id, ty, e)
+    <p:"pub"?> <id:Ident> ":" <ty:TypeExpr> =>
+        ast::StructMember::field(id, ty).public(p.is_some()),
+    <p:"pub"?> <id:Ident> ":" <ty:TypeExpr> "=" <e:Expr> =>
+        ast::StructMember::field_init(id, ty, e).public(p.is_some())
 };
 
 TraitDecl: ast::Decl = Sp<TraitKind>;
@@ -158,6 +186,11 @@ ImplBody: Vec<ast::Decl> = {
     <b:ImplBody> <f:FunctionDecl> => {
         let mut v = b;
         v.push(f);
+        v
+    },
+    <b:ImplBody> <l:@L> "pub" <f:FunctionDecl> <r:@R> => {
+        let mut v = b;
+        v.push(Node::new(DeclKind::Pub(Box::new(f)), l..r));
         v
     }
 };
@@ -453,10 +486,23 @@ OtherType: TypeKind = {
 };
 
 NamedType: ast::TypeExpr = {
-    <id:Ident> => ast::TypeExpr::named(id),
-    <id:Ident> "<" <types:TypeList> CloseAngle <r:@R> => {
+    <id:QualIdent> => ast::TypeExpr::named(id),
+    <id:QualIdent> "<" <types:TypeList> CloseAngle <r:@R> => {
         let span = id.span.start..r;
         Node::new(TypeKind::Generic(id, types), span)
+    },
+};
+
+// A name with the modules it is in: `geometry::Point`, kept as one name.
+QualIdent: ast::Ident = {
+    Ident,
+    <l:@L> <first:Ident> <rest:("::" <Ident>)+> <r:@R> => {
+        let mut name = first.kind;
+        for part in rest {
+            name.push_str("::");
+            name.push_str(&part.kind);
+        }
+        Node::new(name, l..r)
     },
 };
 
@@ -674,6 +720,8 @@ extern {
     "trait" => Token::Trait,
     "end" => Token::End,
     "move" => Token::Move,
+    "mod" => Token::Mod,
+    "pub" => Token::Pub,
     "#derive" => Token::Derive,
     "::" => Token::DoubleColon,
     ":" => Token::Colon,

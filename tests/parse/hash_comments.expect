@@ -16,6 +16,7 @@ Program {
                         name: "x",
                         ty: Int32,
                         init: None,
+                        public: false,
                     },
                 ],
             ),

@@ -54,7 +54,7 @@ fn main() {
             println!("{:#?}", program);
         }
         Err(err) => {
-            err.emit(file_name, &source);
+            err.emit(&diagnostics::SourceMap::single(file_name, &source));
             process::exit(1);
         }
     }
