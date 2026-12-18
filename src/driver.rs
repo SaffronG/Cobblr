@@ -311,6 +311,8 @@ fn link(dir: &BuildDir, ir: &str, output: &Path) -> Result<(), Failure> {
         // The runtime runs blocking reads and writes on threads.
         .args(if cfg!(windows) { &[][..] } else { &["-pthread"][..] })
         .args([&ir_path, &runtime_path])
+        // std::math is in a library of its own on Linux. It goes after its users.
+        .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
         .arg("-o")
         .arg(output)
         .output()
