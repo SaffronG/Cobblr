@@ -10,7 +10,8 @@ set -eu
 main() {
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) asset=cobblr-linux-x64 ;;
-        Darwin-arm64) asset=cobblr-macos-arm64 ;;
+        Linux-aarch64 | Linux-arm64) asset=cobblr-linux-arm64 ;;
+        Darwin-*) asset=cobblr-macos-universal ;;
         *)
             echo "error: there is no Cobblr release for $(uname -s) $(uname -m)" >&2
             echo "Build it from source: cargo install --locked --git https://github.com/SaffronG/Cobblr" >&2
@@ -40,7 +41,7 @@ main() {
         *) echo "Add it to your PATH: export PATH=\"$dir:\$PATH\"" ;;
     esac
     if ! command -v clang >/dev/null 2>&1; then
-        echo "Cobblr needs clang to build programs. Install it with your package manager,"
+        echo "Cobblr needs clang 15 or later to build programs. Install it with your package manager,"
         echo "or with xcode-select --install on macOS."
     fi
 }

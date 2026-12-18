@@ -11,20 +11,9 @@ A multi-paradigm systems language
 
 ## Install
 
-Windows (PowerShell):
-
-```powershell
-irm https://github.com/SaffronG/Cobblr/releases/latest/download/install.ps1 | iex
-```
-
-Linux (x64) and macOS (Apple silicon):
-
-```sh
-curl -fsSL https://github.com/SaffronG/Cobblr/releases/latest/download/install.sh | sh
-```
-
-Cobblr needs [clang](https://releases.llvm.org/) to build programs. Set
-`COBBLR_VERSION` to a tag such as `v1.0.0` to install that release.
+Download an installer for Windows, macOS or Linux, or the source code, from the
+[latest release](https://github.com/SaffronG/Cobblr/releases/latest). Building programs needs
+clang 15 or later. [INSTALL.md](INSTALL.md) has the details, limits and tradeoffs.
 
 ## Release
 

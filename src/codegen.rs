@@ -106,6 +106,55 @@ declare void @cobblr_exit()
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
 
+/// How `llvm.coro.end` is declared, which LLVM has changed twice.
+#[derive(Clone, Copy, PartialEq)]
+pub enum CoroEnd {
+    /// LLVM 22 and later, and what `emit` writes.
+    Void,
+    /// LLVM 18 to 21: it returns an `i1`.
+    Bool,
+    /// LLVM 17 and earlier: it also takes no token.
+    BoolNoToken,
+}
+
+impl CoroEnd {
+    pub const ALL: [CoroEnd; 3] = [CoroEnd::Void, CoroEnd::Bool, CoroEnd::BoolNoToken];
+
+    pub fn for_clang(version: u32) -> CoroEnd {
+        match version {
+            22.. => CoroEnd::Void,
+            18..=21 => CoroEnd::Bool,
+            _ => CoroEnd::BoolNoToken,
+        }
+    }
+}
+
+/// Rewrite IR from `emit` for an LLVM that declares `llvm.coro.end` as `form`.
+pub fn with_coro_end(ir: &str, form: CoroEnd) -> String {
+    if form == CoroEnd::Void {
+        return ir.to_string();
+    }
+    let mut out = String::with_capacity(ir.len());
+    for line in ir.lines() {
+        // Matched from the start of the line, so never inside a string constant.
+        let found = ["declare ", "  call "]
+            .into_iter()
+            .find_map(|start| Some((start, line.strip_prefix(start)?.strip_prefix("void @llvm.coro.end(")?)));
+        match found {
+            Some((start, args)) => {
+                let args = match form {
+                    CoroEnd::BoolNoToken => args.replace(", token none)", ")").replace(", token)", ")"),
+                    _ => args.to_string(),
+                };
+                out += &format!("{start}i1 @llvm.coro.end({args}");
+            }
+            None => out += line,
+        }
+        out.push('\n');
+    }
+    out
+}
+
 pub fn emit(program: &Program, sources: &SourceMap) -> String {
     let mut codegen = Codegen {
         program,

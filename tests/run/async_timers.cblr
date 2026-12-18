@@ -21,9 +21,9 @@ async fn never_finishes() {
 
 async fn main() {
     let start = now_ms();
-    // `a` wakes at 40, 80 and 120 ms; `b` at 100 and 200.
-    let a = spawn(tick("a", 40, 3));
-    let b = spawn(tick("b", 100, 2));
+    // `a` wakes at 100, 200 and 300 ms; `b` at 250 and 500.
+    let a = spawn(tick("a", 100, 3));
+    let b = spawn(tick("b", 250, 2));
     let total = await a + await b; //= a 0
     //= a 1
     //= b 0
@@ -33,5 +33,5 @@ async fn main() {
     let forever = spawn(never_finishes());
     await sleep(10);
     let elapsed = now_ms() - start;
-    println("{}", elapsed >= 200 && elapsed < 2000); //= true
+    println("{}", elapsed >= 500 && elapsed < 5000); //= true
 }

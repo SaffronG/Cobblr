@@ -2,6 +2,7 @@
 
 use crate::ast;
 use crate::diagnostics::{self, Diagnostic, SourceMap};
+use crate::codegen::CoroEnd;
 use crate::lexer::Lexer;
 use crate::{cobblr, codegen, type_checker, typed};
 use std::env;
@@ -17,6 +18,7 @@ Usage:
   cobblr run <file> [-- <args>...]
   cobblr check <file>
   cobblr [file]          print the syntax tree
+  cobblr --version
 
 --emit-llvm writes LLVM IR instead of an executable.";
 
@@ -45,6 +47,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         }),
         "--help" | "-h" => {
             println!("{}", USAGE);
+            Ok(0)
+        }
+        "--version" | "-V" => {
+            println!("cobblr {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         _ => return None,
@@ -301,41 +307,61 @@ fn build_and_run(options: &Options) -> Result<i32, Failure> {
 
 /// Compile the IR and the runtime into an executable.
 fn link(dir: &BuildDir, ir: &str, output: &Path) -> Result<(), Failure> {
-    let ir_path = dir.write("program.ll", ir)?;
     let runtime_path = dir.write("cobblr_rt.c", RUNTIME)?;
-
     let clang = find_clang()?;
-    let result = Command::new(&clang)
-        // The IR names no target, so clang uses the host's and would warn.
-        .args(["-O2", "-Wno-override-module"])
-        // The runtime runs blocking reads and writes on threads.
-        .args(if cfg!(windows) { &[][..] } else { &["-pthread"][..] })
-        .args([&ir_path, &runtime_path])
-        // std::math is in a library of its own on Linux. It goes after its users.
-        .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
-        .arg("-o")
-        .arg(output)
-        .output()
-        .map_err(|e| format!("cannot run `{}`: {}", clang.display(), e))?;
-    if result.status.success() {
-        return Ok(());
+
+    // Apple numbers its clang differently from LLVM, so the version is only a
+    // guess: where the declaration turns out to be wrong, try the others.
+    let guess = CoroEnd::for_clang(clang.version);
+    let others = CoroEnd::ALL.into_iter().filter(|form| *form != guess);
+    let mut first_error = None;
+    for form in std::iter::once(guess).chain(others) {
+        let ir_path = dir.write("program.ll", &codegen::with_coro_end(ir, form))?;
+        let result = Command::new(&clang.path)
+            // The IR names no target, so clang uses the host's and would warn.
+            .args(["-O2", "-Wno-override-module"])
+            // The runtime runs blocking reads and writes on threads.
+            .args(if cfg!(windows) { &[][..] } else { &["-pthread"][..] })
+            .args([&ir_path, &runtime_path])
+            // std::math is in a library of its own on Linux. It goes after its users.
+            .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
+            .arg("-o")
+            .arg(output)
+            .output()
+            .map_err(|e| format!("cannot run `{}`: {}", clang.path.display(), e))?;
+        if result.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+        let wrong_form = stderr.contains("llvm.coro.end");
+        first_error.get_or_insert(format!("clang failed ({})\n{}", result.status, stderr));
+        if !wrong_form {
+            break;
+        }
     }
-    Err(format!(
-        "clang failed ({})\n{}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr)
-    )
-    .into())
+    Err(first_error.unwrap_or_default().into())
+}
+
+/// The oldest clang that compiles what `codegen` writes.
+const OLDEST_CLANG: u32 = 15;
+
+/// The newest clang to look for under a name such as `clang-18`.
+const NEWEST_CLANG: u32 = 30;
+
+struct Clang {
+    path: PathBuf,
+    /// The major version.
+    version: u32,
 }
 
 /// $COBBLR_CLANG if set, otherwise the PATH, then LLVM's usual location.
-fn find_clang() -> Result<PathBuf, Failure> {
+fn find_clang() -> Result<Clang, Failure> {
     if let Some(path) = env::var_os("COBBLR_CLANG") {
         let path = PathBuf::from(path);
-        if works(&path) {
-            return Ok(path);
-        }
-        return Err(format!("COBBLR_CLANG is set to `{}`, which does not run", path.display()).into());
+        return match clang_version(&path) {
+            Some(version) => Ok(Clang { path, version }),
+            None => Err(format!("COBBLR_CLANG is set to `{}`, which does not run", path.display()).into()),
+        };
     }
 
     let mut candidates = vec![PathBuf::from("clang")];
@@ -343,19 +369,39 @@ fn find_clang() -> Result<PathBuf, Failure> {
         if let Some(dir) = env::var_os("ProgramFiles") {
             candidates.push(Path::new(&dir).join("LLVM").join("bin").join("clang.exe"));
         }
+    } else {
+        // Debian and Ubuntu install newer versions beside the default one.
+        let versions = (OLDEST_CLANG..=NEWEST_CLANG).rev();
+        candidates.extend(versions.map(|v| PathBuf::from(format!("clang-{}", v))));
     }
-    candidates.into_iter().find(|c| works(c)).ok_or_else(|| {
-        Failure::Message(
-            "cannot find clang\nInstall LLVM, or set COBBLR_CLANG to the path of clang".to_string(),
-        )
-    })
+    let mut too_old = None;
+    for path in candidates {
+        match clang_version(&path) {
+            Some(version) if version >= OLDEST_CLANG => return Ok(Clang { path, version }),
+            Some(version) => too_old = too_old.or(Some(version)),
+            None => {}
+        }
+    }
+    let problem = match too_old {
+        Some(version) => format!("clang {} is too old: Cobblr needs {} or later", version, OLDEST_CLANG),
+        None => "cannot find clang".to_string(),
+    };
+    Err(format!(
+        "{}\nInstall LLVM {} or later, or set COBBLR_CLANG to the path of clang",
+        problem, OLDEST_CLANG
+    )
+    .into())
 }
 
-fn works(clang: &Path) -> bool {
-    Command::new(clang)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
+/// The major version of a clang, or `None` if it does not run.
+fn clang_version(clang: &Path) -> Option<u32> {
+    let output = Command::new(clang).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let number = text.split_once("clang version ")?.1;
+    number.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// A temporary directory for intermediate files, deleted when dropped.

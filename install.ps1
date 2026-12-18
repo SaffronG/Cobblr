@@ -39,7 +39,7 @@
 
     if (-not (Get-Command clang -ErrorAction SilentlyContinue) -and
         -not (Test-Path "$env:ProgramFiles\LLVM\bin\clang.exe")) {
-        Write-Host 'Cobblr needs clang to build programs: winget install LLVM.LLVM'
+        Write-Host 'Cobblr needs clang 15 or later to build programs: winget install LLVM.LLVM'
         Write-Host 'clang also needs the Visual Studio Build Tools, with the C++ workload.'
     }
 }
