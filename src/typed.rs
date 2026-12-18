@@ -35,6 +35,11 @@ pub enum Type {
     /// A reference, and whether it is `&mut`. For now only parameters and
     /// locals hold them: not fields, items or returns.
     Ref(Box<Type>, bool),
+    /// A function or closure value, `fn(A, B) -> R`: its parameters and
+    /// result. It is `{ code, environment }`, where the environment holds a
+    /// closure's captured variables and a count of the copies sharing it;
+    /// copying the value adds one, and dropping a copy takes one away.
+    Fn(Vec<Type>, Box<Type>),
     /// A type parameter of a generic function, struct or enum: its index
     /// among them, and its name.
     Param(Named),
@@ -102,6 +107,10 @@ impl Type {
                 items.iter().for_each(|t| t.type_params(found))
             }
             Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.type_params(found),
+            Type::Fn(params, ret) => {
+                params.iter().for_each(|t| t.type_params(found));
+                ret.type_params(found);
+            }
             _ => {}
         }
     }
@@ -153,6 +162,10 @@ impl Type {
                 inner.iter().map(|t| t.substitute(args)).collect(),
             ),
             Type::Ref(inner, mutable) => Type::Ref(Box::new(inner.substitute(args)), *mutable),
+            Type::Fn(params, ret) => Type::Fn(
+                params.iter().map(|t| t.substitute(args)).collect(),
+                Box::new(ret.substitute(args)),
+            ),
             Type::Vec(item) => Type::Vec(Box::new(item.substitute(args))),
             Type::Slice(item, mutable) => Type::Slice(Box::new(item.substitute(args)), *mutable),
             other => other.clone(),
@@ -190,6 +203,14 @@ impl fmt::Display for Type {
             Type::Enum(named, args) => write!(f, "{}<{}>", named.name, join_types(args)),
             Type::Ref(inner, false) => write!(f, "&{}", inner),
             Type::Ref(inner, true) => write!(f, "&mut {}", inner),
+            Type::Fn(params, ret) => {
+                let shown: Vec<String> = params.iter().map(|t| t.to_string()).collect();
+                write!(f, "fn({})", shown.join(", "))?;
+                if **ret != Type::Unit {
+                    write!(f, " -> {}", ret)?;
+                }
+                Ok(())
+            }
             Type::Param(param) => f.write_str(&param.name),
             Type::Never => f.write_str("!"),
             Type::Error => f.write_str("<error>"),
@@ -392,7 +413,9 @@ impl Types {
     /// a `String` is part of it. Only for concrete types.
     pub fn needs_drop(&self, ty: &Type) -> bool {
         match ty {
-            Type::String | Type::Vec(_) => true,
+            // A function value's copies share its environment, which the
+            // last one dropped frees.
+            Type::String | Type::Vec(_) | Type::Fn(..) => true,
             Type::Tuple(_) | Type::Struct(..) => self.fields(ty).iter().any(|t| self.needs_drop(t)),
             Type::Enum(named, args) => (0..self.enums[named.id].variants.len())
                 .any(|v| self.variant_fields(named, args, v).iter().any(|t| self.needs_drop(t))),
@@ -410,6 +433,7 @@ impl Types {
             Type::Enum(named, args) => self.enums[named.id].derives.eq && args.iter().all(eq),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.eq),
             Type::Vec(item) | Type::Slice(item, _) | Type::Ref(item, _) => eq(item),
+            Type::Fn(..) => false,
             _ => true,
         }
     }
@@ -420,7 +444,8 @@ impl Types {
     pub fn may_borrow(&self, ty: &Type, params_may: bool) -> bool {
         let may = |t: &Type| self.may_borrow(t, params_may);
         match ty {
-            Type::Ref(..) | Type::BStr | Type::Slice(..) => true,
+            // A closure may hold borrows of what it captured.
+            Type::Ref(..) | Type::BStr | Type::Slice(..) | Type::Fn(..) => true,
             Type::Param(_) => params_may,
             Type::Tuple(items) => items.iter().any(may),
             Type::Vec(item) => may(item),
@@ -602,6 +627,11 @@ pub enum ExprKind {
     Cast(Box<Expr>),
     /// A function, its type arguments if it is generic, and the arguments.
     Call(FnId, Vec<Type>, Vec<Expr>),
+    /// A named function as a value, with its type arguments if it is
+    /// generic: its environment is empty.
+    FnRef(FnId, Vec<Type>),
+    /// A call of a function value, and the arguments.
+    CallValue(Box<Expr>, Vec<Expr>),
     /// A trait's method, by index, on a type parameter bounded by the trait:
     /// the trait, the method, the type it is called for, and the arguments.
     /// Monomorphization turns it into a call of the right `impl`'s method.
@@ -830,6 +860,7 @@ impl Type {
                 items.iter().any(Type::has_error)
             }
             Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.has_error(),
+            Type::Fn(params, ret) => params.iter().any(Type::has_error) || ret.has_error(),
             _ => false,
         }
     }
@@ -854,6 +885,9 @@ impl Type {
                 a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.matches(b, solved))
             }
             (Type::Ref(a, m), Type::Ref(b, n)) => m == n && a.matches(b, solved),
+            (Type::Fn(a, x), Type::Fn(b, y)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.matches(b, solved)) && x.matches(y, solved)
+            }
             (Type::Vec(a), Type::Vec(b)) => a.matches(b, solved),
             (Type::Slice(a, m), Type::Slice(b, n)) => m == n && a.matches(b, solved),
             (pattern, actual) => pattern == actual,

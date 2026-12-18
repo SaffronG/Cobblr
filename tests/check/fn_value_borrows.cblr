@@ -1,0 +1,12 @@
+fn first(s: BStr) -> BStr { s[0..1] }
+
+// The result of calling a function value borrows what the elision rules say.
+fn view_kept() {
+    let f = first;
+    let mut s = "abc".to_string();
+    let v = f(&s);
+    s.push_str("d");
+    println("{}", v);
+}
+
+fn main() {}

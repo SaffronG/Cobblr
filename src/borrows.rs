@@ -796,6 +796,27 @@ impl<'a> Borrows<'a> {
                 let flows = &self.flows[id.0];
                 self.call(e, args, &function.ret_borrows, Some(flows))
             }
+            ExprKind::FnRef(..) => none,
+            // Which function runs is not known here: the result may hold
+            // what the arguments the elision rules allow held, and what the
+            // function value itself holds, such as a closure's borrows; and
+            // it may store any argument's borrows through any other. The
+            // function value is used until the call returns.
+            ExprKind::CallValue(callee, args) => {
+                let callee_loans = flat(&self.expr(callee, false));
+                let Type::Fn(params, ret) = &callee.ty else {
+                    return none;
+                };
+                let from = self.types.returned_borrows(params, ret, false);
+                let held = self.temporaries.len();
+                self.temporaries.extend(callee_loans.iter().map(|&loan| (loan, Held::Call)));
+                let mut result = self.call(e, args, &from, None);
+                self.temporaries.truncate(held);
+                if self.types.may_borrow(&e.ty, true) {
+                    result.extend(whole(callee_loans));
+                }
+                result
+            }
             // Which method runs is not known here, so it may store any
             // argument's borrows through any other.
             ExprKind::TraitCall(trait_id, method, _, args) => {

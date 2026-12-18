@@ -1,0 +1,47 @@
+// Functions as values (Phase 5a): function types, named functions, methods
+// and generic functions as values, and calls through values and pipes.
+
+struct Point { x: int, y: int }
+
+impl Point {
+    fn new(x: int, y: int) -> Point { Point <- (x: x, y: y) }
+    fn sum(&self) -> int { self.x + self.y }
+}
+
+fn square(n: int) -> int { n * n }
+fn twice(f: fn(int) -> int, n: int) -> int { f(f(n)) }
+fn id<T>(x: T) -> T { x }
+fn apply<T, U>(f: fn(T) -> U, x: T) -> U { f(x) }
+fn greet(name: BStr) { println("hi {}", name); }
+fn pick(big: bool) -> fn(int) -> int { if big { square } else { id } }
+
+fn main() {
+    let f = square;
+    println("{}", f(5)); //= 25
+    // Copying a function value leaves both usable.
+    let copy = f;
+    println("{} {}", f(2), copy(3)); //= 4 9
+    println("{}", twice(square, 3)); //= 81
+    let g: fn(int) -> int = id;
+    println("{}", g(7)); //= 7
+    println("{}", apply(square, 4)); //= 16
+    let make = Point::new;
+    let p = make(1, 2);
+    let total = Point::sum;
+    println("{}", total(&p)); //= 3
+    let hello = greet;
+    hello("ann"); //= hi ann
+    println("{}", 6 |> f); //= 36
+    println("{}", pick(true)(9)); //= 81
+    let fs = [square, id, square];
+    let mut acc = 2;
+    for h in fs {
+        acc = h(acc);
+    }
+    println("{}", acc); //= 16
+    let maybe: Option<fn(int) -> int> = Some(square);
+    match maybe {
+        Some(k) => println("{}", k(3)), //= 9
+        None => println("none"),
+    }
+}

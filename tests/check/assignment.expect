@@ -71,11 +71,19 @@ error[E0201]: cannot find `missing`
 13 |     missing = 1;
    |     ^^^^^^^ not defined here
 
-error[E0301]: functions as values are not supported yet
+error[E0216]: cannot assign to the function `main`
   --> assignment.cblr:14:5
    |
 14 |     main = 1;
-   |     ^^^^ cannot be compiled yet
+   |     ^^^^ functions cannot change
+   |
+   = help: store it in a variable that can, as in `let mut f = main;`
+
+error[E0214]: expected `fn()`, found `i64`
+  --> assignment.cblr:14:12
+   |
+14 |     main = 1;
+   |            ^ this is `i64`
 
 error[E0201]: cannot find `a`
   --> assignment.cblr:15:5
@@ -101,4 +109,4 @@ error[E0201]: cannot find `r`
 18 |     *r = 1;
    |      ^ not defined here
 
-14 errors in assignment.cblr
+15 errors in assignment.cblr

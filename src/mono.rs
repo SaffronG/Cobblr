@@ -228,6 +228,19 @@ impl Mono<'_> {
                     self.expr(value, args);
                 }
             }
+            ExprKind::FnRef(id, type_args) => {
+                let type_args: Vec<Type> = std::mem::take(type_args)
+                    .iter()
+                    .map(|t| t.substitute(args))
+                    .collect();
+                *id = FnId(self.instance(id.0, type_args, &e.span));
+            }
+            ExprKind::CallValue(callee, values) => {
+                self.expr(callee, args);
+                for value in values {
+                    self.expr(value, args);
+                }
+            }
             ExprKind::Tuple(items) | ExprKind::Struct(items) | ExprKind::Variant(_, items) => {
                 for item in items {
                     self.expr(item, args);
@@ -267,6 +280,7 @@ fn depth(ty: &Type) -> usize {
             1 + items.iter().map(depth).max().unwrap_or(0)
         }
         Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => 1 + depth(inner),
+        Type::Fn(params, ret) => 1 + params.iter().map(depth).max().unwrap_or(0).max(depth(ret)),
         _ => 0,
     }
 }

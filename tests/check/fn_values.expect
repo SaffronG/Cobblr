@@ -1,0 +1,60 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0212]: cannot print `fn(i64) -> i64`
+ --> fn_values.cblr:5:19
+  |
+5 |     println("{}", f);
+  |                   ^ a function cannot be shown as text
+
+error[E0212]: cannot join `fn(i64) -> i64` to text
+ --> fn_values.cblr:6:20
+  |
+6 |     let s = "x" ++ f;
+  |                    ^ a function cannot be shown as text
+
+error[E0206]: this function takes 1 argument, but 2 were given
+ --> fn_values.cblr:7:5
+  |
+7 |     f(1, 2);
+  |     ^^^^^^^ in this call
+  |     - this is `fn(i64) -> i64`
+
+error[E0205]: `n` is not a function
+ --> fn_values.cblr:9:5
+  |
+9 |     n(1);
+  |     ^ this is `i64`
+
+error[E0234]: cannot tell what `T` is in `id`
+  --> fn_values.cblr:10:13
+   |
+10 |     let g = id;
+   |             ^^ nothing here says
+   |
+   = help: give the value a type, as in `let f: fn(i64) -> i64 = id;`
+
+error[E0214]: expected `fn(bool) -> i64`, found `fn(i64) -> i64`
+  --> fn_values.cblr:11:30
+   |
+11 |     let h: fn(bool) -> int = square;
+   |                              ^^^^^^ this is `fn(i64) -> i64`
+
+error[E0205]: `print` cannot be used as a value
+  --> fn_values.cblr:12:13
+   |
+12 |     let p = print;
+   |             ^^^^^ only called
+   |
+   = help: wrap it in a closure, as in `|s: BStr| print("{}", s) end`
+
+error[E0224]: cannot compare `fn(i64) -> i64` with `==`
+  --> fn_values.cblr:13:5
+   |
+13 |     f == f;
+   |     ^ this is `fn(i64) -> i64`
+   |
+   = note: functions cannot be compared
+
+8 errors in fn_values.cblr

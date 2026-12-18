@@ -1,0 +1,15 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0232]: cannot change `s` while it is borrowed
+ --> fn_value_borrows.cblr:8:5
+  |
+7 |     let v = f(&s);
+  |               -- `s` is borrowed here
+8 |     s.push_str("d");
+  |     ^ here
+9 |     println("{}", v);
+  |                   - and the borrow is used later here
+
+1 error in fn_value_borrows.cblr

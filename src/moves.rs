@@ -237,6 +237,12 @@ impl Moves<'_> {
                 args.iter().for_each(|a| self.expr(a, true))
             }
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
+            ExprKind::FnRef(..) => {}
+            // The function is only looked at to call it.
+            ExprKind::CallValue(callee, args) => {
+                self.expr(callee, false);
+                args.iter().for_each(|a| self.expr(a, true));
+            }
             // A field of something that is not a variable: a temporary, or what a
             // reference points to, which only a non-`Copy` field takes from.
             ExprKind::Field(base, _) => self.expr(base, consume && !self.types.is_copy_where(&e.ty, self.bounds)),

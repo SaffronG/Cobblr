@@ -462,6 +462,28 @@ void cobblr_vec_remove(Vec *v, int64_t index, int64_t size, void *out, const cha
     v->len--;
 }
 
+// A closure's environment: how many copies of the function value share
+// it, how to drop what it captured, and then the captured variables.
+// A named function's value has none: a null pointer.
+typedef struct {
+    int64_t count;
+    void (*drop)(void *env);
+} Env;
+
+void cobblr_env_retain(Env *env) {
+    if (env) {
+        env->count++;
+    }
+}
+
+// The last copy dropped drops what was captured, and frees the memory.
+void cobblr_env_release(Env *env) {
+    if (env && --env->count == 0) {
+        env->drop(env);
+        cobblr_free(env);
+    }
+}
+
 // Reverse `len` items of `size` bytes, in place.
 void cobblr_reverse(void *items, int64_t len, int64_t size) {
     char *low = items;

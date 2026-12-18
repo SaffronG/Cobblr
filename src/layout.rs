@@ -42,6 +42,8 @@ impl<'a> Layout<'a> {
             Type::Char => "i32".to_string(),
             Type::String | Type::Vec(_) => "{ ptr, i64, i64 }".to_string(),
             Type::BStr => "{ ptr, i64 }".to_string(),
+            // The code, and the environment, which is null for a named function.
+            Type::Fn(..) => "{ ptr, ptr }".to_string(),
             Type::Unit => "{}".to_string(),
             // Its only value is poison, which any type has.
             Type::Never => "i64".to_string(),
@@ -90,7 +92,7 @@ impl<'a> Layout<'a> {
             Type::Int64 | Type::Float64 | Type::Never | Type::Ref(..) => (8, 8),
             Type::Unit => (0, 1),
             Type::String | Type::Vec(_) => (24, 8),
-            Type::BStr | Type::Slice(..) => (16, 8),
+            Type::BStr | Type::Slice(..) | Type::Fn(..) => (16, 8),
             Type::Tuple(_) | Type::Struct(..) => self.struct_size(&self.types.fields(ty)),
             Type::Enum(named, args) => (round_up(8 + self.payload_size(named, args), 8), 8),
             Type::Param(_) | Type::Error => unreachable!(),

@@ -63,6 +63,8 @@ declare void @cobblr_vec_free(ptr)
 declare ptr @cobblr_vec_insert(ptr, i64, i64, ptr, i32, i32)
 declare void @cobblr_vec_remove(ptr, i64, i64, ptr, ptr, i32, i32)
 declare void @cobblr_reverse(ptr, i64, i64)
+declare void @cobblr_env_retain(ptr)
+declare void @cobblr_env_release(ptr)
 declare void @cobblr_check_split(i64, i64, ptr, i32, i32)
 declare void @cobblr_exit()
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
@@ -78,6 +80,7 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
         interned: HashMap::new(),
         helpers: String::new(),
         helper_names: HashMap::new(),
+        thunks: std::collections::HashSet::new(),
         f: FnState::new(Type::Unit),
     };
     let mut functions = String::new();
@@ -122,6 +125,8 @@ struct Codegen<'a> {
     /// by kind and type.
     helpers: String,
     helper_names: HashMap<String, String>,
+    /// The functions whose thunks have been made: see `thunk`.
+    thunks: std::collections::HashSet<usize>,
     /// The function being emitted.
     f: FnState,
 }
@@ -244,6 +249,42 @@ impl<'a> Codegen<'a> {
 
     fn needs_drop(&self, ty: &Type) -> bool {
         self.program.types.needs_drop(ty)
+    }
+
+    /// Whether copies of a value share what it owns, counting them: a
+    /// `Copy` type that needs dropping, which holds a function value.
+    fn shares(&self, ty: &Type) -> bool {
+        self.program.types.is_copy(ty) && self.needs_drop(ty)
+    }
+
+    /// The thunk of a named function, made the first time it is needed: it
+    /// takes an environment first, as a closure's code does, and ignores it.
+    fn thunk(&mut self, id: usize) -> String {
+        let function = &self.program.functions[id];
+        let name = format!("@\"cobblr.thunk.{}\"", function.name);
+        if !self.thunks.insert(id) {
+            return name;
+        }
+        let ret = self.ty(&function.ret);
+        let mut params = vec!["ptr %env".to_string()];
+        let mut args = Vec::new();
+        for (i, (_, ty)) in function.params.iter().enumerate() {
+            if ty.is_value() {
+                params.push(format!("{} %a{i}", self.ty(ty)));
+                args.push(format!("{} %a{i}", self.ty(ty)));
+            }
+        }
+        let call = format!("call {ret} {}({})", symbol(function), args.join(", "));
+        let body = if function.ret == Type::Unit {
+            format!("  {call}\n  ret void\n")
+        } else {
+            format!("  %r = {call}\n  ret {ret} %r\n")
+        };
+        self.helpers += &format!(
+            "define internal {ret} {name}({}) {{\nentry:\n{body}}}\n\n",
+            params.join(", ")
+        );
+        name
     }
 
     /// Emit a block and return its value, as for `expr`. Its variables are
@@ -815,7 +856,8 @@ impl<'a> Codegen<'a> {
     fn binds_moved(&self, pattern: &Pattern, ty: &Type) -> bool {
         let types = &self.program.types;
         match pattern {
-            Pattern::Bind(_) => !types.is_copy(ty),
+            // A shared value is copied out with its count, as if taken.
+            Pattern::Bind(_) => !types.is_copy(ty) || self.needs_drop(ty),
             Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => false,
             Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
             Pattern::Tuple(items) => {
@@ -1039,11 +1081,16 @@ impl<'a> Codegen<'a> {
 
     /// Emit an expression whose value is taken, and return its LLVM value,
     /// which is empty for unit and poison if it is never reached. Taking a
-    /// place that owns memory moves out of it.
+    /// place that owns memory moves out of it, unless it is `Copy`, which a
+    /// type that needs dropping only is by sharing, as a function value
+    /// does: then the copy is counted.
     fn expr(&mut self, expr: &Expr) -> String {
         let value = self.expr_value(expr);
         if expr.ty == Type::Never {
             return POISON.to_string();
+        }
+        if kind(expr) != Kind::Owned && self.shares(&expr.ty) {
+            return self.clone_value(&expr.ty, &value);
         }
         if kind(expr) == Kind::Place && self.needs_drop(&expr.ty) {
             let address = self.address(expr);
@@ -1174,6 +1221,40 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 let call = format!("call {} {}({})", ty, symbol(callee), values.join(", "));
+                if expr.ty == Type::Unit {
+                    self.line(&call);
+                    String::new()
+                } else {
+                    self.assign(&call)
+                }
+            }
+            // A named function's value: a thunk that takes an environment it
+            // ignores, so that it is called as closures are, and none.
+            ExprKind::FnRef(id, _) => {
+                let thunk = self.thunk(id.0);
+                format!("{{ ptr {thunk}, ptr null }}")
+            }
+            // The code is called with the environment first.
+            ExprKind::CallValue(callee, args) => {
+                let Type::Fn(params, _) = &callee.ty else {
+                    unreachable!("the type checker only calls functions")
+                };
+                let params = params.clone();
+                let function = self.read(callee);
+                let mut values = vec![String::new()];
+                for (arg, param_ty) in args.iter().zip(&params) {
+                    let value = self.expr(arg);
+                    if param_ty.is_value() {
+                        values.push(format!("{} {}", self.ty(param_ty), value));
+                    }
+                }
+                if function == POISON {
+                    return POISON.to_string();
+                }
+                let code = self.assign(&format!("extractvalue {{ ptr, ptr }} {function}, 0"));
+                let env = self.assign(&format!("extractvalue {{ ptr, ptr }} {function}, 1"));
+                values[0] = format!("ptr {env}");
+                let call = format!("call {} {code}({})", ty, values.join(", "));
                 if expr.ty == Type::Unit {
                     self.line(&call);
                     String::new()
@@ -1867,6 +1948,14 @@ impl<'a> Codegen<'a> {
             self.line(&format!("call void @cobblr_string_drop(ptr {address})"));
             return;
         }
+        // One copy fewer shares the environment.
+        if let Type::Fn(..) = ty {
+            let env_address = self.assign(&format!("getelementptr inbounds {{ ptr, ptr }}, ptr {address}, i32 0, i32 1"));
+            let env = self.assign(&format!("load ptr, ptr {env_address}"));
+            self.line(&format!("call void @cobblr_env_release(ptr {env})"));
+            self.zero(ty, address);
+            return;
+        }
         let helper = self.helper("drop", ty);
         self.line(&format!("call void {helper}(ptr {address})"));
     }
@@ -1930,6 +2019,12 @@ impl<'a> Codegen<'a> {
     fn clone_helper(&mut self, name: &str, ty: &Type) -> String {
         let llvm = self.ty(ty);
         let result = match ty {
+            // One copy more shares the environment.
+            Type::Fn(..) => {
+                let env = self.assign(&format!("extractvalue {llvm} %v, 1"));
+                self.line(&format!("call void @cobblr_env_retain(ptr {env})"));
+                "%v".to_string()
+            }
             Type::String => {
                 let (text, len) = self.text_parts(ty, "%v");
                 let slot = self.slot(ty);
@@ -2021,6 +2116,7 @@ impl<'a> Codegen<'a> {
     /// Write a value. Text inside a tuple, struct or enum is `quoted`.
     fn write_value(&mut self, ty: &Type, value: &str, out: &str, quoted: bool) {
         match ty {
+            Type::Fn(..) => unreachable!("the type checker rejects showing a function"),
             Type::Int32 => {
                 let value = self.assign(&format!("sext i32 {value} to i64"));
                 self.line(&format!("call void @cobblr_write_int(ptr {out}, i64 {value})"));
