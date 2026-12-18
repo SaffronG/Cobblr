@@ -28,4 +28,4 @@ writing the code, before any commit had it.
 | 2026-12-05 22:42 | [A method call on a slice was rejected as an index](2026-12-05T2242-method-on-a-slice-was-rejected.md) | medium, caught before release |
 | 2026-12-05 22:42 | [The error for `s.push_str(&s)` blamed a call](2026-12-05T2242-push-str-error-blamed-a-call.md) | low |
 | 2026-12-05 23:30 | [A global with an error made the globals using it report errors too](2026-12-05T2330-global-errors-cascaded.md) | low, caught before release |
-| 2026-12-17 20:00 | [A `&mut` reference could be copied, so memory could be used after it was freed](2026-12-17T2000-mut-references-could-be-copied.md) | high |
+| 2026-12-17 19:59 | [A `&mut` reference could be copied, so memory could be used after it was freed](2026-12-17T1959-mut-references-could-be-copied.md) | high |
