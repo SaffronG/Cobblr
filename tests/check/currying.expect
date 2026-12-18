@@ -1,0 +1,15 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0206]: `add` takes 1 argument, but 2 were given
+ --> currying.cblr:4:5
+  |
+1 | fn add(a: int)(b: int) -> int { a + b }
+  |    --- defined here
+4 |     add(1, 2);
+  |     ^^^^^^^^^ in this call
+  |
+  = help: `add` is curried: give its groups one at a time, as in `f(a)(b)`
+
+1 error in currying.cblr

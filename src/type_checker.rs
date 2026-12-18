@@ -62,6 +62,9 @@ struct FnDecl<'a> {
     type_params: Vec<TypeParam>,
     /// For a method, the type of its `impl`, which `Self` names.
     self_type: Option<Type>,
+    /// A curried function's second group of parameters: it returns a
+    /// closure taking them, whose body is the function's.
+    curried: Option<&'a [ast::Param]>,
 }
 
 #[derive(Clone)]
@@ -79,6 +82,8 @@ struct Signature {
     bounds: Vec<typed::Bounds>,
     /// How a method takes `self`, if it does: `self`, `&self` or `&mut self`.
     receiver: Option<ParamMode>,
+    /// Whether it is curried, taking its parameters in two groups.
+    curried: bool,
 }
 
 #[derive(Clone)]
@@ -313,13 +318,19 @@ impl TcEnv {
             self.unsupported("async functions", name.span.clone());
             return None;
         }
-        let [params] = groups.as_slice() else {
-            self.unsupported("curried functions", name.span.clone());
-            return None;
+        // `fn add(a: int)(b: int) -> int` takes `a`, and gives a function
+        // taking `b`.
+        let (params, curried) = match groups.as_slice() {
+            [params] => (params, None),
+            [params, second] => (params, Some(second.as_slice())),
+            _ => {
+                self.unsupported("more than two groups of parameters", name.span.clone());
+                return None;
+            }
         };
         // A method's own type parameters come after its `impl`'s.
         let outer = self.enter_generics(generics);
-        let decl = self.declare_fn_in_scope(name, params, ret, body, self_type);
+        let decl = self.declare_fn_in_scope(name, params, ret, body, self_type, curried);
         self.type_params = outer;
         Some(decl)
     }
@@ -331,6 +342,7 @@ impl TcEnv {
         ret: &'a Option<ast::TypeExpr>,
         body: &'a ast::Block,
         self_type: Option<&Type>,
+        curried: Option<&'a [ast::Param]>,
     ) -> FnDecl<'a> {
         let mut receiver = None;
         let mut param_types = Vec::new();
@@ -370,13 +382,17 @@ impl TcEnv {
             Some(ty) => format!("{}::{}", ty, name.kind),
             None => name.kind.clone(),
         };
+        let mut ret_ty = ret.as_ref().map_or(Type::Unit, |t| self.resolve_type(t));
+        if let Some(second) = curried {
+            let second: Vec<Type> = second.iter().map(|p| self.param_type(p)).collect();
+            ret_ty = Type::Fn(second, Box::new(ret_ty));
+        }
         let sig = Signature {
             name: name.clone(),
             full_name,
             params: param_types,
-            ret: ret.as_ref().map_or(Type::Unit, |t| {
-                self.resolve_type(t)
-            }),
+            ret: ret_ty,
+            curried: curried.is_some(),
             ret_span: ret.as_ref().map(|t| t.span.clone()),
             generics: self.type_params.iter().map(|(n, ..)| n.clone()).collect(),
             bounds: self.bounds(),
@@ -391,6 +407,7 @@ impl TcEnv {
             sig,
             type_params: self.type_params.clone(),
             self_type: self_type.cloned(),
+            curried,
         }
     }
 
@@ -1486,7 +1503,18 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
         params.push((id, ty.clone()));
     }
 
-    let body = check_body(env, decl);
+    let body = match decl.curried {
+        // The closure taking the second group, which owns the first.
+        Some(second) => {
+            let closure = check_closure(env, second, decl.body, true, Some(&decl.sig.ret), decl.body.span.clone());
+            typed::Block {
+                stmts: Vec::new(),
+                ty: closure.ty.clone(),
+                value: Some(closure),
+            }
+        }
+        None => check_body(env, decl),
+    };
     env.drop_scope();
     let self_by_ref = matches!(decl.sig.receiver, Some(ParamMode::Ref | ParamMode::MutRef));
     typed::Function {
@@ -3639,6 +3667,15 @@ fn path_expr(
     variant_expr(env, type_name, item, None, expected, span)
 }
 
+/// A struct's field by name: its index, and its type.
+fn field_index(env: &TcEnv, ty: &Type, name: &str) -> Option<(usize, Type)> {
+    let Type::Struct(named, _) = ty else {
+        return None;
+    };
+    let index = env.types.structs[named.id].fields.iter().position(|f| f.name == name)?;
+    Some((index, env.types.fields(ty)[index].clone()))
+}
+
 /// Whether a value of the type contains a function, which cannot be shown.
 fn contains_fn(env: &TcEnv, ty: &Type) -> bool {
     match ty {
@@ -4592,22 +4629,24 @@ fn call_fn(
     if given != sig.params.len() {
         // A method's receiver is not counted, as it is not written in the parentheses.
         let hidden = checked.len();
-        env.error(
-            Diagnostic::error(
-                "E0206",
-                format!(
-                    "`{}` takes {}, but {} given",
-                    sig.full_name,
-                    count(sig.params.len() - hidden, "argument"),
-                    match given - hidden {
-                        1 => "1 was".to_string(),
-                        n => format!("{} were", n),
-                    }
-                ),
-            )
-            .primary(span.clone(), "in this call")
-            .secondary(sig.name.span, "defined here"),
-        );
+        let mut error = Diagnostic::error(
+            "E0206",
+            format!(
+                "`{}` takes {}, but {} given",
+                sig.full_name,
+                count(sig.params.len() - hidden, "argument"),
+                match given - hidden {
+                    1 => "1 was".to_string(),
+                    n => format!("{} were", n),
+                }
+            ),
+        )
+        .primary(span.clone(), "in this call")
+        .secondary(sig.name.span.clone(), "defined here");
+        if sig.curried {
+            error = error.help(format!("`{}` is curried: give its groups one at a time, as in `f(a)(b)`", sig.name.kind));
+        }
+        env.error(error);
         args.iter().for_each(|a| {
             infer_expr(env, a);
         });
@@ -5023,6 +5062,16 @@ fn infer_method_call(
             );
             return give_up(env, span);
         }
+        // A field holding a function, with no method of its name, is called.
+        Method::Missing if field_index(env, &target_ty, &method.kind).is_some_and(|(_, t)| matches!(t, Type::Fn(..))) => {
+            let (index, ty) = field_index(env, &target_ty, &method.kind).expect("checked above");
+            let field = typed::Expr {
+                kind: typed::ExprKind::Field(Box::new(deref_all(value)), index),
+                ty,
+                span: receiver.span.start..method.span.end,
+            };
+            return call_value(env, field, args, span);
+        }
         Method::Missing => {
             let mut error = Diagnostic::error("E0222", format!("`{}` has no method `{}`", target_ty, method.kind))
                 .primary(method.span.clone(), "not found");
@@ -5384,6 +5433,21 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
             span,
         };
     }
+    // `x |> add(3)`, where `add(3)` already has all its arguments and gives
+    // a function, as a curried function does: that function is called.
+    if let ExprKind::Call(callee, args) = &target.kind {
+        if let ExprKind::Identifier(name) = &callee.kind {
+            let named = env.lookup(name).is_none().then(|| env.functions.get(name).copied().flatten()).flatten();
+            if let Some(id) = named {
+                let sig = &env.signatures[id.0];
+                if sig.params.len() == args.len() && matches!(sig.ret, Type::Fn(..)) {
+                    let function = infer_call(env, callee, args, None, target.span.clone());
+                    let call = call_value(env, function, std::slice::from_ref(value), span);
+                    return evaluate_last_first(env, call);
+                }
+            }
+        }
+    }
     let (callee, mut args) = match &target.kind {
         ExprKind::Call(callee, args) => ((**callee).clone(), args.clone()),
         ExprKind::Identifier(_) => (target.clone(), vec![]),
@@ -5408,7 +5472,8 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
 /// arguments: move it into a `let` around the call.
 fn evaluate_last_first(env: &mut TcEnv, mut call: typed::Expr) -> typed::Expr {
     let last = match &mut call.kind {
-        typed::ExprKind::Call(_, _, args) | typed::ExprKind::CallValue(_, args) if args.len() > 1 => args.last_mut(),
+        typed::ExprKind::Call(_, _, args) if args.len() > 1 => args.last_mut(),
+        typed::ExprKind::CallValue(_, args) if !args.is_empty() => args.last_mut(),
         typed::ExprKind::Print(parts) => parts
             .iter_mut()
             .filter_map(|p| match p {
