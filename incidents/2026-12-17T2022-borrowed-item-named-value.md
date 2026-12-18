@@ -1,7 +1,7 @@
 # Borrow errors called a borrowed item `value`
 
 - **Found:** 2026-12-17, while adding `&mut` slices (Phase 4e)
-- **Fixed in:** Phase 4e (2026-12-17 20:21)
+- **Fixed in:** `1275b28` (2026-12-17 20:22)
 - **Area:** borrow checker messages (`src/borrows.rs`)
 - **Severity:** low; present since Phase 4b
 

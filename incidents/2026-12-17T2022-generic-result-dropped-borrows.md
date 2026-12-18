@@ -1,7 +1,7 @@
 # A generic method's result did not keep its argument borrowed
 
 - **Found:** 2026-12-17, while testing borrow flows (Phase 4e)
-- **Fixed in:** Phase 4e (2026-12-17 20:21)
+- **Fixed in:** `1275b28` (2026-12-17 20:22)
 - **Area:** elision rules (`Types::returned_borrows` in `src/typed.rs`)
 - **Severity:** high (a program the compiler accepted read freed memory);
   found in the Phase 4d code

@@ -1,7 +1,7 @@
 # Borrowing a returned reference forgot what it borrowed
 
 - **Found:** 2026-12-17, while adding `&mut` slices (Phase 4e)
-- **Fixed in:** Phase 4e (2026-12-17 20:21)
+- **Fixed in:** `1275b28` (2026-12-17 20:22)
 - **Area:** borrow checker (`src/borrows.rs`)
 - **Severity:** high (a program the compiler accepted read freed memory);
   present since Phase 4d, when functions could return references

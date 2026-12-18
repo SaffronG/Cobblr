@@ -1,7 +1,7 @@
 # A `&mut` variable could not be passed to a generic `&mut Vec<T>`
 
 - **Found:** 2026-12-17, while testing borrow flows (Phase 4e)
-- **Fixed in:** Phase 4e (2026-12-17 20:21)
+- **Fixed in:** `1275b28` (2026-12-17 20:22)
 - **Area:** type checker (`Solver` in `src/type_checker.rs`)
 - **Severity:** medium (valid programs were rejected); present since Phase 4b
 
