@@ -1,0 +1,21 @@
+exit: 0
+--- stdout
+Ann Lee A 30
+[hello]
+[single]
+hello big world
+hello 2
+hello big world hi
+10 20
+Some(10)
+["hello big world", "hi", "literal"]
+Some("Bo") Some("Cy")
+None
+22 11
+9
+[9, 2] 2 2 true
+Some(9) [9]
+true
+4
+--- stderr
+

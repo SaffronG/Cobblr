@@ -45,7 +45,7 @@ error[E0212]: cannot index `i64`
 12 |     let not_vec = n[0];
    |                   ^ this is `i64`
    |
-   = note: only a `Vec` can be indexed
+   = note: only a `Vec` or a slice can be indexed
 
 error[E0216]: cannot borrow `v` as mutable
   --> vecs.cblr:13:5
@@ -79,15 +79,6 @@ error[E0224]: cannot compare `Plain` with `==`
    |
    = note: its items must be comparable
 
-error[E0231]: `first` copies the item, but `String` is not `Copy`
-  --> vecs.cblr:20:23
-   |
-20 |     let first = words.first();
-   |                       ^^^^^ would copy the item
-   |
-   = note: a reference cannot be kept in an `Option` yet
-   = help: borrow the item with `&v[0]`, or copy it with `v[0].clone()`
-
 error[E0224]: cannot compare `Vec<i64>` with `<`
   --> vecs.cblr:21:19
    |
@@ -108,27 +99,13 @@ error[E0212]: cannot convert `char` to `f64`
 23 |     let as_float = 'a' as f64;
    |                    ^^^^^^^^^^ only numbers can be converted
 
-error[E0301]: slices of a `Vec` are not supported yet
-  --> vecs.cblr:24:21
-   |
-24 |     let slice_vec = v[0..1];
-   |                     ^^^^^^^ cannot be compiled yet
-
-error[E0230]: a `Vec` cannot hold a reference yet
-  --> vecs.cblr:25:15
-   |
-25 |     let refs: Vec<&int> = [];
-   |               ^^^^^^^^^ this is `Vec<&i64>`
-   |
-   = note: for now, references can only be parameters and local variables
-
 error[E0212]: cannot loop over `i64`
   --> vecs.cblr:26:14
    |
 26 |     for x in 5 {}
    |              ^ this is `i64`
    |
-   = note: a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`
+   = note: a `for` loop goes through a range, a `Vec`, a slice, or text's `chars()` or `bytes()`
 
 error[E0212]: cannot loop over `BStr`
   --> vecs.cblr:27:14
@@ -136,7 +113,7 @@ error[E0212]: cannot loop over `BStr`
 27 |     for c in "text" {}
    |              ^^^^^^ this is `BStr`
    |
-   = note: a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`
+   = note: a `for` loop goes through a range, a `Vec`, a slice, or text's `chars()` or `bytes()`
    = help: write `for c in s.chars()`
 
 error[E0301]: `chars()` can only be used in a `for` loop, for now
@@ -147,4 +124,4 @@ error[E0301]: `chars()` can only be used in a `for` loop, for now
    |
    = help: write `for c in s.chars() { ... }`
 
-19 errors in vecs.cblr
+16 errors in vecs.cblr

@@ -121,7 +121,7 @@ error[E0212]: cannot loop over `i64`
 30 |     for i in 5 { i; }
    |              ^ this is `i64`
    |
-   = note: a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`
+   = note: a `for` loop goes through a range, a `Vec`, a slice, or text's `chars()` or `bytes()`
 
 error[E0301]: tuples are not supported yet
   --> control_flow.cblr:31:9

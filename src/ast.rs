@@ -377,6 +377,7 @@ pub enum TypeKind {
     MutableReference(Box<TypeExpr>),
     Reference(Box<TypeExpr>),
     Tuple(Vec<TypeExpr>), // an empty tuple is the unit type
+    Slice(Box<TypeExpr>), // `[T]`, written behind a reference: `&[T]`
     Function(Vec<TypeExpr>, Option<Box<TypeExpr>>),
 }
 

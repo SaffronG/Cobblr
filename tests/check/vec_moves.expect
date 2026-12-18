@@ -2,13 +2,13 @@ exit: 1
 --- stdout
 
 --- stderr
-error[E0231]: cannot move out of a `Vec` by index
+error[E0231]: cannot move an item out by index
  --> vec_moves.cblr:3:17
   |
 3 |     let taken = words[0];
   |                 ^^^^^^^^ this `String` is not `Copy`
   |
-  = note: taking it would leave a hole in the `Vec`
+  = note: taking it would leave a hole
   = help: borrow it with `&v[i]`, copy it with `.clone()`, or take it out with `v.remove(i)`
 
 error[E0228]: `words` was moved

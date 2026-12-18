@@ -150,7 +150,7 @@ impl Moves<'_> {
                         self.expr(e, true);
                         e.span.clone()
                     }
-                    ForSource::ItemRefs(e, _) | ForSource::Chars(e) | ForSource::Bytes(e) => {
+                    ForSource::ItemRefs(e, _) | ForSource::SliceItems(e) | ForSource::Chars(e) | ForSource::Bytes(e) => {
                         self.expr(e, false);
                         e.span.clone()
                     }
@@ -413,6 +413,8 @@ impl Moves<'_> {
                 "to copy it instead, add `#derive(Copy)` before `{}`'s declaration",
                 named.name
             ));
+        } else if let Type::Ref(_, true) = moved_ty {
+            error = error.help(format!("to lend it instead, write `&mut *{}`", earlier.name));
         } else if matches!(moved_ty, Type::String | Type::Vec(_)) {
             error = error.help("to keep using it, pass a copy made with `.clone()`");
         }
@@ -424,9 +426,9 @@ impl Moves<'_> {
             return;
         }
         self.errors.push(
-            Diagnostic::error("E0231", "cannot move out of a `Vec` by index")
+            Diagnostic::error("E0231", "cannot move an item out by index")
                 .primary(e.span.clone(), format!("this `{}` is not `Copy`", e.ty))
-                .note("taking it would leave a hole in the `Vec`")
+                .note("taking it would leave a hole")
                 .help("borrow it with `&v[i]`, copy it with `.clone()`, or take it out with `v.remove(i)`"),
         );
     }

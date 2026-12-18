@@ -143,7 +143,11 @@ impl Mono<'_> {
                         self.expr(start, args);
                         self.expr(end, args);
                     }
-                    ForSource::Items(e) | ForSource::ItemRefs(e, _) | ForSource::Chars(e) | ForSource::Bytes(e) => {
+                    ForSource::Items(e)
+                    | ForSource::ItemRefs(e, _)
+                    | ForSource::SliceItems(e)
+                    | ForSource::Chars(e)
+                    | ForSource::Bytes(e) => {
                         self.expr(e, args)
                     }
                 }
@@ -262,7 +266,7 @@ fn depth(ty: &Type) -> usize {
         Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
             1 + items.iter().map(depth).max().unwrap_or(0)
         }
-        Type::Ref(inner, _) | Type::Vec(inner) => 1 + depth(inner),
+        Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner) => 1 + depth(inner),
         _ => 0,
     }
 }

@@ -1,0 +1,6 @@
+exit: 101
+--- stdout
+[2, 3]
+--- stderr
+panic: range 2..5 is out of bounds for length 3
+ --> panic_range.cblr:4:19

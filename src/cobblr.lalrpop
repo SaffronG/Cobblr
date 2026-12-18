@@ -434,6 +434,7 @@ OtherType: TypeKind = {
     "&" "mut" <t:TypeExpr> => TypeKind::MutableReference(Box::new(t)),
     "fn" "(" <params:Comma<TypeExpr>> ")" <ret:ReturnType?> =>
         TypeKind::Function(params, ret.map(Box::new)),
+    "[" <t:TypeExpr> "]" => TypeKind::Slice(Box::new(t)),
     "(" ")" => TypeKind::Tuple(vec![]),
     "(" <t:TypeExpr> ")" => t.kind,
     "(" <t:TypeExpr> "," <ts:Comma<TypeExpr>> ")" => {

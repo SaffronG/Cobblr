@@ -1,0 +1,117 @@
+// Borrows that are stored and returned (Phase 4d): elision rules, references
+// in structs, tuples, Options and Vecs, and slices.
+
+struct Person { name: String, age: int }
+
+// A view kept in a struct: it can only live while the String does.
+struct Tag { label: BStr, weight: int }
+
+struct Pair { first: &int, second: &int }
+
+impl Person {
+    // `&self`: the result borrows from `self`.
+    fn name(&self) -> BStr {
+        &self.name
+    }
+
+    fn initial(&self) -> BStr {
+        self.name[0..1]
+    }
+}
+
+// One borrowed parameter: the result borrows from it.
+fn first_word(text: BStr) -> BStr {
+    let mut stop = 0;
+    for b in text.bytes() {
+        if b == 32 {
+            return text[0..stop];
+        }
+        stop += 1;
+    }
+    text
+}
+
+// Several: the result may borrow from any of them.
+fn longest(a: BStr, b: BStr) -> BStr {
+    if a.len() >= b.len() { a } else { b }
+}
+
+fn largest(items: &[int]) -> &int {
+    let mut best = &items[0];
+    for item in items {
+        if *item > *best {
+            best = item;
+        }
+    }
+    best
+}
+
+fn sum(items: &[int]) -> int {
+    let mut total = 0;
+    for item in items {
+        total += *item;
+    }
+    total
+}
+
+fn pick(pair: Pair, first: bool) -> &int {
+    if first { pair.first } else { pair.second }
+}
+
+fn bump(n: &mut int) {
+    *n += 1;
+}
+
+fn add_twice(n: &mut int) {
+    // A `&mut` is lent to each call, and usable again after.
+    bump(n);
+    bump(n);
+}
+
+fn main() {
+    let ann = Person <- (name: "Ann Lee".to_string(), age: 30);
+    println("{} {} {}", ann.name(), ann.initial(), ann.age); //= Ann Lee A 30
+
+    let sentence = "hello big world".to_string();
+    println("[{}]", first_word(&sentence)); //= [hello]
+    println("[{}]", first_word("single")); //= [single]
+    let other = "hi".to_string();
+    println("{}", longest(&sentence, &other)); //= hello big world
+
+    // Views and references inside structs, tuples, Options and Vecs.
+    let tag = Tag <- (label: first_word(&sentence), weight: 2);
+    println("{} {}", tag.label, tag.weight); //= hello 2
+    let (a, b) = (&sentence, &other);
+    println("{} {}", a, b); //= hello big world hi
+    let x = 10;
+    let y = 20;
+    let pair = Pair <- (first: &x, second: &y);
+    println("{} {}", *pick(pair, true), *pick(Pair <- (first: &x, second: &y), false)); //= 10 20
+    let maybe: Option<&int> = Some(&x);
+    println("{}", maybe); //= Some(10)
+    let words: Vec<BStr> = [&sentence, &other, "literal"];
+    println("{}", words); //= ["hello big world", "hi", "literal"]
+
+    // first() and last() lend the item.
+    let names = ["Bo".to_string(), "Cy".to_string()];
+    println("{} {}", names.first(), names.last()); //= Some("Bo") Some("Cy")
+    let empty: Vec<String> = [];
+    println("{}", empty.first()); //= None
+
+    // Slices: all of a Vec, or part of one.
+    let numbers = [4, 9, 2, 7];
+    println("{} {}", sum(&numbers), sum(numbers[1..3])); //= 22 11
+    println("{}", *largest(&numbers)); //= 9
+    let middle: &[int] = numbers[1..=2];
+    println("{} {} {} {}", middle, middle.len(), middle[1], middle.contains(9)); //= [9, 2] 2 2 true
+    println("{} {}", middle.first(), middle[0..1]); //= Some(9) [9]
+    println("{}", numbers[0..2] == numbers[0..2]); //= true
+
+    // Reborrowing a `&mut`.
+    let mut count = 0;
+    add_twice(&mut count);
+    let r = &mut count;
+    bump(r);
+    bump(r);
+    println("{}", count); //= 4
+}

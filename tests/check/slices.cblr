@@ -1,0 +1,12 @@
+fn mut_slice(s: &mut [int]) {}
+
+fn bare_slice(s: [int]) {}
+
+fn main() {
+    let v = [1, 2, 3];
+    let s: &[int] = &v;
+    s[0] = 5;
+    s.push(4);
+    let wrong: &[bool] = &v;
+    let text: &[int] = &"abc".to_string();
+}

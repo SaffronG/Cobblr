@@ -1,0 +1,67 @@
+struct Holder { r: &int }
+
+impl Holder {
+    fn other(&self, x: &int) -> &int {
+        x
+    }
+}
+
+fn local_ref() -> &int {
+    let n = 5;
+    &n
+}
+
+fn local_in_struct() -> Holder {
+    let n = 5;
+    Holder <- (r: &n)
+}
+
+fn temporary_view() -> BStr {
+    &("a".to_string() ++ "b")
+}
+
+fn store_through(target: &mut Vec<BStr>, text: BStr) {
+    target.push(text);
+}
+
+fn assign_through(target: &mut BStr, text: BStr) {
+    *target = text;
+}
+
+fn outlived() {
+    let mut keep: Vec<&int> = [];
+    if true {
+        let short = 1;
+        keep.push(&short);
+    }
+    println("{}", keep);
+}
+
+fn changed_while_held() {
+    let mut names = ["a".to_string()];
+    let first = names.first();
+    names.push("b".to_string());
+    println("{}", first);
+}
+
+fn slice_outlives_vec() {
+    let mut v = [1, 2, 3];
+    let s: &[int] = &v;
+    v.push(4);
+    println("{}", s);
+}
+
+// Fine: a literal outlives everything, and a borrow of a parameter that
+// is returned is the caller's to keep.
+fn fine_literal() -> BStr { "forever" }
+fn fine_param(v: &Vec<int>) -> &int { &v[0] }
+
+fn main() {
+    local_ref();
+    local_in_struct();
+    temporary_view();
+    outlived();
+    changed_while_held();
+    slice_outlives_vec();
+    fine_literal();
+}

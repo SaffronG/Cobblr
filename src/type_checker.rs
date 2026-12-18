@@ -372,8 +372,7 @@ impl TcEnv {
             full_name,
             params: param_types,
             ret: ret.as_ref().map_or(Type::Unit, |t| {
-                let ty = self.resolve_type(t);
-                self.no_stored_refs(ty, t.span.clone(), "a return type")
+                self.resolve_type(t)
             }),
             ret_span: ret.as_ref().map(|t| t.span.clone()),
             generics: self.type_params.iter().map(|(n, ..)| n.clone()).collect(),
@@ -654,8 +653,7 @@ impl TcEnv {
                 }
             }
             let ret = method.ret.as_ref().map_or(Type::Unit, |t| {
-                let ty = self.resolve_type(t);
-                self.no_stored_refs(ty, t.span.clone(), "a return type")
+                self.resolve_type(t)
             });
             self.types.traits[id].methods.push(typed::TraitMethodDef {
                 name: method.name.kind.clone(),
@@ -878,7 +876,6 @@ impl TcEnv {
                 continue;
             }
             let ty = self.resolve_type(&member.ty);
-            let ty = self.no_stored_refs(ty, member.ty.span.clone(), "a struct");
             self.types.structs[id].fields.push(typed::FieldDef {
                 name: member.name.kind.clone(),
                 ty,
@@ -902,8 +899,7 @@ impl TcEnv {
                 .iter()
                 .flatten()
                 .map(|t| {
-                    let field = self.resolve_type(t);
-                    self.no_stored_refs(field, t.span.clone(), "a variant")
+                    self.resolve_type(t)
                 })
                 .collect();
             self.types.enums[id].variants.push(typed::VariantDef {
@@ -1027,19 +1023,9 @@ impl TcEnv {
             self.error(error);
             return Type::Error;
         }
-        let ty = generic.substitute(&args);
-        self.no_stored_refs(ty, span, "a type argument")
+        generic.substitute(&args)
     }
 
-    /// The type, or an error if it holds a reference, which only parameters
-    /// and locals may for now.
-    fn no_stored_refs(&mut self, ty: Type, span: Span, place: &str) -> Type {
-        if no_stored_refs(self, &ty, span, place) {
-            ty
-        } else {
-            Type::Error
-        }
-    }
 
     fn param_type(&mut self, param: &ast::Param) -> Type {
         if param.mode != ParamMode::Value {
@@ -1076,8 +1062,7 @@ impl TcEnv {
             TypeKind::Bool => return Type::Bool,
             TypeKind::Tuple(items) if items.is_empty() => return Type::Unit,
             TypeKind::Tuple(items) => {
-                let tuple = Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect());
-                return self.no_stored_refs(tuple, ty.span.clone(), "a tuple");
+                return Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect());
             }
             TypeKind::Custom(name) if name == "Self" => {
                 return match self.self_type.clone() {
@@ -1128,8 +1113,7 @@ impl TcEnv {
                     Some(second) => Type::result(first, second),
                     None => Type::option(first),
                 };
-                let place = format!("an `{}`", name.kind);
-                return self.no_stored_refs(resolved, ty.span.clone(), &place);
+                return resolved;
             }
             TypeKind::Custom(name) if name == "Vec" => {
                 self.error(
@@ -1173,7 +1157,7 @@ impl TcEnv {
                     return Type::Error;
                 }
                 let item = self.resolve_type(&args[0]);
-                return self.no_stored_refs(Type::Vec(Box::new(item)), ty.span.clone(), "a `Vec`");
+                return Type::Vec(Box::new(item));
             }
             TypeKind::Generic(name, _) => {
                 let known = ["int", "i32", "i64", "f32", "f64", "bool", "char"].contains(&name.kind.as_str());
@@ -1189,15 +1173,22 @@ impl TcEnv {
             }
             TypeKind::Reference(inner) | TypeKind::MutableReference(inner) => {
                 let mutable = matches!(ty.kind, TypeKind::MutableReference(_));
-                let inner_ty = self.resolve_type(inner);
-                if inner_ty.contains_ref() {
-                    self.error(
-                        Diagnostic::error("E0230", "a reference cannot point to a reference yet")
-                            .primary(ty.span.clone(), "a reference to a reference"),
-                    );
-                    return Type::Error;
+                if let TypeKind::Slice(item) = &inner.kind {
+                    if mutable {
+                        self.unsupported("`&mut [T]` slices", ty.span.clone());
+                        return Type::Error;
+                    }
+                    return Type::Slice(Box::new(self.resolve_type(item)));
                 }
+                let inner_ty = self.resolve_type(inner);
                 return Type::Ref(Box::new(inner_ty), mutable);
+            }
+            TypeKind::Slice(_) => {
+                self.error(
+                    Diagnostic::error("E0203", "a slice is always borrowed")
+                        .primary(ty.span.clone(), "write `&[T]`"),
+                );
+                return Type::Error;
             }
             TypeKind::Function(..) => "function types",
         };
@@ -1496,8 +1487,10 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
 
     let body = check_body(env, decl);
     env.drop_scope();
+    let self_by_ref = matches!(decl.sig.receiver, Some(ParamMode::Ref | ParamMode::MutRef));
     typed::Function {
         name: decl.sig.full_name.clone(),
+        ret_borrows: env.types.returned_borrows(&decl.sig.params, &decl.sig.ret, self_by_ref),
         params,
         ret: decl.sig.ret.clone(),
         names: std::mem::take(&mut env.names),
@@ -1730,6 +1723,7 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
     let value = infer_expr(env, iter);
     match value.ty.clone() {
         Type::Vec(item) => Some((ForSource::Items(value), *item)),
+        Type::Slice(item) => Some((ForSource::SliceItems(value), Type::Ref(item, false))),
         Type::Ref(inner, mutable) => match *inner {
             Type::Vec(item) => Some((ForSource::ItemRefs(value, mutable), Type::Ref(item, mutable))),
             ty => {
@@ -1748,7 +1742,7 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
 fn cannot_loop(env: &mut TcEnv, ty: &Type, span: Span) {
     let mut error = Diagnostic::error("E0212", format!("cannot loop over `{}`", ty))
         .primary(span, format!("this is `{}`", ty))
-        .note("a `for` loop goes through a range, a `Vec`, or text's `chars()` or `bytes()`");
+        .note("a `for` loop goes through a range, a `Vec`, a slice, or text's `chars()` or `bytes()`");
     if ty.is_text() {
         error = error.help("write `for c in s.chars()`");
     }
@@ -1917,6 +1911,11 @@ fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span:
     let index = check_expr(env, index, &Type::Int64);
     let item = match place.ty.clone() {
         Type::Vec(item) => *item,
+        // A slice only lends its items, to read.
+        Type::Slice(item) => {
+            place.through = Some((false, base.span.clone()));
+            *item
+        }
         ty if ty.is_unknown() => return None,
         ty => {
             index_error(env, &ty, base.span.clone());
@@ -2011,14 +2010,6 @@ fn check_borrow(env: &mut TcEnv, inner: &ast::Expr, mutable: bool, expected: Opt
     if value.ty.is_unknown() {
         return base_or_error(value, span);
     }
-    if value.ty.contains_ref() {
-        env.error(
-            Diagnostic::error("E0230", "a reference cannot point to a reference yet")
-                .primary(span.clone(), "a reference to a reference")
-                .help("pass the reference itself"),
-        );
-        return error_expr(span);
-    }
     let ty = Type::Ref(Box::new(value.ty.clone()), mutable);
     typed::Expr {
         kind: typed::ExprKind::AddressOf(Box::new(value), mutable),
@@ -2069,6 +2060,48 @@ fn check_view(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
             );
             error_expr(value.span)
         }
+    }
+}
+
+/// `&v` where a `&[item]` is wanted: a slice of all of a `Vec`, or a slice
+/// as it is. References are looked through.
+fn check_slice_view(env: &mut TcEnv, inner: &ast::Expr, item: &Type, span: Span) -> typed::Expr {
+    let value = if is_place(inner) {
+        let Some(place) = check_place(env, inner) else {
+            return error_expr(span);
+        };
+        deref_all(place.expr)
+    } else {
+        deref_all(infer_expr(env, inner))
+    };
+    let wanted = Type::Slice(Box::new(item.clone()));
+    match &value.ty {
+        Type::Vec(found) if compatible(found, item) => typed::Expr { span, ..slice_of(value) },
+        Type::Slice(found) if compatible(found, item) => value,
+        ty if ty.is_unknown() => base_or_error(value, span),
+        ty => {
+            env.error(mismatch(&wanted, &Type::Ref(Box::new(ty.clone()), false), span.clone()));
+            error_expr(span)
+        }
+    }
+}
+
+/// A slice of all of a `Vec`, which borrows it.
+fn slice_of(vec: typed::Expr) -> typed::Expr {
+    let span = vec.span.clone();
+    let ty = Type::Slice(Box::new(vec_item(&vec.ty)));
+    typed::Expr {
+        kind: typed::ExprKind::View(Box::new(vec)),
+        ty,
+        span,
+    }
+}
+
+/// The item type of a `Vec` or slice.
+fn vec_item(ty: &Type) -> Type {
+    match ty {
+        Type::Vec(item) | Type::Slice(item) => (**item).clone(),
+        _ => Type::Error,
     }
 }
 
@@ -2126,9 +2159,6 @@ fn vec_literal(env: &mut TcEnv, items: &[ast::Expr], expected: Option<&Type>, sp
         }
     }
     let ty = Type::Vec(Box::new(item_ty));
-    if !no_stored_refs(env, &ty, span.clone(), "a `Vec`") {
-        return error_expr(span);
-    }
     typed::Expr {
         kind: typed::ExprKind::VecLit(values.into_iter().flatten().collect()),
         ty,
@@ -2151,7 +2181,7 @@ fn infer_index(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span)
     let value = deref_all(infer_expr(env, base));
     let index = check_expr(env, index, &Type::Int64);
     match value.ty.clone() {
-        Type::Vec(item) => typed::Expr {
+        Type::Vec(item) | Type::Slice(item) => typed::Expr {
             kind: typed::ExprKind::Index(Box::new(value), Box::new(index)),
             ty: *item,
             span,
@@ -2173,7 +2203,7 @@ fn index_error(env: &mut TcEnv, ty: &Type, span: Span) {
     } else {
         Diagnostic::error("E0212", format!("cannot index `{}`", ty))
             .primary(span, format!("this is `{}`", ty))
-            .note("only a `Vec` can be indexed")
+            .note("only a `Vec` or a slice can be indexed")
     };
     env.error(error);
 }
@@ -2205,9 +2235,13 @@ fn infer_slice(
             ty: Type::BStr,
             span,
         },
-        Type::Vec(_) => {
-            env.unsupported("slices of a `Vec`", span.clone());
-            error_expr(span)
+        Type::Vec(item) | Type::Slice(item) => {
+            let ty = Type::Slice(item.clone());
+            typed::Expr {
+                kind: typed::ExprKind::Slice(Box::new(text), Box::new(start), Box::new(end), inclusive),
+                ty,
+                span,
+            }
         }
         ty if ty.is_unknown() => base_or_error(text, span),
         ty => {
@@ -2251,16 +2285,16 @@ fn concat_parts(env: &mut TcEnv, expr: &ast::Expr, parts: &mut Vec<typed::Expr>)
     Some(text)
 }
 
-/// References may not yet be stored in fields, items or returns: the borrow
-/// checker only follows them within one function. Reports `ty` if it has one.
+/// A global lasts for the whole program, so it cannot hold a reference to
+/// anything that does not. Reports `ty` if it has one.
 fn no_stored_refs(env: &mut TcEnv, ty: &Type, span: Span, place: &str) -> bool {
     if !ty.contains_ref() {
         return true;
     }
     env.error(
-        Diagnostic::error("E0230", format!("{} cannot hold a reference yet", place))
+        Diagnostic::error("E0230", format!("{} cannot hold a reference", place))
             .primary(span, format!("this is `{}`", ty))
-            .note("for now, references can only be parameters and local variables"),
+            .note("a reference only lasts as long as what it borrows"),
     );
     false
 }
@@ -2403,6 +2437,10 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
     if let (ExprKind::Reference(inner), Type::BStr) = (&expr.kind, expected) {
         return check_view(env, inner, expr.span.clone());
     }
+    // `&v` where a slice is wanted is a slice of all of the `Vec`.
+    if let (ExprKind::Reference(inner), Type::Slice(item)) = (&expr.kind, expected) {
+        return check_slice_view(env, inner, item, expr.span.clone());
+    }
     // `let r: &i32 = &5;` makes the 5 an i32.
     if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Ref(pointee, _)) = (&expr.kind, expected) {
         let mutable = matches!(expr.kind, ExprKind::MutReference(_));
@@ -2476,6 +2514,15 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         },
         _ => infer_expr(env, expr),
     };
+    // A reference to a `Vec`, where a slice is wanted, is looked through.
+    if let (Type::Slice(_), Type::Ref(..)) = (expected, &found.ty) {
+        let target = deref_all(found.clone());
+        if let Type::Vec(_) = target.ty {
+            if compatible(&Type::Slice(Box::new(vec_item(&target.ty))), expected) {
+                return slice_of(target);
+            }
+        }
+    }
     // A reference to text, where text is wanted, is looked through.
     if *expected == Type::BStr && matches!(found.ty, Type::Ref(..)) {
         let target = deref_all(found.clone());
@@ -2655,9 +2702,6 @@ fn tuple_expr(
         None => items.iter().map(|e| infer_expr(env, e)).collect(),
     };
     let ty = Type::Tuple(items.iter().map(|e| e.ty.clone()).collect());
-    if !no_stored_refs(env, &ty, span.clone(), "a tuple") {
-        return error_expr(span);
-    }
     aggregate(typed::ExprKind::Tuple, items, ty, span)
 }
 
@@ -2788,9 +2832,6 @@ fn builtin_variant(
         _ if name == "Some" => {
             let value = infer_expr(env, payload.expect("`Some` has a value"));
             let ty = Type::option(value.ty.clone());
-            if !no_stored_refs(env, &ty, span.clone(), "an `Option`") {
-                return error_expr(span);
-            }
             variant_value(index, vec![value], ty, span)
         }
         _ => {
@@ -4091,6 +4132,7 @@ fn call_fn(
     if sig.generics.is_empty() {
         let rest = &sig.params[checked.len()..];
         checked.extend(args.iter().zip(rest).map(|(a, ty)| check_expr(env, a, ty)));
+        let checked = reborrow_args(checked, &sig.params);
         return typed::Expr {
             kind: typed::ExprKind::Call(id, Vec::new(), checked),
             ty: sig.ret,
@@ -4131,10 +4173,47 @@ fn call_fn(
         env.error(error);
         return error_expr(span);
     }
+    let checked = reborrow_args(checked, &sig.params);
     typed::Expr {
         kind: typed::ExprKind::Call(id, type_args.clone(), checked),
         ty: sig.ret.substitute(&type_args),
         span,
+    }
+}
+
+/// A `&mut` reference variable passed where a `&mut` parameter is declared
+/// is lent, as `&mut *r`, rather than moved: `r` can be used again once the
+/// call returns. Moving it would leave it unusable, as a `&mut` cannot be
+/// copied.
+fn reborrow_args(args: Vec<typed::Expr>, params: &[Type]) -> Vec<typed::Expr> {
+    args.into_iter()
+        .enumerate()
+        .map(|(i, arg)| match params.get(i) {
+            Some(Type::Ref(_, true)) if matches!(arg.ty, Type::Ref(_, true)) && is_typed_place(&arg) => {
+                let span = arg.span.clone();
+                let ty = arg.ty.clone();
+                let Type::Ref(pointee, _) = &ty else { unreachable!() };
+                let target = deref(arg, (**pointee).clone());
+                typed::Expr {
+                    kind: typed::ExprKind::AddressOf(Box::new(target), true),
+                    ty,
+                    span,
+                }
+            }
+            _ => arg,
+        })
+        .collect()
+}
+
+/// Whether a checked expression is a place: a variable, or a field, item or
+/// referent of one.
+fn is_typed_place(e: &typed::Expr) -> bool {
+    match &e.kind {
+        typed::ExprKind::Local(_) => true,
+        typed::ExprKind::Field(base, _) | typed::ExprKind::Index(base, _) | typed::ExprKind::Deref(base) => {
+            is_typed_place(base)
+        }
+        _ => false,
     }
 }
 
@@ -4489,6 +4568,7 @@ fn infer_method_call(
     }
     let mut values = vec![self_arg];
     values.extend(args.iter().zip(&params).map(|(a, t)| check_expr(env, a, t)));
+    let values = reborrow_args(values, &wanted.params);
     typed::Expr {
         kind: typed::ExprKind::TraitCall(trait_id, index, target_ty, values),
         ty: wanted.ret.substitute(&this),
@@ -4512,7 +4592,7 @@ fn builtin_method(
     span: Span,
 ) -> Option<typed::Expr> {
     let name = method.kind.as_str();
-    if let Type::Vec(item) = ty {
+    if let Type::Vec(item) | Type::Slice(item) = ty {
         if let Some(result) = vec_method(env, receiver, place, value, item, method, args, span.clone()) {
             return Some(result);
         }
@@ -4620,8 +4700,8 @@ fn vec_method(
         "remove" => (VecOp::Remove, vec![Type::Int64], item.clone()),
         "contains" => (VecOp::Contains, vec![item.clone()], Type::Bool),
         "clear" => (VecOp::Clear, vec![], Type::Unit),
-        "first" => (VecOp::First, vec![], Type::option(item.clone())),
-        "last" => (VecOp::Last, vec![], Type::option(item.clone())),
+        "first" => (VecOp::First, vec![], Type::option(Type::Ref(Box::new(item.clone()), false))),
+        "last" => (VecOp::Last, vec![], Type::option(Type::Ref(Box::new(item.clone()), false))),
         _ => return None,
     };
     let name = &method.kind;
@@ -4639,6 +4719,14 @@ fn vec_method(
         return Some(error_expr(span));
     }
     let value = deref_all(value.clone());
+    if op.changes() && matches!(value.ty, Type::Slice(_)) {
+        env.error(
+            Diagnostic::error("E0222", format!("a slice has no method `{}`", name))
+                .primary(method.span.clone(), "a slice cannot change its length")
+                .help("call it on the `Vec` itself"),
+        );
+        return Some(error_expr(span));
+    }
     if op.changes() {
         match (&value.kind, place) {
             (typed::ExprKind::Deref(r), _) if matches!(r.ty, Type::Ref(_, false)) => {
@@ -4678,15 +4766,7 @@ fn vec_method(
         );
         return Some(error_expr(span));
     }
-    if matches!(op, VecOp::First | VecOp::Last) && !env.is_copy(item) && !item.has_error() {
-        env.error(
-            Diagnostic::error("E0231", format!("`{}` copies the item, but `{}` is not `Copy`", name, item))
-                .primary(method.span.clone(), "would copy the item")
-                .note("a reference cannot be kept in an `Option` yet")
-                .help("borrow the item with `&v[0]`, or copy it with `v[0].clone()`"),
-        );
-        return Some(error_expr(span));
-    }
+
     Some(typed::Expr {
         kind: typed::ExprKind::VecOp(op, values),
         ty: ret,

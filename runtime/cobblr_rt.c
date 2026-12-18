@@ -461,3 +461,16 @@ void cobblr_vec_remove(Vec *v, int64_t index, int64_t size, void *out, const cha
     }
     v->len--;
 }
+
+// Check the range `start..end` of the items of a `Vec` or slice of `len`.
+// The pointer is unused, so that the call matches `cobblr_check_slice`.
+void cobblr_check_range(const void *items, int64_t len, int64_t start, int64_t end,
+                        const char *file, int32_t line, int32_t column) {
+    (void)items;
+    if (start < 0 || end < start || end > len) {
+        char message[160];
+        snprintf(message, sizeof message, "range %lld..%lld is out of bounds for length %lld",
+                 (long long)start, (long long)end, (long long)len);
+        cobblr_panic(message, file, line, column);
+    }
+}
