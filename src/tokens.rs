@@ -86,6 +86,8 @@ pub enum Token {
     Break,
     #[token("end")]
     End,
+    #[token("move")]
+    Move,
     #[token("continue")]
     Continue,
     #[token("return")]

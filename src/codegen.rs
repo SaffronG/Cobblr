@@ -30,7 +30,7 @@
 use crate::diagnostics::line_column;
 use crate::layout::Layout;
 use crate::typed::{
-    BinaryOp, Block, CompareOp, Expr, ExprKind, For, ForSource, Function, If, LocalId, Match, Pattern,
+    BinaryOp, Block, CaptureMode, Closure, CompareOp, Expr, ExprKind, For, ForSource, Function, If, LocalId, Match, Pattern,
     PrintPart, Program, Stmt, Type, VecOp, OPTION, RESULT,
 };
 use std::collections::HashMap;
@@ -63,6 +63,7 @@ declare void @cobblr_vec_free(ptr)
 declare ptr @cobblr_vec_insert(ptr, i64, i64, ptr, i32, i32)
 declare void @cobblr_vec_remove(ptr, i64, i64, ptr, ptr, i32, i32)
 declare void @cobblr_reverse(ptr, i64, i64)
+declare ptr @cobblr_alloc(i64)
 declare void @cobblr_env_retain(ptr)
 declare void @cobblr_env_release(ptr)
 declare void @cobblr_check_split(i64, i64, ptr, i32, i32)
@@ -81,6 +82,7 @@ pub fn emit(program: &Program, file_name: &str, source: &str) -> String {
         helpers: String::new(),
         helper_names: HashMap::new(),
         thunks: std::collections::HashSet::new(),
+        closures: 0,
         f: FnState::new(Type::Unit),
     };
     let mut functions = String::new();
@@ -127,6 +129,8 @@ struct Codegen<'a> {
     helper_names: HashMap<String, String>,
     /// The functions whose thunks have been made: see `thunk`.
     thunks: std::collections::HashSet<usize>,
+    /// How many closures have been emitted, to name the next.
+    closures: usize,
     /// The function being emitted.
     f: FnState,
 }
@@ -255,6 +259,108 @@ impl<'a> Codegen<'a> {
     /// `Copy` type that needs dropping, which holds a function value.
     fn shares(&self, ty: &Type) -> bool {
         self.program.types.is_copy(ty) && self.needs_drop(ty)
+    }
+
+    /// Make a closure: its code, and an environment holding what it
+    /// captures, which one copy shares so far. One that captures nothing
+    /// needs none.
+    fn closure(&mut self, c: &Closure) -> String {
+        let (code, drop) = self.closure_code(c);
+        if c.captures.is_empty() {
+            return format!("{{ ptr {code}, ptr null }}");
+        }
+        let env_ty = closure_env(c);
+        let llvm = self.layout.member(&env_ty);
+        let size = self.layout.item_size(&env_ty);
+        let env = self.assign(&format!("call ptr @cobblr_alloc(i64 {size})"));
+        let count = self.assign(&format!("getelementptr inbounds {llvm}, ptr {env}, i32 0, i32 0"));
+        self.line(&format!("store i64 1, ptr {count}"));
+        let drop_field = self.assign(&format!("getelementptr inbounds {llvm}, ptr {env}, i32 0, i32 1"));
+        self.line(&format!("store ptr {drop}, ptr {drop_field}"));
+        for (i, capture) in c.captures.iter().enumerate() {
+            let ty = capture.place.ty.clone();
+            let value = match capture.mode {
+                CaptureMode::Ref | CaptureMode::Mut if ty.is_value() => {
+                    format!("ptr {}", self.address(&capture.place))
+                }
+                CaptureMode::Value => {
+                    let value = self.expr(&capture.place);
+                    if !ty.is_value() {
+                        continue;
+                    }
+                    format!("{} {value}", self.layout.member(&ty))
+                }
+                _ => continue,
+            };
+            let field = self.assign(&format!("getelementptr inbounds {llvm}, ptr {env}, i32 0, i32 {}", i + 2));
+            self.line(&format!("store {value}, ptr {field}"));
+        }
+        let with_code = self.assign(&format!("insertvalue {{ ptr, ptr }} poison, ptr {code}, 0"));
+        self.assign(&format!("insertvalue {{ ptr, ptr }} {with_code}, ptr {env}, 1"))
+    }
+
+    /// Emit a closure's code, taking its environment first, and the function
+    /// that drops what the environment owns, and return their names. In the
+    /// body, what it borrowed is reached through the pointer in its
+    /// environment, and what it owns is in the environment itself.
+    fn closure_code(&mut self, c: &Closure) -> (String, String) {
+        let n = self.closures;
+        self.closures += 1;
+        let (code, drop) = (format!("@\"cobblr.closure.{n}\""), format!("@\"cobblr.closure.{n}.drop\""));
+        let llvm = self.layout.member(&closure_env(c));
+
+        let outer = std::mem::replace(&mut self.f, FnState::new(c.ret.clone()));
+        self.f.scopes.push(Vec::new());
+        let mut params = vec!["ptr %env".to_string()];
+        for (id, ty) in &c.params {
+            if !ty.is_value() {
+                self.f.locals.insert(*id, Storage::Value(String::new()));
+                continue;
+            }
+            let value = format!("%p{}", id.0);
+            params.push(format!("{} {}", self.ty(ty), value));
+            self.declare(*id, ty, false, value);
+        }
+        for (i, capture) in c.captures.iter().enumerate() {
+            if !capture.place.ty.is_value() {
+                self.f.locals.insert(capture.local, Storage::Value(String::new()));
+                continue;
+            }
+            let field = self.assign(&format!("getelementptr inbounds {llvm}, ptr %env, i32 0, i32 {}", i + 2));
+            let slot = match capture.mode {
+                CaptureMode::Value => field,
+                CaptureMode::Ref | CaptureMode::Mut => self.assign(&format!("load ptr, ptr {field}")),
+            };
+            self.f.locals.insert(capture.local, Storage::Slot(slot));
+        }
+        let value = self.block(&c.body);
+        self.drop_temps_from(0);
+        self.drop_scopes_from(0);
+        self.ret(&value);
+        let text = format!(
+            "define internal {} {code}({}) {{\nentry:\n{}{}}}\n\n",
+            self.ty(&c.ret),
+            params.join(", "),
+            self.f.allocas,
+            self.f.body
+        );
+
+        self.f = FnState::new(Type::Unit);
+        for (i, capture) in c.captures.iter().enumerate() {
+            if capture.mode == CaptureMode::Value && self.needs_drop(&capture.place.ty) {
+                let field = self.assign(&format!("getelementptr inbounds {llvm}, ptr %env, i32 0, i32 {}", i + 2));
+                self.drop_at(&capture.place.ty, &field);
+            }
+        }
+        self.line("ret void");
+        let drop_text = format!(
+            "define internal void {drop}(ptr %env) {{\nentry:\n{}{}}}\n\n",
+            self.f.allocas, self.f.body
+        );
+        self.f = outer;
+        self.helpers += &text;
+        self.helpers += &drop_text;
+        (code, drop)
     }
 
     /// The thunk of a named function, made the first time it is needed: it
@@ -858,7 +964,7 @@ impl<'a> Codegen<'a> {
         match pattern {
             // A shared value is copied out with its count, as if taken.
             Pattern::Bind(_) => !types.is_copy(ty) || self.needs_drop(ty),
-            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => false,
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Test(_) => false,
             Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
             Pattern::Tuple(items) => {
                 let fields = types.fields(ty);
@@ -938,6 +1044,32 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.assign(&format!("xor i1 {value}, true"))
                 };
+                self.continue_if(&matched, fail);
+            }
+            // The closure is made, called with the value, and dropped.
+            Pattern::Test(test) => {
+                let Type::Fn(params, _) = &test.ty else {
+                    unreachable!("a test is a closure")
+                };
+                let given = params[0].clone();
+                let function = self.expr(test);
+                let mut args = Vec::new();
+                if given.is_value() {
+                    let arg = match &given {
+                        Type::Ref(..) => {
+                            let slot = self.slot(ty);
+                            self.store(ty, value, &slot);
+                            slot
+                        }
+                        _ => self.clone_value(ty, value),
+                    };
+                    args.push(format!("{} {arg}", self.ty(&given)));
+                }
+                let code = self.assign(&format!("extractvalue {{ ptr, ptr }} {function}, 0"));
+                let env = self.assign(&format!("extractvalue {{ ptr, ptr }} {function}, 1"));
+                args.insert(0, format!("ptr {env}"));
+                let matched = self.assign(&format!("call i1 {code}({})", args.join(", ")));
+                self.line(&format!("call void @cobblr_env_release(ptr {env})"));
                 self.continue_if(&matched, fail);
             }
             Pattern::Str(text) => {
@@ -1262,6 +1394,7 @@ impl<'a> Codegen<'a> {
                     self.assign(&call)
                 }
             }
+            ExprKind::Closure(c) => self.closure(c),
             ExprKind::Tuple(items) | ExprKind::Struct(items) => {
                 let values: Vec<String> = items.iter().map(|e| self.expr(e)).collect();
                 self.build(&expr.ty, &values)
@@ -2380,6 +2513,18 @@ fn enum_of(ty: &Type) -> (&crate::typed::Named, &[Type]) {
 
 /// User functions get a prefix so they cannot clash with the C library. The
 /// name is quoted, as a method's, such as `Rect::area`, has colons.
+/// The layout of a closure's environment: the count of copies sharing it,
+/// the function dropping what it owns, then a pointer to each place it
+/// borrows, or the value of each it owns.
+fn closure_env(c: &Closure) -> Type {
+    let mut fields = vec![Type::Int64, Type::Ref(Box::new(Type::Unit), false)];
+    fields.extend(c.captures.iter().map(|capture| match capture.mode {
+        CaptureMode::Value => capture.place.ty.clone(),
+        CaptureMode::Ref | CaptureMode::Mut => Type::Ref(Box::new(capture.place.ty.clone()), false),
+    }));
+    Type::Tuple(fields)
+}
+
 fn symbol(function: &Function) -> String {
     format!("@\"cobblr.{}\"", function.name)
 }

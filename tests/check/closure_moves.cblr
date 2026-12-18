@@ -1,0 +1,8 @@
+fn consume(s: String) {}
+
+fn main() {
+    let s = "x".to_string();
+    let f = move || consume(s) end;
+    let t = "y".to_string();
+    let g = || consume(t) end;
+}

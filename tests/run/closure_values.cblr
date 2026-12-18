@@ -1,0 +1,25 @@
+// Closures kept in Vecs, Options, tuples and struct fields, copied and
+// cloned: every environment is freed once.
+
+struct Handler { name: String, run: fn(int) -> int }
+
+fn main() {
+    let mut fs: Vec<fn() -> int> = [];
+    for i in 0..3 {
+        let label = "n".to_string();
+        fs.push(move || i * 10 + label.len() end);
+    }
+    let copies = fs.clone();
+    for f in &copies { println("{}", (*f)()); } //= 1
+    //= 11
+    //= 21
+    let h = Handler <- (name: "dbl".to_string(), run: |x| x * 2 end);
+    let r = h.run;
+    println("{} {}", h.name, r(21)); //= dbl 42
+    let maybe: Option<fn(int) -> int> = Some(move |x| x + fs.len() end);
+    let other = maybe;
+    match other { Some(g) => println("{}", g(1)), None => {} } //= 4
+    let pair = (h.run, 5);
+    let (k, m) = pair;
+    println("{}", k(m)); //= 10
+}

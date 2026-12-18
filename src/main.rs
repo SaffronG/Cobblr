@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod borrows;
+pub mod captures;
 pub mod codegen;
 pub mod diagnostics;
 pub mod driver;

@@ -1,0 +1,63 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0250]: a closure cannot store a borrow it was given in `names`, which it captured
+ --> closure_borrows.cblr:5:27
+  |
+5 |     let add = |s: BStr| { names.push(s); };
+  |                           ^^^^^ `s` is stored here
+  |
+  = note: nothing says how long what `s` borrows lasts
+  = help: store an owned copy instead, such as `.to_string()` or `.clone()`
+
+error[E0239]: cannot return a borrow of `n`
+  --> closure_borrows.cblr:11:5
+   |
+11 |     || n end
+   |     ^^^^^^^^ this is returned
+   |        - `n` is borrowed here
+   |
+   = note: `n` is dropped when the function returns
+   = help: make it a `move` closure, which owns what it captures
+
+error[E0232]: cannot change `v` while it is borrowed
+  --> closure_borrows.cblr:17:5
+   |
+16 |     let count = || v.len() end;
+   |                    - `v` is borrowed here
+17 |     v.push(2);
+   |     ^ here
+18 |     count();
+   |     ----- and the borrow is used later here
+
+error[E0232]: cannot use `n` while it is mutably borrowed
+  --> closure_borrows.cblr:24:19
+   |
+23 |     let inc = || { n += 1; };
+   |                    - `n` is mutably borrowed here
+24 |     println("{}", n);
+   |                   ^ here
+25 |     inc();
+   |     --- and the borrow is used later here
+
+error[E0249]: a closure cannot return a borrow of `v`, which it owns
+  --> closure_borrows.cblr:30:25
+   |
+30 |     let first = move || &v[0] end;
+   |                         ^^^^^ borrows from `v`
+   |
+   = note: the closure, and what it owns, may be dropped while the borrow is still used
+   = help: return a copy, or capture it by borrowing, without `move`
+
+error[E0232]: cannot change `p.x` while it is borrowed
+  --> closure_borrows.cblr:38:5
+   |
+36 |     let bump = || { p.x += 1; };
+   |                     --- `p.x` is mutably borrowed here
+38 |     p.x = 5;
+   |     ^^^ here
+39 |     bump();
+   |     ---- and the borrow is used later here
+
+6 errors in closure_borrows.cblr

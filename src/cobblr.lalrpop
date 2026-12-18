@@ -587,10 +587,11 @@ Atom<P>: ast::Expr = {
 
 Closure: ast::Expr = Sp<ClosureKind>;
 
+// `move` before the parameters makes the closure own what it captures.
 ClosureKind: ExprKind = {
-    <params:ClosureParams> <body:Block> => ExprKind::Closure(params, Box::new(body)),
-    <params:ClosureParams> <body:Expr> "end" =>
-        ExprKind::Closure(params, Box::new(ast::Block::of(body))),
+    <m:"move"?> <params:ClosureParams> <body:Block> => ExprKind::Closure(params, Box::new(body), m.is_some()),
+    <m:"move"?> <params:ClosureParams> <body:Expr> "end" =>
+        ExprKind::Closure(params, Box::new(ast::Block::of(body)), m.is_some()),
 };
 
 ClosureParams: Vec<ast::Param> = {
@@ -654,6 +655,7 @@ extern {
     "import" => Token::Import,
     "trait" => Token::Trait,
     "end" => Token::End,
+    "move" => Token::Move,
     "#derive" => Token::Derive,
     "::" => Token::DoubleColon,
     ":" => Token::Colon,

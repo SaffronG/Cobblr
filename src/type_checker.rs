@@ -124,6 +124,9 @@ struct TcEnv {
     ret_span: Option<Span>,
     /// The loops being checked, and whether each has a `break`.
     loops: Vec<bool>,
+    /// In a closure whose result type is not known, the types its
+    /// `return`s give, and where.
+    closure_returns: Option<Vec<(Type, Span)>>,
     errors: Vec<Diagnostic>,
     /// Global variables by name, as indexes in `global_decls`, which are
     /// their indexes in the typed program too.
@@ -1577,6 +1580,14 @@ fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt) -> (Option<typed::Stmt>, bool) 
             (Some(typed::Stmt::Expr(e)), diverges)
         }
         StmtKind::Assign { target, op, value } => (check_assign(env, target, *op, value, span), false),
+        StmtKind::Return(value) if env.ret.is_none() && env.closure_returns.is_some() => {
+            let value = value.as_ref().map(|e| infer_expr(env, e));
+            let ty = value.as_ref().map_or(Type::Unit, |v| v.ty.clone());
+            if let Some(returns) = &mut env.closure_returns {
+                returns.push((ty, span));
+            }
+            (Some(typed::Stmt::Return(value)), true)
+        }
         StmtKind::Return(value) => {
             let ret = env.ret.clone().unwrap_or(Type::Error);
             let value = value.as_ref().map(|e| check_expr(env, e, &ret));
@@ -2510,6 +2521,15 @@ fn push_unknown(env: &mut TcEnv, binding: &ast::Binding) {
 
 /// Γ ⊢ expr ⇐ expected
 fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr {
+    // A closure takes its parameters' types from the function type expected.
+    if let ExprKind::Closure(params, body, is_move) = &expr.kind {
+        let closure = check_closure(env, params, body, *is_move, Some(expected), expr.span.clone());
+        if !compatible(&closure.ty, expected) {
+            env.error(mismatch(expected, &closure.ty, expr.span.clone()));
+            return error_expr(expr.span.clone());
+        }
+        return closure;
+    }
     if let ExprKind::If(s) = &expr.kind {
         return check_if(env, s, Some(expected), expr.span.clone());
     }
@@ -2815,7 +2835,7 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
         ExprKind::FieldAccess(..) | ExprKind::AssocCall(..) => "paths with more than one `::`",
         ExprKind::MethodCall(..) => "methods",
-        ExprKind::Closure(..) => "closures",
+        ExprKind::Closure(params, body, is_move) => return check_closure(env, params, body, *is_move, None, span),
         _ => "this operator",
     };
     env.unsupported(what, span.clone());
@@ -3360,6 +3380,151 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
     error_expr(span)
 }
 
+/// `|x, y| body end` or `move |x| { ... }`. Its parameters' types are
+/// written, or come from the function type `expected`; so does its result's,
+/// or else the body gives it. A type that still has type parameters in it,
+/// as in a call of a generic function, says nothing.
+fn check_closure(
+    env: &mut TcEnv,
+    params: &[ast::Param],
+    body: &ast::Block,
+    is_move: bool,
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
+    let known = |t: &Type| !has_placeholder(t) && !t.is_unknown();
+    let (expected_params, expected_ret) = match expected {
+        Some(Type::Fn(ps, ret)) if ps.len() == params.len() => {
+            (ps.iter().map(|t| Some(t.clone()).filter(known)).collect(), Some((**ret).clone()).filter(known))
+        }
+        Some(Type::Fn(ps, _)) => {
+            env.error(
+                Diagnostic::error(
+                    "E0206",
+                    format!("this closure takes {}, but {} expected", count(params.len(), "parameter"), ps.len()),
+                )
+                .primary(span.clone(), format!("`{}` is expected", expected.unwrap())),
+            );
+            return error_expr(span);
+        }
+        _ => (vec![None; params.len()], None),
+    };
+
+    let first_inner = env.next_local;
+    env.push_scope();
+    let mut typed_params = Vec::new();
+    let mut ok = true;
+    for (param, wanted) in params.iter().zip(expected_params) {
+        if param.mode != ParamMode::Value {
+            env.unsupported("`&` and `&mut` before closure parameters", param.name.span.clone());
+            ok = false;
+        }
+        let ty = match (&param.ty, wanted) {
+            // A type written that is not the one expected makes the closure's
+            // type mismatch, which is reported for it as a whole.
+            (Some(written), _) => env.resolve_type(written),
+            (None, Some(wanted)) => wanted,
+            (None, None) => {
+                env.error(
+                    Diagnostic::error("E0234", format!("cannot tell the type of `{}`", param.name.kind))
+                        .primary(param.name.span.clone(), "nothing here says")
+                        .help(format!("write it, as in `|{}: int|`", param.name.kind)),
+                );
+                ok = false;
+                Type::Error
+            }
+        };
+        let id = env.push_name(&param.name.kind, ty.clone(), false, param.name.span.clone());
+        typed_params.push((id, ty));
+    }
+
+    // The body is a function of its own: `return` leaves it, and it is in
+    // no loop.
+    let outer_ret = std::mem::replace(&mut env.ret, expected_ret.clone());
+    let outer_ret_span = env.ret_span.take();
+    let outer_loops = std::mem::take(&mut env.loops);
+    let outer_returns = std::mem::replace(&mut env.closure_returns, expected_ret.is_none().then(Vec::new));
+    let mut body = match &expected_ret {
+        Some(ret) => check_branch(env, body, ret),
+        None => check_block(env, body, None),
+    };
+    let returns = std::mem::replace(&mut env.closure_returns, outer_returns).unwrap_or_default();
+    env.ret = outer_ret;
+    env.ret_span = outer_ret_span;
+    env.loops = outer_loops;
+    env.drop_scope();
+
+    // Without a type expected, the body and the `return`s decide.
+    let ret = match expected_ret {
+        Some(ret) => ret,
+        None => {
+            let mut ret = if body.ty == Type::Never { None } else { Some(body.ty.clone()) };
+            for (ty, at) in &returns {
+                match &ret {
+                    None => ret = Some(ty.clone()),
+                    Some(found) if !compatible(ty, found) => env.error(mismatch(found, ty, at.clone())),
+                    Some(_) => {}
+                }
+            }
+            ret.unwrap_or(Type::Never)
+        }
+    };
+    if !ok {
+        return error_expr(span);
+    }
+
+    let captures = crate::captures::capture(&mut body, first_inner, is_move, &mut |_| env.fresh_local());
+    for capture in &captures {
+        let name = place_name(&env.names, &env.types, &capture.place);
+        env.names.insert(capture.local, name);
+    }
+    let ty = Type::Fn(typed_params.iter().map(|(_, t)| t.clone()).collect(), Box::new(ret.clone()));
+    typed::Expr {
+        kind: typed::ExprKind::Closure(Box::new(typed::Closure {
+            params: typed_params,
+            ret,
+            body,
+            captures,
+        })),
+        ty,
+        span,
+    }
+}
+
+/// Whether a type has a type argument in it that is not solved yet, which
+/// `Solver::partial` leaves as a type parameter named `_`. The enclosing
+/// generic function's own type parameters are real types in its body.
+fn has_placeholder(ty: &Type) -> bool {
+    let mut found = Vec::new();
+    ty.type_params(&mut found);
+    !found.is_empty() && placeholder_names(ty)
+}
+
+fn placeholder_names(ty: &Type) -> bool {
+    match ty {
+        Type::Param(param) => &*param.name == "_",
+        Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => items.iter().any(placeholder_names),
+        Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => placeholder_names(inner),
+        Type::Fn(params, ret) => params.iter().any(placeholder_names) || placeholder_names(ret),
+        _ => false,
+    }
+}
+
+/// How a place of fields is written: `p.pos.x` or `t.0`.
+fn place_name(names: &HashMap<typed::LocalId, String>, types: &typed::Types, place: &typed::Expr) -> String {
+    match &place.kind {
+        typed::ExprKind::Local(id) => names.get(id).cloned().unwrap_or_else(|| "value".to_string()),
+        typed::ExprKind::Field(base, index) => {
+            let field = match &base.ty {
+                Type::Struct(named, _) => types.structs[named.id].fields[*index].name.clone(),
+                _ => index.to_string(),
+            };
+            format!("{}.{}", place_name(names, types, base), field)
+        }
+        _ => "value".to_string(),
+    }
+}
+
 /// A named function as a value. A generic one's type arguments come from
 /// the type expected, as nothing else says what they are.
 fn fn_value(env: &mut TcEnv, id: FnId, expected: Option<&Type>, span: Span) -> typed::Expr {
@@ -3624,7 +3789,7 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
     let span = pattern.span.clone();
     // Literals are fine against a value that already had an error.
     let unknown = ty.is_unknown();
-    let what = match &pattern.kind {
+    match &pattern.kind {
         P::Wildcard => return Some(typed::Pattern::Wildcard),
         P::Path(ast::PathExpr::Single(name)) => {
             let id = env.push_name(&name.kind, ty.clone(), false, name.span.clone());
@@ -3721,10 +3886,25 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
             }
             return Some(typed::Pattern::Str(text.clone()));
         }
-        P::Expr(_) => "closures",
-    };
-    env.unsupported(what, span);
-    None
+        // Given the value if it is `Copy`, and a reference to it otherwise.
+        P::Expr(test) => {
+            let given = if env.is_copy(ty) { ty.clone() } else { Type::Ref(Box::new(ty.clone()), false) };
+            let wanted = Type::Fn(vec![given], Box::new(Type::Bool));
+            if !matches!(test.kind, ExprKind::Closure(..)) {
+                env.error(
+                    Diagnostic::error("E0214", "a pattern in parentheses must be a closure")
+                        .primary(span, "not a closure")
+                        .help("write a test as `(|x| x > 0 end)`"),
+                );
+                return None;
+            }
+            let test = check_expr(env, test, &wanted);
+            if test.ty.is_unknown() {
+                return None;
+            }
+            Some(typed::Pattern::Test(Box::new(test)))
+        }
+    }
 }
 
 /// `Shape::Circle(r)`, `Color::Red`, `Some(x)`, `None`, `Ok(v)` or `Err(e)`.
@@ -3880,6 +4060,8 @@ fn to_pat(pattern: &typed::Pattern) -> Pat {
         typed::Pattern::Int(n) => Pat::Ctor(Ctor::Int(*n), Vec::new()),
         typed::Pattern::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
         typed::Pattern::Str(s) => Pat::Ctor(Ctor::Str(s.clone()), Vec::new()),
+        // It may match anything; its arm covers nothing, as with a guard.
+        typed::Pattern::Test(_) => Pat::Wild,
         typed::Pattern::Or(items) => Pat::Or(items.iter().map(to_pat).collect()),
         typed::Pattern::Tuple(items) => Pat::Ctor(Ctor::Tuple, items.iter().map(to_pat).collect()),
         typed::Pattern::Variant(v, items) => {
@@ -4085,8 +4267,9 @@ fn check_coverage(
             }
             seen.push(vec![pat.clone()]);
         }
-        // An arm with a guard may not match, so it covers nothing for sure.
-        if ast_arm.guard.is_none() {
+        // An arm with a guard or a test may not match, so it covers nothing
+        // for sure.
+        if ast_arm.guard.is_none() && !has_test(&arm.pattern) {
             rows.extend(alternatives.into_iter().map(|(p, _)| vec![p]));
         }
     }
@@ -4101,9 +4284,19 @@ fn check_coverage(
         if ast_arms.iter().any(|a| a.guard.is_some()) {
             error = error.note("arms with an `if` guard may not match, so they do not count");
         }
+        if arms.iter().any(|a| has_test(&a.pattern)) {
+            error = error.note("arms with a closure test may not match, so they do not count");
+        }
         errors.push(error.help("add an arm for it, or `_ => ...` for the rest"));
     }
     env.errors.extend(errors);
+}
+
+/// Whether a pattern has a closure test in it.
+fn has_test(pattern: &typed::Pattern) -> bool {
+    let mut found = false;
+    pattern.tests(&mut |_| found = true);
+    found
 }
 
 /// Check the block of an `if` without an `else`.
@@ -4531,6 +4724,8 @@ fn solve_args(env: &mut TcEnv, solver: &mut Solver, args: &[(&ast::Expr, &Type)]
     // Three rounds: values that tell their own types, then literals, then
     // values whose type only comes from around them, like `None`.
     let round = |arg: &ast::Expr| match () {
+        // Last, so that the other arguments tell its parameters' types.
+        _ if matches!(arg.kind, ExprKind::Closure(..)) => 2,
         _ if !only_literals(arg) => 0,
         _ if needs_context(arg) => 2,
         _ => 1,
@@ -4542,6 +4737,17 @@ fn solve_args(env: &mut TcEnv, solver: &mut Solver, args: &[(&ast::Expr, &Type)]
             }
             let value = match solver.apply(param) {
                 Some(ty) => check_expr(env, arg, &ty),
+                // A closure takes what is solved of its type, and its result
+                // may solve the rest: `apply(|x| x * 2 end, 3)`.
+                None if matches!(arg.kind, ExprKind::Closure(..)) => {
+                    let ExprKind::Closure(params, body, is_move) = &arg.kind else { unreachable!() };
+                    let partial = solver.partial(param);
+                    let value = check_closure(env, params, body, *is_move, Some(&partial), arg.span.clone());
+                    if !solver.unify(param, &value.ty) {
+                        env.error(mismatch(&partial, &value.ty, arg.span.clone()));
+                    }
+                    value
+                }
                 None => {
                     let value = infer_expr(env, arg);
                     if !solver.unify(param, &value.ty) {
@@ -4614,6 +4820,18 @@ impl Solver {
                 (!applied.has_error()).then_some(applied)
             }
         }
+    }
+
+    /// The type with what is solved filled in, and the rest left as type
+    /// parameters.
+    fn partial(&self, pattern: &Type) -> Type {
+        let partial: Vec<Type> = self
+            .solved
+            .iter()
+            .enumerate()
+            .map(|(i, t)| t.clone().unwrap_or(Type::param(i, "_")))
+            .collect();
+        pattern.substitute(&partial)
     }
 
     /// The type as far as it is known, with `_` for the rest, for messages.
@@ -5147,6 +5365,25 @@ fn find_trait_method(env: &TcEnv, ty: &Type, name: &str) -> Method {
 
 /// `x |> f(a, b)` is `f(a, b, x)`, and `x |> f` is `f(x)`.
 fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span) -> typed::Expr {
+    // `x |> |n| n * 2 end`: the closure's parameter has the value's type.
+    if let ExprKind::Closure(params, body, is_move) = &target.kind {
+        let value = infer_expr(env, value);
+        let expected = Type::Fn(vec![value.ty.clone()], Box::new(Type::param(0, "_")));
+        let closure = check_closure(env, params, body, *is_move, Some(&expected), target.span.clone());
+        let Type::Fn(param_types, ret) = closure.ty.clone() else {
+            return error_expr(span);
+        };
+        if !compatible(&value.ty, &param_types[0]) {
+            env.error(mismatch(&param_types[0], &value.ty, value.span.clone()));
+            return error_expr(span);
+        }
+        let args = reborrow_args(vec![value], &param_types);
+        return typed::Expr {
+            kind: typed::ExprKind::CallValue(Box::new(closure), args),
+            ty: *ret,
+            span,
+        };
+    }
     let (callee, mut args) = match &target.kind {
         ExprKind::Call(callee, args) => ((**callee).clone(), args.clone()),
         ExprKind::Identifier(_) => (target.clone(), vec![]),

@@ -1,0 +1,51 @@
+struct Point { x: int, y: int }
+
+fn stores_given() {
+    let mut names: Vec<BStr> = [];
+    let add = |s: BStr| { names.push(s); };
+    add("a");
+}
+
+fn returns_borrowing_closure() -> fn() -> int {
+    let n = 1;
+    || n end
+}
+
+fn changed_while_captured() {
+    let mut v = [1];
+    let count = || v.len() end;
+    v.push(2);
+    count();
+}
+
+fn read_while_mut_captured() {
+    let mut n = 0;
+    let inc = || { n += 1; };
+    println("{}", n);
+    inc();
+}
+
+fn returns_borrow_of_owned() {
+    let v = [1, 2];
+    let first = move || &v[0] end;
+    first();
+}
+
+fn field_captured() {
+    let mut p = Point <- (x: 1, y: 2);
+    let bump = || { p.x += 1; };
+    p.y = 5;
+    p.x = 5;
+    bump();
+}
+
+// Fine: what is captured can be used once the closure is done with.
+fn fine() {
+    let mut n = 0;
+    let inc = || { n += 1; };
+    inc();
+    inc();
+    println("{}", n);
+}
+
+fn main() {}

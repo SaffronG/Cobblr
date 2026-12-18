@@ -30,7 +30,8 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed::{
-    Block, Bounds, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+    Block, Bounds, CaptureMode, Closure, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program,
+    Stmt, Type, Types,
     VecOp,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -213,8 +214,13 @@ struct Borrows<'a> {
     found: Flows,
     /// Each parameter's position.
     param_index: HashMap<LocalId, usize>,
-    /// The parameters the function's result may borrow from.
+    /// The parameters the function's result may borrow from, and in a
+    /// closure what it borrowed.
     returnable: Vec<LocalId>,
+    /// In a closure's body, the locals standing for what it captured.
+    captures: HashMap<LocalId, CaptureMode>,
+    /// Whether this is a closure's body.
+    closure: bool,
     names: &'a HashMap<LocalId, String>,
     /// The bounds of the function's type parameters.
     bounds: &'a [Bounds],
@@ -262,6 +268,8 @@ impl<'a> Borrows<'a> {
             found: Flows::new(),
             param_index: function.params.iter().enumerate().map(|(i, (local, _))| (*local, i)).collect(),
             returnable: function.ret_borrows.iter().map(|&i| function.params[i].0).collect(),
+            captures: HashMap::new(),
+            closure: false,
             names: &function.names,
             bounds: &function.bounds,
             checking,
@@ -279,10 +287,67 @@ impl<'a> Borrows<'a> {
         }
     }
 
+    /// A checker for the body of a closure in this one's function: its
+    /// parameters, and the locals standing for what it captured, are given
+    /// to it from outside.
+    fn for_closure(&self, closure: &Closure, uses: Uses, checking: bool) -> Borrows<'a> {
+        let param_types: Vec<Type> = closure.params.iter().map(|(_, t)| t.clone()).collect();
+        let mut returnable: Vec<LocalId> = self
+            .types
+            .returned_borrows(&param_types, &closure.ret, false)
+            .into_iter()
+            .map(|i| closure.params[i].0)
+            .collect();
+        // What it borrowed is the caller's for as long as the closure is
+        // used, which the call's result is kept to; what it owns is not.
+        returnable.extend(closure.captures.iter().filter(|c| c.mode != CaptureMode::Value).map(|c| c.local));
+        Borrows {
+            types: self.types,
+            functions: self.functions,
+            flows: self.flows,
+            found: Flows::new(),
+            param_index: closure.params.iter().enumerate().map(|(i, (local, _))| (*local, i)).collect(),
+            returnable,
+            captures: closure.captures.iter().map(|c| (c.local, c.mode)).collect(),
+            closure: true,
+            names: self.names,
+            bounds: self.bounds,
+            checking,
+            uses,
+            order: 0,
+            frames: Vec::new(),
+            next_construct: 0,
+            loans: Vec::new(),
+            holders: HashMap::new(),
+            temporaries: Vec::new(),
+            temporary_ids: HashMap::new(),
+            body: false,
+            errors: Vec::new(),
+            reported: HashSet::new(),
+        }
+    }
+
+    /// Check a closure's body, as a function of its own.
+    fn check_closure(&mut self, closure: &Closure) {
+        let mut inputs: Vec<(LocalId, Type)> = closure.params.clone();
+        inputs.extend(closure.captures.iter().map(|c| (c.local, c.place.ty.clone())));
+        let mut collect = self.for_closure(closure, HashMap::new(), false);
+        collect.run(&inputs, &closure.body);
+        let uses = collect.uses;
+        let mut check = self.for_closure(closure, uses, true);
+        check.run(&inputs, &closure.body);
+        self.errors.extend(check.errors);
+    }
+
     fn function(&mut self, function: &Function) {
+        self.run(&function.params, &function.body);
+    }
+
+    /// Check a body given `inputs` from outside.
+    fn run(&mut self, inputs: &[(LocalId, Type)], body: &Block) {
         // What a parameter borrows is outside: it outlives the call. A value
         // of a type parameter may hold borrows too.
-        for (local, ty) in &function.params {
+        for (local, ty) in inputs {
             if self.types.may_borrow(ty, true) {
                 let name = self.names.get(local).cloned().unwrap_or_default();
                 self.loans.push(Loan {
@@ -297,8 +362,8 @@ impl<'a> Borrows<'a> {
             }
         }
         self.body = true;
-        let loans = self.block(&function.body);
-        if let Some(value) = &function.body.value {
+        let loans = self.block(body);
+        if let Some(value) = &body.value {
             self.check_return(value, &loans);
         }
     }
@@ -317,13 +382,29 @@ impl<'a> Borrows<'a> {
             if loan.path.contains(&DEREF) {
                 continue;
             }
-            if loan.outside && self.returnable.contains(&loan.local) {
+            // What a closure's captures borrow from elsewhere outlives it, as
+            // a parameter's does.
+            if loan.outside && (self.returnable.contains(&loan.local) || self.captures.contains_key(&loan.local)) {
+                continue;
+            }
+            // A borrow of what a closure borrowed points to the caller's.
+            if self.captures.get(&loan.local).is_some_and(|m| *m != CaptureMode::Value) {
                 continue;
             }
             if !self.reported.insert((e.span.start, e.span.end)) {
                 return;
             }
-            let error = if loan.outside {
+            let error = if self.captures.contains_key(&loan.local) {
+                let owned = self.names.get(&loan.local).cloned().unwrap_or_else(|| loan.name.clone());
+                Diagnostic::error("E0249", format!("a closure cannot return a borrow of `{}`, which it owns", owned))
+                    .primary(e.span.clone(), format!("borrows from `{}`", owned))
+                    .note("the closure, and what it owns, may be dropped while the borrow is still used")
+                    .help("return a copy, or capture it by borrowing, without `move`")
+            } else if self.closure && loan.outside {
+                Diagnostic::error("E0246", format!("this returns a borrow of `{}`, which the closure may not", loan.name))
+                    .primary(e.span.clone(), format!("borrows from `{}`", loan.name))
+                    .note("by the elision rules, its result may only borrow from its parameters if it has one that holds a borrow")
+            } else if loan.outside {
                 Diagnostic::error("E0246", format!("this returns a borrow of `{}`, not of `self`", loan.name))
                     .primary(e.span.clone(), format!("borrows from `{}`", loan.name))
                     .note("a method taking `&self` or `&mut self` can only return borrows of `self`")
@@ -335,7 +416,9 @@ impl<'a> Borrows<'a> {
                     .primary(e.span.clone(), "this is returned")
                     .secondary(loan.span.clone(), format!("{} is borrowed here", what))
                     .note(format!("{} is dropped when the function returns", what));
-                error = if self.types.may_borrow(&e.ty, false) && e.ty.contains_bstr() {
+                error = if let Type::Fn(..) = e.ty {
+                    error.help("make it a `move` closure, which owns what it captures")
+                } else if self.types.may_borrow(&e.ty, false) && e.ty.contains_bstr() {
                     error.help("return a `String` instead, made with `.to_string()`")
                 } else {
                     error.help("return an owned value instead")
@@ -358,6 +441,14 @@ impl<'a> Borrows<'a> {
         if let Some(deref) = path.iter().position(|&p| p == DEREF) {
             let references = flat(&project(&self.held_by(local), &path[..deref]));
             self.store_through(target, &references, loans, false);
+            return;
+        }
+        // What a closure captured outlives the call, like what a parameter
+        // points to: storing into it is storing outside.
+        if self.captures.contains_key(&local) {
+            let outside: BTreeSet<usize> =
+                self.loans.iter().position(|l| l.outside && l.local == local).into_iter().collect();
+            self.store_through(target, &outside, loans, false);
             return;
         }
         let entry = self.holders.entry(local).or_default();
@@ -400,6 +491,30 @@ impl<'a> Borrows<'a> {
                 // too, and decides.
                 if loan == reference || from.path.contains(&DEREF) {
                     continue;
+                }
+                // Into what a closure captured: what it holds from outside,
+                // and borrows of what it captured, were stored there when it
+                // was made. What it was given was not.
+                if self.captures.contains_key(&into.local) {
+                    if self.captures.contains_key(&from.local) {
+                        continue;
+                    }
+                    if from.outside {
+                        if !self.checking || !self.reported.insert((target.span.start, target.span.end)) {
+                            return;
+                        }
+                        let (given, captured) = (from.name.clone(), into.name.clone());
+                        self.errors.push(
+                            Diagnostic::error(
+                                "E0250",
+                                format!("a closure cannot store a borrow it was given in `{}`, which it captured", captured),
+                            )
+                            .primary(target.span.clone(), format!("`{}` is stored here", given))
+                            .note(format!("nothing says how long what `{}` borrows lasts", given))
+                            .help("store an owned copy instead, such as `.to_string()` or `.clone()`"),
+                        );
+                        return;
+                    }
                 }
                 if from.outside {
                     if let (Some(&i), Some(&j)) = (self.param_index.get(&from.local), self.param_index.get(&into.local)) {
@@ -797,6 +912,35 @@ impl<'a> Borrows<'a> {
                 self.call(e, args, &function.ret_borrows, Some(flows))
             }
             ExprKind::FnRef(..) => none,
+            // Making a closure borrows what it captures, or takes it in for
+            // `move`, and holds all of that. A place it changes may get any
+            // of it stored in it when it is called, so holds it from now on.
+            ExprKind::Closure(c) => {
+                let mut loans = BTreeSet::new();
+                for capture in &c.captures {
+                    let held = match capture.mode {
+                        CaptureMode::Ref => self.borrow(&capture.place, &capture.place, false),
+                        CaptureMode::Mut => self.borrow(&capture.place, &capture.place, true),
+                        CaptureMode::Value => self.expr(&capture.place, true),
+                    };
+                    loans.extend(flat(&held));
+                }
+                for capture in c.captures.iter().filter(|c| c.mode == CaptureMode::Mut) {
+                    let Some((local, path)) = place(&capture.place) else {
+                        continue;
+                    };
+                    if !self.types.may_borrow(&capture.place.ty, true) {
+                        continue;
+                    }
+                    let others: BTreeSet<usize> =
+                        loans.iter().copied().filter(|&l| self.loans[l].local != local).collect();
+                    self.store_into(&capture.place, local, &path, &whole(others), false);
+                }
+                if self.checking {
+                    self.check_closure(c);
+                }
+                whole(loans)
+            }
             // Which function runs is not known here: the result may hold
             // what the arguments the elision rules allow held, and what the
             // function value itself holds, such as a closure's borrows; and
@@ -878,6 +1022,9 @@ impl<'a> Borrows<'a> {
                         self.hold(local, project(&value_loans, path));
                     });
                     self.frames.push(Frame::Branch(id, i));
+                    arm.pattern.tests(&mut |test| {
+                        self.expr(test, false);
+                    });
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false);
                     }
@@ -1162,6 +1309,6 @@ fn bindings(pattern: &Pattern, path: &[usize], found: &mut impl FnMut(LocalId, &
             }
         }
         Pattern::Or(items) => items.iter().for_each(|p| bindings(p, path, found)),
-        Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
+        Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Test(_) => {}
     }
 }

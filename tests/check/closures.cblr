@@ -1,0 +1,13 @@
+fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
+
+fn main() {
+    let n = 0;
+    let bump = || { n += 1; };
+    let unknown = |x| x end;
+    apply(|a, b| a end, 1);
+    let wrong: fn(bool) -> int = |x: int| x end;
+    let sign = match n {
+        (|x| x > 0 end) => 1,
+        (|x| x < 0 end) => -1,
+    };
+}

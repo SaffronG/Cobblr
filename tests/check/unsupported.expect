@@ -8,10 +8,12 @@ error[E0301]: async functions are not supported yet
 3 | async fn later() {}
   |          ^^^^^ cannot be compiled yet
 
-error[E0301]: closures are not supported yet
- --> unsupported.cblr:8:13
+error[E0234]: cannot tell the type of `x`
+ --> unsupported.cblr:8:14
   |
 8 |     let e = |x| x end;
-  |             ^^^^^^^^^ cannot be compiled yet
+  |              ^ nothing here says
+  |
+  = help: write it, as in `|x: int|`
 
 2 errors in unsupported.cblr

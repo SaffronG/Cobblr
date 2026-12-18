@@ -632,6 +632,8 @@ pub enum ExprKind {
     FnRef(FnId, Vec<Type>),
     /// A call of a function value, and the arguments.
     CallValue(Box<Expr>, Vec<Expr>),
+    /// A closure, made where it is written.
+    Closure(Box<Closure>),
     /// A trait's method, by index, on a type parameter bounded by the trait:
     /// the trait, the method, the type it is called for, and the arguments.
     /// Monomorphization turns it into a call of the right `impl`'s method.
@@ -758,6 +760,42 @@ pub enum Pattern {
     Tuple(Vec<Pattern>),
     /// A variant, by index, and a pattern for each of its fields.
     Variant(usize, Vec<Pattern>),
+    /// A closure returning a `bool`, which the value matches if it returns
+    /// true for: `(|x| x <= 1 end)`. It is given the value itself if that is
+    /// `Copy`, and a reference to it otherwise.
+    Test(Box<Expr>),
+}
+
+/// A function written where it is used: `|x: int| x + n end`.
+#[derive(Debug, Clone)]
+pub struct Closure {
+    pub params: Vec<(LocalId, Type)>,
+    pub ret: Type,
+    /// Uses of what it captures are uses of each capture's own local.
+    pub body: Block,
+    pub captures: Vec<Capture>,
+}
+
+/// A place a closure captures: a variable, or a field of one however deep,
+/// as only that part of it is used.
+#[derive(Debug, Clone)]
+pub struct Capture {
+    /// The local that stands for the place in the closure's body.
+    pub local: LocalId,
+    /// The place, where the closure is made.
+    pub place: Expr,
+    pub mode: CaptureMode,
+}
+
+/// How a closure captures a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CaptureMode {
+    /// Borrowed, as the body only reads it.
+    Ref,
+    /// Borrowed as `&mut`, as the body changes it.
+    Mut,
+    /// Moved or copied into the closure, which is `move`.
+    Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -891,6 +929,269 @@ impl Type {
             (Type::Vec(a), Type::Vec(b)) => a.matches(b, solved),
             (Type::Slice(a, m), Type::Slice(b, n)) => m == n && a.matches(b, solved),
             (pattern, actual) => pattern == actual,
+        }
+    }
+}
+
+impl Expr {
+    /// Visit each expression directly inside this one, in evaluation order.
+    /// A closure's are the places it captures, not its body, which is a
+    /// function of its own; a `match`'s include its test patterns.
+    pub fn children(&self, f: &mut dyn FnMut(&Expr)) {
+        match &self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Str(_)
+            | ExprKind::Global(_)
+            | ExprKind::FnRef(..)
+            | ExprKind::Error => {}
+            ExprKind::Neg(e)
+            | ExprKind::Not(e)
+            | ExprKind::Cast(e)
+            | ExprKind::Field(e, _)
+            | ExprKind::AddressOf(e, _)
+            | ExprKind::Deref(e)
+            | ExprKind::View(e)
+            | ExprKind::Clone(e)
+            | ExprKind::Len(e) => f(e),
+            ExprKind::Binary(_, l, r)
+            | ExprKind::Compare(_, l, r)
+            | ExprKind::And(l, r)
+            | ExprKind::Or(l, r)
+            | ExprKind::Let(_, l, r)
+            | ExprKind::Append(l, r)
+            | ExprKind::Index(l, r) => {
+                f(l);
+                f(r);
+            }
+            ExprKind::Slice(a, b, c, _) => {
+                f(a);
+                f(b);
+                f(c);
+            }
+            ExprKind::Call(_, _, items)
+            | ExprKind::TraitCall(_, _, _, items)
+            | ExprKind::Tuple(items)
+            | ExprKind::Struct(items)
+            | ExprKind::Variant(_, items)
+            | ExprKind::Concat(items)
+            | ExprKind::VecLit(items)
+            | ExprKind::VecOp(_, items) => items.iter().for_each(|e| f(e)),
+            ExprKind::CallValue(callee, args) => {
+                f(callee);
+                args.iter().for_each(|e| f(e));
+            }
+            ExprKind::Closure(c) => c.captures.iter().for_each(|cap| f(&cap.place)),
+            ExprKind::Print(parts) => {
+                for part in parts {
+                    if let PrintPart::Value(e) = part {
+                        f(e);
+                    }
+                }
+            }
+            ExprKind::If(s) => {
+                f(&s.cond);
+                s.then_block.exprs(f);
+                if let Some(other) = &s.else_block {
+                    other.exprs(f);
+                }
+            }
+            ExprKind::Match(m) => {
+                f(&m.value);
+                for arm in &m.arms {
+                    arm.pattern.tests(f);
+                    if let Some(guard) = &arm.guard {
+                        f(guard);
+                    }
+                    arm.body.exprs(f);
+                }
+            }
+        }
+    }
+
+    /// As `children`, able to change them.
+    pub fn children_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match &mut self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Str(_)
+            | ExprKind::Global(_)
+            | ExprKind::FnRef(..)
+            | ExprKind::Error => {}
+            ExprKind::Neg(e)
+            | ExprKind::Not(e)
+            | ExprKind::Cast(e)
+            | ExprKind::Field(e, _)
+            | ExprKind::AddressOf(e, _)
+            | ExprKind::Deref(e)
+            | ExprKind::View(e)
+            | ExprKind::Clone(e)
+            | ExprKind::Len(e) => f(e),
+            ExprKind::Binary(_, l, r)
+            | ExprKind::Compare(_, l, r)
+            | ExprKind::And(l, r)
+            | ExprKind::Or(l, r)
+            | ExprKind::Let(_, l, r)
+            | ExprKind::Append(l, r)
+            | ExprKind::Index(l, r) => {
+                f(l);
+                f(r);
+            }
+            ExprKind::Slice(a, b, c, _) => {
+                f(a);
+                f(b);
+                f(c);
+            }
+            ExprKind::Call(_, _, items)
+            | ExprKind::TraitCall(_, _, _, items)
+            | ExprKind::Tuple(items)
+            | ExprKind::Struct(items)
+            | ExprKind::Variant(_, items)
+            | ExprKind::Concat(items)
+            | ExprKind::VecLit(items)
+            | ExprKind::VecOp(_, items) => items.iter_mut().for_each(|e| f(e)),
+            ExprKind::CallValue(callee, args) => {
+                f(callee);
+                args.iter_mut().for_each(|e| f(e));
+            }
+            ExprKind::Closure(c) => c.captures.iter_mut().for_each(|cap| f(&mut cap.place)),
+            ExprKind::Print(parts) => {
+                for part in parts {
+                    if let PrintPart::Value(e) = part {
+                        f(e);
+                    }
+                }
+            }
+            ExprKind::If(s) => {
+                f(&mut s.cond);
+                s.then_block.exprs_mut(f);
+                if let Some(other) = &mut s.else_block {
+                    other.exprs_mut(f);
+                }
+            }
+            ExprKind::Match(m) => {
+                f(&mut m.value);
+                for arm in &mut m.arms {
+                    arm.pattern.tests_mut(f);
+                    if let Some(guard) = &mut arm.guard {
+                        f(guard);
+                    }
+                    arm.body.exprs_mut(f);
+                }
+            }
+        }
+    }
+}
+
+impl Pattern {
+    /// Visit the closures of its test patterns.
+    pub fn tests(&self, f: &mut dyn FnMut(&Expr)) {
+        match self {
+            Pattern::Test(test) => f(test),
+            Pattern::Or(items) | Pattern::Tuple(items) | Pattern::Variant(_, items) => {
+                items.iter().for_each(|p| p.tests(f))
+            }
+            _ => {}
+        }
+    }
+
+    pub fn tests_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Pattern::Test(test) => f(test),
+            Pattern::Or(items) | Pattern::Tuple(items) | Pattern::Variant(_, items) => {
+                items.iter_mut().for_each(|p| p.tests_mut(f))
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Block {
+    /// Visit the expressions directly in its statements and value. A `for`
+    /// loop's are what it goes through, then its body's.
+    pub fn exprs(&self, f: &mut dyn FnMut(&Expr)) {
+        for stmt in &self.stmts {
+            match stmt {
+                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Expr(value) => f(value),
+                Stmt::Assign(target, value) => {
+                    f(value);
+                    f(target);
+                }
+                Stmt::Return(value) => {
+                    if let Some(value) = value {
+                        f(value);
+                    }
+                }
+                Stmt::While(cond, body) => {
+                    f(cond);
+                    body.exprs(f);
+                }
+                Stmt::Loop(body) => body.exprs(f),
+                Stmt::For(l) => {
+                    match &l.source {
+                        ForSource::Range { start, end, .. } => {
+                            f(start);
+                            f(end);
+                        }
+                        ForSource::Items(e)
+                        | ForSource::ItemRefs(e, _)
+                        | ForSource::SliceItems(e)
+                        | ForSource::Chars(e)
+                        | ForSource::Bytes(e) => f(e),
+                    }
+                    l.body.exprs(f);
+                }
+                Stmt::Break | Stmt::Continue => {}
+            }
+        }
+        if let Some(value) = &self.value {
+            f(value);
+        }
+    }
+
+    pub fn exprs_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for stmt in &mut self.stmts {
+            match stmt {
+                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Expr(value) => f(value),
+                Stmt::Assign(target, value) => {
+                    f(value);
+                    f(target);
+                }
+                Stmt::Return(value) => {
+                    if let Some(value) = value {
+                        f(value);
+                    }
+                }
+                Stmt::While(cond, body) => {
+                    f(cond);
+                    body.exprs_mut(f);
+                }
+                Stmt::Loop(body) => body.exprs_mut(f),
+                Stmt::For(l) => {
+                    match &mut l.source {
+                        ForSource::Range { start, end, .. } => {
+                            f(start);
+                            f(end);
+                        }
+                        ForSource::Items(e)
+                        | ForSource::ItemRefs(e, _)
+                        | ForSource::SliceItems(e)
+                        | ForSource::Chars(e)
+                        | ForSource::Bytes(e) => f(e),
+                    }
+                    l.body.exprs_mut(f);
+                }
+                Stmt::Break | Stmt::Continue => {}
+            }
+        }
+        if let Some(value) = &mut self.value {
+            f(value);
         }
     }
 }

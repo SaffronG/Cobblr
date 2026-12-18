@@ -241,6 +241,16 @@ impl Mono<'_> {
                     self.expr(value, args);
                 }
             }
+            ExprKind::Closure(c) => {
+                for (_, ty) in &mut c.params {
+                    *ty = ty.substitute(args);
+                }
+                c.ret = c.ret.substitute(args);
+                for capture in &mut c.captures {
+                    self.expr(&mut capture.place, args);
+                }
+                self.block(&mut c.body, args);
+            }
             ExprKind::Tuple(items) | ExprKind::Struct(items) | ExprKind::Variant(_, items) => {
                 for item in items {
                     self.expr(item, args);
@@ -256,6 +266,7 @@ impl Mono<'_> {
             ExprKind::Match(m) => {
                 self.expr(&mut m.value, args);
                 for arm in &mut m.arms {
+                    arm.pattern.tests_mut(&mut |test| self.expr(test, args));
                     if let Some(guard) = &mut arm.guard {
                         self.expr(guard, args);
                     }

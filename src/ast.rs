@@ -253,7 +253,8 @@ pub enum ExprKind {
     // Struct literal: StructName { field: expr, ... }
     StructLit(Ident, Vec<(Ident, Expr)>),
     // Closures
-    Closure(Vec<Param>, Box<Block>),
+    /// The parameters, the body, and whether it is a `move` closure.
+    Closure(Vec<Param>, Box<Block>, bool),
     // Enum variants: Some(x) or None
     Variant(String, Option<Box<Expr>>),
     // Pipe operator: left |> right

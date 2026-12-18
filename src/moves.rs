@@ -13,7 +13,7 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::typed::{
-    Block, Bounds, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
+    Block, Bounds, CaptureMode, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
     VecOp,
     OPTION, RESULT,
 };
@@ -28,6 +28,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             bounds: &function.bounds,
             state: Some(Vec::new()),
             loops: Vec::new(),
+            captured: Vec::new(),
             errors: Vec::new(),
             reported: HashSet::new(),
         };
@@ -64,6 +65,9 @@ struct Moves<'a> {
     bounds: &'a [Bounds],
     state: State,
     loops: Vec<LoopFlow>,
+    /// The locals standing for what the closures being checked captured,
+    /// which cannot be given away: a closure may be called again.
+    captured: Vec<LocalId>,
     errors: Vec<Diagnostic>,
     /// The uses already reported, as a loop is followed more than once.
     reported: HashSet<(usize, usize)>,
@@ -116,10 +120,14 @@ impl Moves<'_> {
 
     fn stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { value, .. } => self.expr(value, true),
+            Stmt::Let { local, value, .. } => {
+                self.expr(value, true);
+                self.declare(*local);
+            }
             Stmt::LetPattern { pattern, value, .. } => {
                 let consume = self.binds_moved(pattern, &value.ty);
                 self.expr(value, consume);
+                self.declare_bindings(pattern);
             }
             Stmt::Assign(target, value) => {
                 self.expr(value, true);
@@ -136,8 +144,8 @@ impl Moves<'_> {
                 }
                 self.state = None;
             }
-            Stmt::While(cond, body) => self.loop_body(Some(cond), body),
-            Stmt::Loop(body) => self.loop_body(None, body),
+            Stmt::While(cond, body) => self.loop_body(Some(cond), body, None),
+            Stmt::Loop(body) => self.loop_body(None, body, None),
             Stmt::For(f) => {
                 let span = match &f.source {
                     ForSource::Range { start, end, .. } => {
@@ -161,7 +169,7 @@ impl Moves<'_> {
                     ty: Type::Bool,
                     span,
                 };
-                self.loop_body(Some(&cond), &f.body);
+                self.loop_body(Some(&cond), &f.body, Some(f.local));
             }
             Stmt::Break => {
                 if let Some(flow) = self.loops.last_mut() {
@@ -178,13 +186,17 @@ impl Moves<'_> {
 
     /// Follow a loop until what is moved when it starts again stops changing.
     /// `cond` is `None` for `loop`, which only leaves through `break`.
-    fn loop_body(&mut self, cond: Option<&Expr>, body: &Block) {
+    /// `variable` is a `for` loop's, which is new each time round.
+    fn loop_body(&mut self, cond: Option<&Expr>, body: &Block, variable: Option<LocalId>) {
         let before = self.state.clone();
         let mut entry = before.clone();
         loop {
             self.state = entry.clone();
             if let Some(cond) = cond {
                 self.expr(cond, false);
+            }
+            if let Some(variable) = variable {
+                self.declare(variable);
             }
             let exit = self.state.clone();
             self.loops.push(LoopFlow {
@@ -238,6 +250,22 @@ impl Moves<'_> {
             }
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
             ExprKind::FnRef(..) => {}
+            // What a `move` closure captures is taken into it; what any other
+            // captures is only borrowed, so must still be there. The body is
+            // followed on its own, as it runs whenever the closure is called.
+            ExprKind::Closure(c) => {
+                for capture in &c.captures {
+                    self.expr(&capture.place, capture.mode == CaptureMode::Value);
+                }
+                let state = self.state.replace(Vec::new());
+                let loops = std::mem::take(&mut self.loops);
+                let outer = self.captured.len();
+                self.captured.extend(c.captures.iter().map(|capture| capture.local));
+                self.block(&c.body, true);
+                self.captured.truncate(outer);
+                self.loops = loops;
+                self.state = state;
+            }
             // The function is only looked at to call it.
             ExprKind::CallValue(callee, args) => {
                 self.expr(callee, false);
@@ -254,8 +282,9 @@ impl Moves<'_> {
                 }
                 self.expr(reference, false);
             }
-            ExprKind::Let(_, value, body) => {
+            ExprKind::Let(local, value, body) => {
                 self.expr(value, true);
+                self.declare(*local);
                 self.expr(body, consume);
             }
             ExprKind::Print(parts) => {
@@ -318,6 +347,8 @@ impl Moves<'_> {
                 let mut after = None;
                 for arm in &m.arms {
                     self.state = before.clone();
+                    self.declare_bindings(&arm.pattern);
+                    arm.pattern.tests(&mut |test| self.expr(test, true));
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false);
                         self.no_move_in_guard(&before);
@@ -327,6 +358,24 @@ impl Moves<'_> {
                 }
                 self.state = after;
             }
+        }
+    }
+
+    /// A variable is declared: it is new, whatever was moved out of the one
+    /// declared there before, as around a loop.
+    fn declare(&mut self, local: LocalId) {
+        if let Some(moved) = &mut self.state {
+            moved.retain(|m| m.local != local);
+        }
+    }
+
+    fn declare_bindings(&mut self, pattern: &Pattern) {
+        match pattern {
+            Pattern::Bind(local) => self.declare(*local),
+            Pattern::Tuple(items) | Pattern::Variant(_, items) | Pattern::Or(items) => {
+                items.iter().for_each(|p| self.declare_bindings(p))
+            }
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Test(_) => {}
         }
     }
 
@@ -345,6 +394,10 @@ impl Moves<'_> {
             return;
         }
         if consume && !self.types.is_copy_where(&e.ty, self.bounds) {
+            if self.captured.contains(&local) {
+                self.report_captured(e);
+                return;
+            }
             let name = self.name(e);
             if let Some(moved) = &mut self.state {
                 moved.push(Moved {
@@ -427,6 +480,22 @@ impl Moves<'_> {
         self.errors.push(error);
     }
 
+    /// A closure can be called again, and its copies share what it
+    /// captured, so it cannot give that away.
+    fn report_captured(&mut self, e: &Expr) {
+        if !self.reported.insert((e.span.start, e.span.end)) {
+            return;
+        }
+        let name = self.name(e);
+        let mut error = Diagnostic::error("E0248", format!("a closure cannot give away `{}`, which it captured", name))
+            .primary(e.span.clone(), format!("this `{}` would be moved", e.ty))
+            .note("the closure can be called again, and would find it gone");
+        if self.types.is_clone_where(&e.ty, self.bounds) {
+            error = error.help(format!("give away a copy instead: `{}.clone()`", name));
+        }
+        self.errors.push(error);
+    }
+
     fn report_out_of_vec(&mut self, e: &Expr) {
         if self.state.is_none() || !self.reported.insert((e.span.start, e.span.end)) {
             return;
@@ -502,7 +571,7 @@ impl Moves<'_> {
     fn binds_moved(&self, pattern: &Pattern, ty: &Type) -> bool {
         match pattern {
             Pattern::Bind(_) => !self.types.is_copy_where(ty, self.bounds),
-            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => false,
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Test(_) => false,
             Pattern::Or(items) => items.iter().any(|p| self.binds_moved(p, ty)),
             Pattern::Tuple(items) => {
                 let fields = self.types.fields(ty);

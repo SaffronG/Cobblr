@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+1
+11
+21
+dbl 42
+4
+10
+--- stderr
+
