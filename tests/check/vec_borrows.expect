@@ -6,7 +6,7 @@ error[E0232]: cannot change `v` while it is borrowed
  --> vec_borrows.cblr:4:5
   |
 3 |     let first = &v[0];
-  |                 ----- `value` is borrowed here
+  |                 ----- `v[_]` is borrowed here
 4 |     v.push(4);
   |     ^ here
 5 |     println("{}", *first);

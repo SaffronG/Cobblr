@@ -19,8 +19,9 @@ pub enum Type {
     Unit,
     /// A growable list on the heap: `{ ptr, len, cap }`, as `String` is.
     Vec(Box<Type>),
-    /// `&[T]`: a borrowed run of items in a `Vec`, `{ ptr, len }`.
-    Slice(Box<Type>),
+    /// `&[T]` or `&mut [T]`, and whether it is `&mut`: a borrowed run of
+    /// items in a `Vec`, `{ ptr, len }`.
+    Slice(Box<Type>, bool),
     /// Owned text on the heap: `{ ptr, len, cap }`.
     String,
     /// Text that is not owned: `{ ptr, len }`. A literal's text is in the
@@ -88,8 +89,20 @@ impl Type {
             Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
                 items.iter().any(Type::contains_bstr)
             }
-            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner) => inner.contains_bstr(),
+            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.contains_bstr(),
             _ => false,
+        }
+    }
+
+    /// The ids of the type parameters it mentions.
+    pub fn type_params(&self, found: &mut Vec<usize>) {
+        match self {
+            Type::Param(param) => found.push(param.id),
+            Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
+                items.iter().for_each(|t| t.type_params(found))
+            }
+            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.type_params(found),
+            _ => {}
         }
     }
 
@@ -105,7 +118,7 @@ impl Type {
 
     /// Whether it is a tuple, struct or enum.
     pub fn is_aggregate(&self) -> bool {
-        matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(_))
+        matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(..))
     }
 
     /// `Never` or `Error`, which are compatible with every type.
@@ -141,7 +154,7 @@ impl Type {
             ),
             Type::Ref(inner, mutable) => Type::Ref(Box::new(inner.substitute(args)), *mutable),
             Type::Vec(item) => Type::Vec(Box::new(item.substitute(args))),
-            Type::Slice(item) => Type::Slice(Box::new(item.substitute(args))),
+            Type::Slice(item, mutable) => Type::Slice(Box::new(item.substitute(args)), *mutable),
             other => other.clone(),
         }
     }
@@ -164,7 +177,7 @@ impl fmt::Display for Type {
             Type::Bool => f.write_str("bool"),
             Type::Char => f.write_str("char"),
             Type::Vec(item) => write!(f, "Vec<{}>", item),
-            Type::Slice(item) => write!(f, "&[{}]", item),
+            Type::Slice(item, mutable) => write!(f, "&{}[{}]", if *mutable { "mut " } else { "" }, item),
             Type::Unit => f.write_str("()"),
             Type::String => f.write_str("String"),
             Type::BStr => f.write_str("BStr"),
@@ -350,7 +363,7 @@ impl Types {
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.copy),
             // A `&mut` is the only way to the value while it lives, so it
             // is moved, not copied.
-            Type::String | Type::Vec(_) | Type::Ref(_, true) => false,
+            Type::String | Type::Vec(_) | Type::Ref(_, true) | Type::Slice(_, true) => false,
             _ => true,
         }
     }
@@ -396,7 +409,7 @@ impl Types {
             Type::Struct(named, args) => self.structs[named.id].derives.eq && args.iter().all(eq),
             Type::Enum(named, args) => self.enums[named.id].derives.eq && args.iter().all(eq),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.eq),
-            Type::Vec(item) | Type::Slice(item) | Type::Ref(item, _) => eq(item),
+            Type::Vec(item) | Type::Slice(item, _) | Type::Ref(item, _) => eq(item),
             _ => true,
         }
     }
@@ -407,7 +420,7 @@ impl Types {
     pub fn may_borrow(&self, ty: &Type, params_may: bool) -> bool {
         let may = |t: &Type| self.may_borrow(t, params_may);
         match ty {
-            Type::Ref(..) | Type::BStr | Type::Slice(_) => true,
+            Type::Ref(..) | Type::BStr | Type::Slice(..) => true,
             Type::Param(_) => params_may,
             Type::Tuple(items) => items.iter().any(may),
             Type::Vec(item) => may(item),
@@ -421,15 +434,27 @@ impl Types {
     /// Which parameters, by position, a function's result may borrow from,
     /// by the elision rules: none if the result cannot hold a borrow; only
     /// `self` for a method taking `&self` or `&mut self`; otherwise each
-    /// parameter that can hold one.
+    /// parameter that can hold one. A type parameter in the result carries
+    /// its own borrows, as in Rust, so it may also hold those of every
+    /// parameter whose type mentions it: `fn keep<T>(&self, x: T) -> T`
+    /// may return `x`.
     pub fn returned_borrows(&self, params: &[Type], ret: &Type, self_by_ref: bool) -> Vec<usize> {
         if !self.may_borrow(ret, true) {
             return Vec::new();
         }
-        if self_by_ref {
-            return vec![0];
-        }
-        (0..params.len()).filter(|&i| self.may_borrow(&params[i], true)).collect()
+        let mut in_ret = Vec::new();
+        ret.type_params(&mut in_ret);
+        let carries = |ty: &Type| {
+            let mut found = Vec::new();
+            ty.type_params(&mut found);
+            found.iter().any(|p| in_ret.contains(p))
+        };
+        (0..params.len())
+            .filter(|&i| {
+                let elided = if self_by_ref { i == 0 } else { self.may_borrow(&params[i], true) };
+                elided || carries(&params[i])
+            })
+            .collect()
     }
 
     pub fn is_copy(&self, ty: &Type) -> bool {
@@ -645,12 +670,23 @@ pub enum VecOp {
     /// `v.first()` and `v.last()`: an `Option` of a reference to the item.
     First,
     Last,
+    /// `v.reverse()`, in place.
+    Reverse,
+    /// `v.split_at_mut(i)`: `&mut` slices of the items before `i`, and from
+    /// it, which do not overlap.
+    SplitAtMut,
 }
 
 impl VecOp {
-    /// Whether it changes the `Vec`, which must then be a place that can change.
-    pub fn changes(self) -> bool {
+    /// Whether it changes the length, which only a `Vec` can.
+    pub fn resizes(self) -> bool {
         matches!(self, VecOp::Push | VecOp::Pop | VecOp::Insert | VecOp::Remove | VecOp::Clear)
+    }
+
+    /// Whether it changes the items, or lends them to change: through a
+    /// `&mut`, or in a place that can change.
+    pub fn changes(self) -> bool {
+        self.resizes() || matches!(self, VecOp::Reverse | VecOp::SplitAtMut)
     }
 }
 
@@ -777,7 +813,7 @@ impl Type {
     /// field or returned.
     pub fn contains_ref(&self) -> bool {
         match self {
-            Type::Ref(..) | Type::Slice(_) => true,
+            Type::Ref(..) | Type::Slice(..) => true,
             Type::Tuple(items) | Type::Enum(_, items) => items.iter().any(Type::contains_ref),
             Type::Vec(item) => item.contains_ref(),
             _ => false,
@@ -793,7 +829,7 @@ impl Type {
             Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
                 items.iter().any(Type::has_error)
             }
-            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner) => inner.has_error(),
+            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.has_error(),
             _ => false,
         }
     }
@@ -818,7 +854,8 @@ impl Type {
                 a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.matches(b, solved))
             }
             (Type::Ref(a, m), Type::Ref(b, n)) => m == n && a.matches(b, solved),
-            (Type::Vec(a), Type::Vec(b)) | (Type::Slice(a), Type::Slice(b)) => a.matches(b, solved),
+            (Type::Vec(a), Type::Vec(b)) => a.matches(b, solved),
+            (Type::Slice(a, m), Type::Slice(b, n)) => m == n && a.matches(b, solved),
             (pattern, actual) => pattern == actual,
         }
     }

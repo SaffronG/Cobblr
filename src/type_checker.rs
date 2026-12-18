@@ -1174,11 +1174,7 @@ impl TcEnv {
             TypeKind::Reference(inner) | TypeKind::MutableReference(inner) => {
                 let mutable = matches!(ty.kind, TypeKind::MutableReference(_));
                 if let TypeKind::Slice(item) = &inner.kind {
-                    if mutable {
-                        self.unsupported("`&mut [T]` slices", ty.span.clone());
-                        return Type::Error;
-                    }
-                    return Type::Slice(Box::new(self.resolve_type(item)));
+                    return Type::Slice(Box::new(self.resolve_type(item)), mutable);
                 }
                 let inner_ty = self.resolve_type(inner);
                 return Type::Ref(Box::new(inner_ty), mutable);
@@ -1723,7 +1719,11 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
     let value = infer_expr(env, iter);
     match value.ty.clone() {
         Type::Vec(item) => Some((ForSource::Items(value), *item)),
-        Type::Slice(item) => Some((ForSource::SliceItems(value), Type::Ref(item, false))),
+        // A `&mut` slice is lent to the loop, which may change its items.
+        Type::Slice(item, mutable) => {
+            let value = if mutable { reslice(value, true) } else { value };
+            Some((ForSource::SliceItems(value), Type::Ref(item, mutable)))
+        }
         Type::Ref(inner, mutable) => match *inner {
             Type::Vec(item) => Some((ForSource::ItemRefs(value, mutable), Type::Ref(item, mutable))),
             ty => {
@@ -1911,9 +1911,9 @@ fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span:
     let index = check_expr(env, index, &Type::Int64);
     let item = match place.ty.clone() {
         Type::Vec(item) => *item,
-        // A slice only lends its items, to read.
-        Type::Slice(item) => {
-            place.through = Some((false, base.span.clone()));
+        // A slice lends its items: to change only if it is `&mut`.
+        Type::Slice(item, mutable) => {
+            place.through = Some((mutable, base.span.clone()));
             *item
         }
         ty if ty.is_unknown() => return None,
@@ -1993,6 +1993,14 @@ fn deref_all(mut expr: typed::Expr) -> typed::Expr {
 /// `&e` or `&mut e`. A place is borrowed where it is; anything else is put
 /// in a temporary first.
 fn check_borrow(env: &mut TcEnv, inner: &ast::Expr, mutable: bool, expected: Option<&Type>, span: Span) -> typed::Expr {
+    // `&v[a..b]` is the slice itself, as `v[a..b]` is; `&mut v[a..b]` lets
+    // its items change.
+    if let ExprKind::Index(base, index) = &inner.kind {
+        if let ExprKind::Range(start, end) | ExprKind::RangeInclusive(start, end) = &index.kind {
+            let inclusive = matches!(index.kind, ExprKind::RangeInclusive(..));
+            return infer_slice(env, base, start, end, inclusive, mutable, span);
+        }
+    }
     let value = if is_place(inner) {
         let Some(place) = check_place(env, inner) else {
             return error_expr(span);
@@ -2063,35 +2071,94 @@ fn check_view(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
     }
 }
 
-/// `&v` where a `&[item]` is wanted: a slice of all of a `Vec`, or a slice
-/// as it is. References are looked through.
-fn check_slice_view(env: &mut TcEnv, inner: &ast::Expr, item: &Type, span: Span) -> typed::Expr {
+/// `&v` or `&mut v` (as `borrowed_mut` says) where a `&[item]` or, when
+/// `wanted_mut`, a `&mut [item]` is wanted: a slice of all of a `Vec`, or a
+/// slice as it is. References are looked through. A `&mut` slice may be
+/// used where a `&` one is wanted, but not the other way round.
+fn check_slice_view(
+    env: &mut TcEnv,
+    inner: &ast::Expr,
+    item: &Type,
+    borrowed_mut: bool,
+    wanted_mut: bool,
+    span: Span,
+) -> typed::Expr {
+    let wanted = Type::Slice(Box::new(item.clone()), wanted_mut);
+    // `&v[a..b]` and `&mut v[a..b]` are slices already.
+    if let ExprKind::Index(_, index) = &inner.kind {
+        if matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeInclusive(..)) {
+            let value = check_borrow(env, inner, borrowed_mut, None, span.clone());
+            return match &value.ty {
+                Type::Slice(found, mutable) if compatible(found, item) && (*mutable || !wanted_mut) => {
+                    if *mutable == wanted_mut { value } else { reslice(value, false) }
+                }
+                ty if ty.is_unknown() => value,
+                ty => {
+                    env.error(mismatch(&wanted, ty, span.clone()));
+                    error_expr(span)
+                }
+            };
+        }
+    }
     let value = if is_place(inner) {
-        let Some(place) = check_place(env, inner) else {
+        let Some(mut place) = check_place(env, inner) else {
             return error_expr(span);
         };
-        deref_all(place.expr)
+        while let Type::Ref(pointee, through) = place.ty.clone() {
+            place.expr = deref(place.expr, (*pointee).clone());
+            place.ty = *pointee;
+            place.through = Some((through, inner.span.clone()));
+        }
+        if borrowed_mut && matches!(place.ty, Type::Vec(_)) {
+            require_writable(env, &place, inner, "borrow");
+        }
+        place.expr
     } else {
         deref_all(infer_expr(env, inner))
     };
-    let wanted = Type::Slice(Box::new(item.clone()));
+    let shown = |ty: &Type| Type::Ref(Box::new(ty.clone()), borrowed_mut);
     match &value.ty {
-        Type::Vec(found) if compatible(found, item) => typed::Expr { span, ..slice_of(value) },
-        Type::Slice(found) if compatible(found, item) => value,
+        _ if wanted_mut && !borrowed_mut => {
+            env.error(mismatch(&wanted, &shown(&value.ty), span.clone()));
+            error_expr(span)
+        }
+        Type::Vec(found) if compatible(found, item) => typed::Expr { span, ..slice_of(value, wanted_mut) },
+        Type::Slice(found, mutable) if compatible(found, item) => {
+            if wanted_mut && !mutable {
+                env.error(mismatch(&wanted, &value.ty, span.clone()));
+                return error_expr(span);
+            }
+            reslice(value, wanted_mut)
+        }
         ty if ty.is_unknown() => base_or_error(value, span),
         ty => {
-            env.error(mismatch(&wanted, &Type::Ref(Box::new(ty.clone()), false), span.clone()));
+            env.error(mismatch(&wanted, &shown(ty), span.clone()));
             error_expr(span)
         }
     }
 }
 
-/// A slice of all of a `Vec`, which borrows it.
-fn slice_of(vec: typed::Expr) -> typed::Expr {
+/// A slice of all of a `Vec`, which borrows it, `&mut` if `mutable`.
+fn slice_of(vec: typed::Expr, mutable: bool) -> typed::Expr {
     let span = vec.span.clone();
-    let ty = Type::Slice(Box::new(vec_item(&vec.ty)));
+    let ty = Type::Slice(Box::new(vec_item(&vec.ty)), mutable);
     typed::Expr {
         kind: typed::ExprKind::View(Box::new(vec)),
+        ty,
+        span,
+    }
+}
+
+/// A slice lent on, as a `&mut` is: `&*s`, or `&mut *s` if `mutable`. A
+/// `&` slice is copied, so it needs nothing.
+fn reslice(slice: typed::Expr, mutable: bool) -> typed::Expr {
+    if !matches!(slice.ty, Type::Slice(_, true)) {
+        return slice;
+    }
+    let span = slice.span.clone();
+    let ty = Type::Slice(Box::new(vec_item(&slice.ty)), mutable);
+    typed::Expr {
+        kind: typed::ExprKind::View(Box::new(slice)),
         ty,
         span,
     }
@@ -2100,7 +2167,7 @@ fn slice_of(vec: typed::Expr) -> typed::Expr {
 /// The item type of a `Vec` or slice.
 fn vec_item(ty: &Type) -> Type {
     match ty {
-        Type::Vec(item) | Type::Slice(item) => (**item).clone(),
+        Type::Vec(item) | Type::Slice(item, _) => (**item).clone(),
         _ => Type::Error,
     }
 }
@@ -2170,7 +2237,7 @@ fn vec_literal(env: &mut TcEnv, items: &[ast::Expr], expected: Option<&Type>, sp
 fn infer_index(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span) -> typed::Expr {
     if let ExprKind::Range(start, end) | ExprKind::RangeInclusive(start, end) = &index.kind {
         let inclusive = matches!(index.kind, ExprKind::RangeInclusive(..));
-        return infer_slice(env, base, start, end, inclusive, span);
+        return infer_slice(env, base, start, end, inclusive, false, span);
     }
     if is_place(base) {
         return match check_index_place(env, base, index, span.clone()) {
@@ -2181,7 +2248,7 @@ fn infer_index(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span)
     let value = deref_all(infer_expr(env, base));
     let index = check_expr(env, index, &Type::Int64);
     match value.ty.clone() {
-        Type::Vec(item) | Type::Slice(item) => typed::Expr {
+        Type::Vec(item) | Type::Slice(item, _) => typed::Expr {
             kind: typed::ExprKind::Index(Box::new(value), Box::new(index)),
             ty: *item,
             span,
@@ -2209,46 +2276,76 @@ fn index_error(env: &mut TcEnv, ty: &Type, span: Span) {
 }
 
 /// `s[a..b]` or `s[a..=b]`: a `BStr` of the bytes from `a`, which views a
-/// `String` as `&s` does.
+/// `String` as `&s` does, or a slice of the items of a `Vec` or slice.
+/// `&mut v[a..b]` is a `&mut` slice, which `v` must allow.
 fn infer_slice(
     env: &mut TcEnv,
     base: &ast::Expr,
     start: &ast::Expr,
     end: &ast::Expr,
     inclusive: bool,
+    mutable: bool,
     span: Span,
 ) -> typed::Expr {
+    let mut place = None;
     let text = if is_place(base) {
         match check_place(env, base) {
-            Some(place) => place.expr,
+            Some(mut found) => {
+                // Through references, the last one decides whether the
+                // items can change.
+                while let Type::Ref(pointee, through) = found.ty.clone() {
+                    found.expr = deref(found.expr, (*pointee).clone());
+                    found.ty = *pointee;
+                    found.through = Some((through, base.span.clone()));
+                }
+                let expr = found.expr.clone();
+                place = Some(found);
+                expr
+            }
             None => error_expr(base.span.clone()),
         }
     } else {
-        infer_expr(env, base)
+        deref_all(infer_expr(env, base))
     };
-    let text = deref_all(text);
     let start = check_expr(env, start, &Type::Int64);
     let end = check_expr(env, end, &Type::Int64);
-    match &text.ty {
-        Type::String | Type::BStr => typed::Expr {
-            kind: typed::ExprKind::Slice(Box::new(text), Box::new(start), Box::new(end), inclusive),
-            ty: Type::BStr,
-            span,
-        },
-        Type::Vec(item) | Type::Slice(item) => {
-            let ty = Type::Slice(item.clone());
-            typed::Expr {
-                kind: typed::ExprKind::Slice(Box::new(text), Box::new(start), Box::new(end), inclusive),
-                ty,
-                span,
+    let slice = |ty| typed::Expr {
+        kind: typed::ExprKind::Slice(Box::new(text.clone()), Box::new(start.clone()), Box::new(end.clone()), inclusive),
+        ty,
+        span: span.clone(),
+    };
+    match text.ty.clone() {
+        Type::String | Type::BStr if mutable => {
+            env.error(
+                Diagnostic::error("E0216", "text cannot be sliced as mutable")
+                    .primary(span.clone(), "a `&mut` slice of text")
+                    .help("change a `String` with its methods, such as `push_str`"),
+            );
+            error_expr(span)
+        }
+        Type::String | Type::BStr => slice(Type::BStr),
+        Type::Slice(_, false) if mutable => {
+            env.error(
+                Diagnostic::error("E0216", "cannot borrow the items of a `&` slice as mutable")
+                    .primary(base.span.clone(), format!("this is `{}`", text.ty))
+                    .help("make it a `&mut` slice"),
+            );
+            error_expr(span)
+        }
+        Type::Vec(item) | Type::Slice(item, _) => {
+            if mutable && matches!(text.ty, Type::Vec(_)) {
+                if let Some(place) = &place {
+                    require_writable(env, place, base, "borrow");
+                }
             }
+            slice(Type::Slice(item, mutable))
         }
         ty if ty.is_unknown() => base_or_error(text, span),
         ty => {
             env.error(
                 Diagnostic::error("E0212", format!("cannot slice `{}`", ty))
                     .primary(base.span.clone(), format!("this is `{}`", ty))
-                    .note("only text can be sliced"),
+                    .note("only text, a `Vec` or a slice can be sliced"),
             );
             error_expr(span)
         }
@@ -2438,8 +2535,11 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         return check_view(env, inner, expr.span.clone());
     }
     // `&v` where a slice is wanted is a slice of all of the `Vec`.
-    if let (ExprKind::Reference(inner), Type::Slice(item)) = (&expr.kind, expected) {
-        return check_slice_view(env, inner, item, expr.span.clone());
+    if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Slice(item, wanted_mut)) =
+        (&expr.kind, expected)
+    {
+        let borrowed_mut = matches!(expr.kind, ExprKind::MutReference(_));
+        return check_slice_view(env, inner, item, borrowed_mut, *wanted_mut, expr.span.clone());
     }
     // `let r: &i32 = &5;` makes the 5 an i32.
     if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Ref(pointee, _)) = (&expr.kind, expected) {
@@ -2514,13 +2614,21 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         },
         _ => infer_expr(env, expr),
     };
-    // A reference to a `Vec`, where a slice is wanted, is looked through.
-    if let (Type::Slice(_), Type::Ref(..)) = (expected, &found.ty) {
+    // A reference to a `Vec`, where a slice is wanted, is looked through;
+    // only a `&mut` one makes a `&mut` slice.
+    if let (Type::Slice(_, wanted_mut), Type::Ref(_, mutable)) = (expected, &found.ty) {
         let target = deref_all(found.clone());
         if let Type::Vec(_) = target.ty {
-            if compatible(&Type::Slice(Box::new(vec_item(&target.ty))), expected) {
-                return slice_of(target);
+            let item = vec_item(&target.ty);
+            if (*mutable || !wanted_mut) && compatible(&Type::Slice(Box::new(item), *wanted_mut), expected) {
+                return slice_of(target, *wanted_mut);
             }
+        }
+    }
+    // A `&mut` slice where a `&` one is wanted is lent as one.
+    if let (Type::Slice(item, false), Type::Slice(found_item, true)) = (expected, &found.ty) {
+        if compatible(found_item, item) {
+            return reslice(found, false);
         }
     }
     // A reference to text, where text is wanted, is looked through.
@@ -4200,6 +4308,10 @@ fn reborrow_args(args: Vec<typed::Expr>, params: &[Type]) -> Vec<typed::Expr> {
                     span,
                 }
             }
+            // A `&mut` slice too, as `&mut *s`.
+            Some(Type::Slice(_, true)) if matches!(arg.ty, Type::Slice(_, true)) && is_typed_place(&arg) => {
+                reslice(arg, true)
+            }
             _ => arg,
         })
         .collect()
@@ -4288,6 +4400,8 @@ impl Solver {
                 a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.unify(a, b))
             }
             (Type::Ref(a, m), Type::Ref(b, n)) => m == n && self.unify(a, b),
+            (Type::Vec(a), Type::Vec(b)) => self.unify(a, b),
+            (Type::Slice(a, m), Type::Slice(b, n)) => m == n && self.unify(a, b),
             (pattern, actual) => compatible(actual, pattern),
         }
     }
@@ -4337,7 +4451,7 @@ fn mentions_params(ty: &Type) -> bool {
     match ty {
         Type::Param(_) => true,
         Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => items.iter().any(mentions_params),
-        Type::Ref(inner, _) => mentions_params(inner),
+        Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => mentions_params(inner),
         _ => false,
     }
 }
@@ -4592,7 +4706,7 @@ fn builtin_method(
     span: Span,
 ) -> Option<typed::Expr> {
     let name = method.kind.as_str();
-    if let Type::Vec(item) | Type::Slice(item) = ty {
+    if let Type::Vec(item) | Type::Slice(item, _) = ty {
         if let Some(result) = vec_method(env, receiver, place, value, item, method, args, span.clone()) {
             return Some(result);
         }
@@ -4702,6 +4816,11 @@ fn vec_method(
         "clear" => (VecOp::Clear, vec![], Type::Unit),
         "first" => (VecOp::First, vec![], Type::option(Type::Ref(Box::new(item.clone()), false))),
         "last" => (VecOp::Last, vec![], Type::option(Type::Ref(Box::new(item.clone()), false))),
+        "reverse" => (VecOp::Reverse, vec![], Type::Unit),
+        "split_at_mut" => {
+            let half = Type::Slice(Box::new(item.clone()), true);
+            (VecOp::SplitAtMut, vec![Type::Int64], Type::Tuple(vec![half.clone(), half]))
+        }
         _ => return None,
     };
     let name = &method.kind;
@@ -4719,7 +4838,7 @@ fn vec_method(
         return Some(error_expr(span));
     }
     let value = deref_all(value.clone());
-    if op.changes() && matches!(value.ty, Type::Slice(_)) {
+    if op.resizes() && matches!(value.ty, Type::Slice(..)) {
         env.error(
             Diagnostic::error("E0222", format!("a slice has no method `{}`", name))
                 .primary(method.span.clone(), "a slice cannot change its length")
@@ -4729,6 +4848,16 @@ fn vec_method(
     }
     if op.changes() {
         match (&value.kind, place) {
+            // A `&mut` slice can change its items, wherever it is.
+            _ if matches!(value.ty, Type::Slice(_, true)) => {}
+            _ if matches!(value.ty, Type::Slice(_, false)) => {
+                env.error(
+                    Diagnostic::error("E0216", format!("`{}` needs a `&mut` slice", name))
+                        .primary(receiver.span.clone(), format!("this is `{}`", value.ty))
+                        .help("make it a `&mut` slice"),
+                );
+                return Some(error_expr(span));
+            }
             (typed::ExprKind::Deref(r), _) if matches!(r.ty, Type::Ref(_, false)) => {
                 env.error(
                     Diagnostic::error("E0216", format!("`{}` needs a `&mut Vec`", name))

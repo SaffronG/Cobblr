@@ -1,0 +1,109 @@
+// `&mut [T]` slices (Phase 4e): changing items through them, reversing,
+// and splitting into halves that can both change.
+
+fn double_all(items: &mut [int]) {
+    for item in items {
+        *item *= 2;
+    }
+}
+
+fn fill(items: &mut [int], value: int) {
+    let mut i = 0;
+    while i < items.len() {
+        items[i] = value;
+        i += 1;
+    }
+}
+
+fn sum(items: &[int]) -> int {
+    let mut total = 0;
+    for item in items {
+        total += *item;
+    }
+    total
+}
+
+// Merge two sorted runs into `out`.
+fn merge(left: &[int], right: &[int], out: &mut Vec<int>) {
+    let mut i = 0;
+    let mut j = 0;
+    while i < left.len() && j < right.len() {
+        if left[i] <= right[j] {
+            out.push(left[i]);
+            i += 1;
+        } else {
+            out.push(right[j]);
+            j += 1;
+        }
+    }
+    while i < left.len() {
+        out.push(left[i]);
+        i += 1;
+    }
+    while j < right.len() {
+        out.push(right[j]);
+        j += 1;
+    }
+}
+
+// Sort each half in place, then merge them.
+fn merge_sort(items: &mut [int]) {
+    let n = items.len();
+    if n < 2 {
+        return;
+    }
+    let mut merged: Vec<int> = [];
+    let (left, right) = items.split_at_mut(n / 2);
+    merge_sort(left);
+    merge_sort(right);
+    merge(left, right, &mut merged);
+    let mut i = 0;
+    for value in merged {
+        items[i] = value;
+        i += 1;
+    }
+}
+
+fn main() {
+    let mut v = [1, 2, 3, 4, 5, 6];
+    double_all(&mut v);
+    println("{}", v); //= [2, 4, 6, 8, 10, 12]
+
+    double_all(&mut v[1..3]);
+    println("{}", v); //= [2, 8, 12, 8, 10, 12]
+
+    let s = &mut v[3..6];
+    fill(s, 0);
+    s[0] = 7;
+    println("{} {}", s, s.len()); //= [7, 0, 0] 3
+    println("{}", sum(s)); //= 7
+    println("{}", v); //= [2, 8, 12, 7, 0, 0]
+
+    v.reverse();
+    println("{}", v); //= [0, 0, 7, 12, 8, 2]
+    let tail = &mut v[2..5];
+    tail.reverse();
+    println("{}", v); //= [0, 0, 8, 12, 7, 2]
+
+    let (front, back) = v.split_at_mut(2);
+    front[0] = back[0];
+    back[1] = 99;
+    println("{} {}", front, back); //= [8, 0] [8, 99, 7, 2]
+
+    // The read-only methods work on slices too.
+    let view = &v[1..4];
+    println("{} {} {} {}", view.contains(&99), view.is_empty(), view.first(), view.last()); //= true false Some(0) Some(99)
+
+    let mut words = ["pear".to_string(), "fig".to_string(), "apple".to_string()];
+    words.reverse();
+    println("{}", words); //= ["apple", "fig", "pear"]
+
+    let mut numbers = [38, 27, 43, 3, 9, 82, 10, 3];
+    merge_sort(&mut numbers);
+    println("{}", numbers); //= [3, 3, 9, 10, 27, 38, 43, 82]
+
+    let mut empty: Vec<int> = [];
+    empty.reverse();
+    let (none, all) = empty.split_at_mut(0);
+    println("{} {}", none.len(), all.len()); //= 0 0
+}

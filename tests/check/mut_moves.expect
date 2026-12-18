@@ -13,4 +13,14 @@ error[E0228]: `r1` was moved
   = note: `&mut i64` is not `Copy`, so using it moves it
   = help: to lend it instead, write `&mut *r1`
 
-1 error in mut_moves.cblr
+error[E0228]: `s` was moved
+  --> mut_moves.cblr:13:5
+   |
+12 |     let t = s;
+   |             - moved here
+13 |     s[0] = 1;
+   |     ^ used here after the move
+   |
+   = note: `&mut [i64]` is not `Copy`, so using it moves it
+
+2 errors in mut_moves.cblr

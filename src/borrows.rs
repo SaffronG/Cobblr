@@ -8,15 +8,20 @@
 //! A loan is held by the variables it was stored in, and by a call argument
 //! until the call returns. It is live while something holding it will still
 //! be used: borrows end at their last use, as in Rust, rather than at the end
-//! of a scope. As references cannot yet be stored in fields or returned, this
-//! only has to follow one function at a time.
+//! of a scope. A variable holds each loan at a part of its value, a path of
+//! field indexes, so that one field of a struct or tuple does not keep
+//! another's borrows alive. What is behind a reference or in a `Vec` is not
+//! told apart.
 //!
-//! A `BStr` view of a `String` is a loan too. A `BStr` may be stored and
-//! returned, unlike a reference, as long as it is not a view: the text of a
-//! literal lasts forever. So a value holding loans may not be stored in a
-//! tuple, struct or variant, or returned. A `BStr` parameter may be a view of
-//! the caller's, so it holds an "outside" loan, which conflicts with nothing
-//! but cannot be returned either.
+//! A `BStr` view of a `String` is a loan too. What a parameter borrows is an
+//! "outside" loan, which conflicts with nothing here: the caller checks it.
+//! A function's result may only hold the outside loans of the parameters the
+//! elision rules allow. A borrow stored through a parameter, into the
+//! caller's value, must come from another parameter: each function records
+//! which parameters flow into which, and each call applies that, so after
+//! `add(&mut names, &s)` the caller's `names` holds the loan on `s`. Those
+//! flows are worked out for every function together, again and again until
+//! they stop changing, as functions may call each other.
 //!
 //! "Will still be used" is decided by numbering the expressions in the order
 //! they are evaluated, with two corrections: a use in another branch of the
@@ -30,18 +35,35 @@ use crate::typed::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// Which parameter's borrows, by position, a function may store into what
+/// which other parameter points to: `(from, into)`.
+type Flows = BTreeSet<(usize, usize)>;
+
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut errors = Vec::new();
-    for function in &program.functions {
-        // First record where each local is used, then check with that known.
-        let mut collect = Borrows::new(program, function, HashMap::new(), false);
-        collect.function(function);
-        let uses = collect.uses;
-        let mut check = Borrows::new(program, function, uses, true);
-        check.function(function);
-        errors.extend(check.errors);
+    let mut flows: Vec<Flows> = vec![Flows::new(); program.functions.len()];
+    // Flows only grow, so this ends; the last time round, nothing changed,
+    // so its errors were found with every flow known.
+    loop {
+        let mut errors = Vec::new();
+        let mut changed = false;
+        for (i, function) in program.functions.iter().enumerate() {
+            // First record where each local is used, then check with that known.
+            let mut collect = Borrows::new(program, function, &flows, HashMap::new(), false);
+            collect.function(function);
+            let uses = collect.uses;
+            let mut check = Borrows::new(program, function, &flows, uses, true);
+            check.function(function);
+            let (found, function_errors) = (check.found, check.errors);
+            errors.extend(function_errors);
+            if !found.is_subset(&flows[i]) {
+                flows[i].extend(found);
+                changed = true;
+            }
+        }
+        if !changed {
+            return errors;
+        }
     }
-    errors
 }
 
 /// A path element standing for following a reference: `*r` is `r` with the
@@ -130,13 +152,67 @@ enum Held {
     BlockValue,
 }
 
+/// The loans a value holds, each with the part of the value holding it: a
+/// path of field indexes, where the empty path means any part.
+type Loans = BTreeSet<(Vec<usize>, usize)>;
+
+/// Where each local is used, and the part of it used.
+type Uses = HashMap<LocalId, Vec<(Point, Vec<usize>)>>;
+
 /// The loans each variable may hold at a point.
-type Holders = HashMap<LocalId, BTreeSet<usize>>;
+type Holders = HashMap<LocalId, Loans>;
+
+/// The loans themselves, whatever part holds them.
+fn flat(loans: &Loans) -> BTreeSet<usize> {
+    loans.iter().map(|(_, loan)| *loan).collect()
+}
+
+/// Loans held by the whole of a value.
+fn whole(loans: impl IntoIterator<Item = usize>) -> Loans {
+    loans.into_iter().map(|loan| (Vec::new(), loan)).collect()
+}
+
+/// What the part of a value at `path` holds. Past a reference or an item of
+/// a `Vec`, parts are not told apart.
+fn project(loans: &Loans, path: &[usize]) -> Loans {
+    let fields = path.iter().position(|&p| p == DEREF || p == INDEX).unwrap_or(path.len());
+    let (prefix, beyond) = (&path[..fields], fields < path.len());
+    loans
+        .iter()
+        .filter_map(|(at, loan)| {
+            let rest = if at.starts_with(prefix) {
+                at[prefix.len()..].to_vec()
+            } else if prefix.starts_with(at) {
+                Vec::new()
+            } else {
+                return None;
+            };
+            Some((if beyond { Vec::new() } else { rest }, *loan))
+        })
+        .collect()
+}
+
+/// Loans held by field `index` of a new value.
+fn inside(loans: Loans, index: usize) -> Loans {
+    loans
+        .into_iter()
+        .map(|(mut at, loan)| {
+            at.insert(0, index);
+            (at, loan)
+        })
+        .collect()
+}
 
 struct Borrows<'a> {
     types: &'a Types,
     /// Every function, for what each call's result may borrow.
     functions: &'a [Function],
+    /// What each function stores from one parameter through another.
+    flows: &'a [Flows],
+    /// This function's flows, found while checking it.
+    found: Flows,
+    /// Each parameter's position.
+    param_index: HashMap<LocalId, usize>,
     /// The parameters the function's result may borrow from.
     returnable: Vec<LocalId>,
     names: &'a HashMap<LocalId, String>,
@@ -144,7 +220,7 @@ struct Borrows<'a> {
     bounds: &'a [Bounds],
     checking: bool,
     /// Where each local is used, recorded by the first pass.
-    uses: HashMap<LocalId, Vec<Point>>,
+    uses: Uses,
     order: usize,
     frames: Vec<Frame>,
     next_construct: usize,
@@ -172,10 +248,19 @@ fn overlaps(a: &[usize], b: &[usize]) -> bool {
 }
 
 impl<'a> Borrows<'a> {
-    fn new(program: &'a Program, function: &'a Function, uses: HashMap<LocalId, Vec<Point>>, checking: bool) -> Self {
+    fn new(
+        program: &'a Program,
+        function: &'a Function,
+        flows: &'a [Flows],
+        uses: Uses,
+        checking: bool,
+    ) -> Self {
         Borrows {
             types: &program.types,
             functions: &program.functions,
+            flows,
+            found: Flows::new(),
+            param_index: function.params.iter().enumerate().map(|(i, (local, _))| (*local, i)).collect(),
             returnable: function.ret_borrows.iter().map(|&i| function.params[i].0).collect(),
             names: &function.names,
             bounds: &function.bounds,
@@ -195,9 +280,10 @@ impl<'a> Borrows<'a> {
     }
 
     fn function(&mut self, function: &Function) {
-        // What a parameter borrows is outside: it outlives the call.
+        // What a parameter borrows is outside: it outlives the call. A value
+        // of a type parameter may hold borrows too.
         for (local, ty) in &function.params {
-            if self.types.may_borrow(ty, false) {
+            if self.types.may_borrow(ty, true) {
                 let name = self.names.get(local).cloned().unwrap_or_default();
                 self.loans.push(Loan {
                     local: *local,
@@ -207,7 +293,7 @@ impl<'a> Borrows<'a> {
                     name,
                     span: Span::default(),
                 });
-                self.hold(*local, BTreeSet::from([self.loans.len() - 1]));
+                self.hold(*local, whole([self.loans.len() - 1]));
             }
         }
         self.body = true;
@@ -220,15 +306,15 @@ impl<'a> Borrows<'a> {
     /// What a function returns may only borrow from the parameters its
     /// signature says, by the elision rules: never from its own variables,
     /// which are dropped as it returns.
-    fn check_return(&mut self, e: &Expr, loans: &BTreeSet<usize>) {
+    fn check_return(&mut self, e: &Expr, loans: &Loans) {
         if !self.checking || !self.types.may_borrow(&e.ty, true) {
             return;
         }
-        for &id in loans {
+        for id in flat(loans) {
             let loan = &self.loans[id];
             // Borrowing through a reference: what that reference borrows
             // is among the loans too, and decides.
-            if loan.path.first() == Some(&DEREF) {
+            if loan.path.contains(&DEREF) {
                 continue;
             }
             if loan.outside && self.returnable.contains(&loan.local) {
@@ -262,43 +348,81 @@ impl<'a> Borrows<'a> {
     }
 
     /// A value holding `loans` is stored into a part of the place `target`,
-    /// rooted at `local` along `path`, which then holds them too. Stored
-    /// through a reference, it goes into what the reference borrows; one
-    /// that came from a parameter may only take borrows of that same
-    /// parameter, as nothing says how long anything else lasts.
-    fn store_into(&mut self, target: &Expr, local: LocalId, path: &[usize], loans: &BTreeSet<usize>) {
+    /// rooted at `local` along `path`, which then holds them too: in place
+    /// of what that part held if `replace`, else as well, as when pushing.
+    /// Stored through a reference, it goes into what the reference borrows.
+    fn store_into(&mut self, target: &Expr, local: LocalId, path: &[usize], loans: &Loans, replace: bool) {
         if loans.is_empty() {
             return;
         }
-        if !path.contains(&DEREF) {
-            self.holders.entry(local).or_default().extend(loans.iter().copied());
+        if let Some(deref) = path.iter().position(|&p| p == DEREF) {
+            let references = flat(&project(&self.held_by(local), &path[..deref]));
+            self.store_through(target, &references, loans, false);
             return;
         }
-        for target_loan in self.held_by(local) {
-            let into = &self.loans[target_loan];
+        let entry = self.holders.entry(local).or_default();
+        match path.iter().position(|&p| p == INDEX) {
+            // One part, and only it, gets a new value.
+            None if replace => {
+                entry.retain(|(at, _)| !at.starts_with(path));
+                entry.extend(loans.iter().map(|(at, loan)| ([path, at].concat(), *loan)));
+            }
+            // An item of a `Vec` could be any of them.
+            found => {
+                let prefix = &path[..found.unwrap_or(path.len())];
+                entry.extend(flat(loans).into_iter().map(|loan| (prefix.to_vec(), loan)));
+            }
+        }
+    }
+
+    /// Store a value holding `loans` into what the references holding
+    /// `references` point to, which then holds them; only a `&mut` can be
+    /// stored through. A reference that came from a parameter points into
+    /// the caller's value, so only a borrow from another parameter may go
+    /// there, which is recorded as a flow. `by_call` is whether a call does
+    /// the storing, for the message.
+    fn store_through(&mut self, target: &Expr, references: &BTreeSet<usize>, loans: &Loans, by_call: bool) {
+        let loans = flat(loans);
+        for &reference in references {
+            let into = &self.loans[reference];
             if !into.outside {
-                let owner = into.local;
-                self.holders.entry(owner).or_default().extend(loans.iter().copied());
+                if into.mutable {
+                    let (owner, path) = (into.local, into.path.clone());
+                    let fields = path.iter().position(|&p| p == DEREF || p == INDEX).unwrap_or(path.len());
+                    let entry = self.holders.entry(owner).or_default();
+                    entry.extend(loans.iter().map(|&loan| (path[..fields].to_vec(), loan)));
+                }
                 continue;
             }
-            let foreign = loans.iter().copied().find(|&l| {
-                l != target_loan && self.loans[l].path.first() != Some(&DEREF)
-            });
-            if let Some(foreign) = foreign {
+            for &loan in &loans {
+                let from = &self.loans[loan];
+                // Through a reference, what it borrows is among the loans
+                // too, and decides.
+                if loan == reference || from.path.contains(&DEREF) {
+                    continue;
+                }
+                if from.outside {
+                    if let (Some(&i), Some(&j)) = (self.param_index.get(&from.local), self.param_index.get(&into.local)) {
+                        self.found.insert((i, j));
+                        continue;
+                    }
+                }
                 if !self.checking || !self.reported.insert((target.span.start, target.span.end)) {
                     return;
                 }
-                let (stored, through) = (self.loans[foreign].name.clone(), into.name.clone());
-                let stored = if self.loans[foreign].local.0 >= FIRST_TEMPORARY { "a temporary value".to_string() } else { format!("`{}`", stored) };
-                self.errors.push(
-                    Diagnostic::error("E0247", format!("cannot store a borrow of {} through `{}`", stored, through))
-                        .primary(target.span.clone(), "stored here")
-                        .note(format!(
-                            "`{}` points into the caller's value, which may outlive {}",
-                            through, stored
-                        ))
-                        .note("without lifetime annotations, a borrow stored through a parameter must come from that same parameter"),
-                );
+                let into = &self.loans[reference];
+                let temporary = from.local.0 >= FIRST_TEMPORARY;
+                let stored = if temporary { "a temporary value".to_string() } else { format!("`{}`", from.name) };
+                let mut error =
+                    Diagnostic::error("E0247", format!("cannot store a borrow of {} through `{}`", stored, into.name))
+                        .primary(target.span.clone(), if by_call { "the call stores it here" } else { "stored here" });
+                if !temporary {
+                    error = error.secondary(from.span.clone(), format!("`{}` is borrowed here", from.name));
+                }
+                error = error
+                    .note(format!("`{}` points into the caller's value, which outlives {}", into.name, stored))
+                    .note("a borrow stored through a parameter must come from a parameter");
+                self.errors.push(error);
                 return;
             }
         }
@@ -320,14 +444,14 @@ impl<'a> Borrows<'a> {
     /// Check a block, returning the loans its value holds. Its variables are
     /// dropped at its end, which conflicts with the loans still live there,
     /// including those of the value it gives.
-    fn block(&mut self, block: &Block) -> BTreeSet<usize> {
+    fn block(&mut self, block: &Block) -> Loans {
         let is_body = std::mem::take(&mut self.body);
         let mut declared = Vec::new();
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let { local, ty, value, .. } => declared.push((*local, ty.clone(), value.span.clone())),
                 Stmt::LetPattern { pattern, value, .. } => {
-                    bindings(pattern, &mut |local| declared.push((local, Type::Unit, value.span.clone())))
+                    bindings(pattern, &[], &mut |local, _| declared.push((local, Type::Unit, value.span.clone())))
                 }
                 _ => {}
             }
@@ -335,12 +459,12 @@ impl<'a> Borrows<'a> {
         }
         let loans = match &block.value {
             Some(value) => self.expr(value, false),
-            None => BTreeSet::new(),
+            None => Loans::new(),
         };
         // Text returned from the body that is a view is reported as that,
         // rather than also as a variable dropped while borrowed.
         let returned_view = is_body && block.value.as_ref().is_some_and(|v| self.types.may_borrow(&v.ty, true));
-        let held = if returned_view { BTreeSet::new() } else { loans.clone() };
+        let held = if returned_view { BTreeSet::new() } else { flat(&loans) };
         self.drop_locals(&declared, &held);
         loans
     }
@@ -372,7 +496,7 @@ impl<'a> Borrows<'a> {
             }
             Stmt::LetPattern { pattern, value, .. } => {
                 let loans = self.expr(value, true);
-                bindings(pattern, &mut |local| self.hold(local, loans.clone()));
+                bindings(pattern, &[], &mut |local, path| self.hold(local, project(&loans, path)));
             }
             Stmt::Assign(target, value) => {
                 let loans = self.expr(value, true);
@@ -385,9 +509,9 @@ impl<'a> Borrows<'a> {
                         self.hold(local, loans);
                     }
                     Some((local, path)) => {
-                        self.record_use(local, &target.span);
+                        self.record_use(local, &path, &target.span);
                         self.access(target, local, &path, Access::Write);
-                        self.store_into(target, local, &path, &loans);
+                        self.store_into(target, local, &path, &loans, true);
                     }
                     None => {
                         self.expr(target, false);
@@ -415,13 +539,13 @@ impl<'a> Borrows<'a> {
                         (BTreeSet::new(), false)
                     }
                     // Each item holds what the `Vec` held.
-                    ForSource::Items(e) => (self.expr(e, true), true),
-                    ForSource::ItemRefs(e, _) | ForSource::SliceItems(e) => (self.expr(e, false), true),
+                    ForSource::Items(e) => (flat(&self.expr(e, true)), true),
+                    ForSource::ItemRefs(e, _) | ForSource::SliceItems(e) => (flat(&self.expr(e, false)), true),
                     // A `String` the loop goes through cannot change meanwhile.
                     ForSource::Chars(e) | ForSource::Bytes(e) if e.ty == Type::String && place(e).is_some() => {
-                        (self.borrow(e, e, false), false)
+                        (flat(&self.borrow(e, e, false)), false)
                     }
-                    ForSource::Chars(e) | ForSource::Bytes(e) => (self.expr(e, false), false),
+                    ForSource::Chars(e) | ForSource::Bytes(e) => (flat(&self.expr(e, false)), false),
                 };
                 let variable = (f.local, f.ty.clone(), f.local_span.clone());
                 self.loop_body(None, &f.body, Some(variable), held, variable_holds);
@@ -456,14 +580,14 @@ impl<'a> Borrows<'a> {
                 self.expr(cond, false);
             }
             if let (Some((local, ..)), true) = (&variable, variable_holds) {
-                self.hold(*local, held.clone());
+                self.hold(*local, whole(held.iter().copied()));
             }
             let outer = self.temporaries.len();
             self.temporaries.extend(held.iter().map(|&loan| (loan, Held::Loop)));
             let loans = self.block(body);
             self.temporaries.truncate(outer);
             if let Some(variable) = &variable {
-                self.drop_locals(std::slice::from_ref(variable), &loans);
+                self.drop_locals(std::slice::from_ref(variable), &flat(&loans));
             }
             let next = union(seen.clone(), std::mem::take(&mut self.holders));
             if next == seen || !self.checking {
@@ -476,7 +600,7 @@ impl<'a> Borrows<'a> {
         self.holders = seen;
     }
 
-    fn hold(&mut self, local: LocalId, loans: BTreeSet<usize>) {
+    fn hold(&mut self, local: LocalId, loans: Loans) {
         if loans.is_empty() {
             self.holders.remove(&local);
         } else {
@@ -484,43 +608,47 @@ impl<'a> Borrows<'a> {
         }
     }
 
-    fn held_by(&self, local: LocalId) -> BTreeSet<usize> {
+    fn held_by(&self, local: LocalId) -> Loans {
         self.holders.get(&local).cloned().unwrap_or_default()
     }
 
-    fn record_use(&mut self, local: LocalId, span: &Span) {
+    /// A use of the part of `local` at `path`. Past a reference or an item
+    /// of a `Vec`, parts are not told apart.
+    fn record_use(&mut self, local: LocalId, path: &[usize], span: &Span) {
         if !self.checking {
             let point = self.point(span);
-            self.uses.entry(local).or_default().push(point);
+            let fields = path.iter().position(|&p| p == DEREF || p == INDEX).unwrap_or(path.len());
+            self.uses.entry(local).or_default().push((point, path[..fields].to_vec()));
         }
     }
 
     /// Check an expression, returning the loans its value holds if it is a
     /// reference or may be a view. `consume` is whether its value is taken,
     /// which for a place that is not `Copy` moves it.
-    fn expr(&mut self, e: &Expr, consume: bool) -> BTreeSet<usize> {
+    fn expr(&mut self, e: &Expr, consume: bool) -> Loans {
         self.order += 1;
         if let Some((local, path)) = place(e) {
             self.index_operands(e);
-            self.record_use(local, &e.span);
+            self.record_use(local, &path, &e.span);
             let access = if consume && !self.types.is_copy_where(&e.ty, self.bounds) {
                 Access::Move
             } else {
                 Access::Read
             };
             self.access(e, local, &path, access);
-            // A value that can hold a borrow passes on what its variable
-            // holds: all of it, for any part.
+            // A value that can hold a borrow passes on what that part of
+            // its variable holds.
             return if self.types.may_borrow(&e.ty, true) {
-                self.held_by(local)
+                project(&self.held_by(local), &path)
             } else {
-                BTreeSet::new()
+                Loans::new()
             };
         }
-        let none = BTreeSet::new();
+        let none = Loans::new();
         match &e.kind {
             ExprKind::AddressOf(inner, mutable) => self.borrow(e, inner, *mutable),
-            ExprKind::View(inner) => self.borrow(e, inner, false),
+            // A `&mut` slice borrows as `&mut` does.
+            ExprKind::View(inner) => self.borrow(e, inner, matches!(e.ty, Type::Slice(_, true))),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
@@ -536,12 +664,12 @@ impl<'a> Borrows<'a> {
             // Its loans are those of the reference followed.
             ExprKind::Deref(inner) => {
                 let loans = self.expr(inner, false);
-                if self.types.may_borrow(&e.ty, true) { loans } else { none }
+                if self.types.may_borrow(&e.ty, true) { whole(flat(&loans)) } else { none }
             }
-            // A part of a new value holds what the value held.
-            ExprKind::Field(base, _) => {
+            // A part of a new value holds what that part of the value held.
+            ExprKind::Field(base, index) => {
                 let loans = self.expr(base, consume && !self.types.is_copy_where(&e.ty, self.bounds));
-                if self.types.may_borrow(&e.ty, true) { loans } else { none }
+                if self.types.may_borrow(&e.ty, true) { project(&loans, &[*index]) } else { none }
             }
             ExprKind::Binary(_, l, r) => {
                 self.expr(l, true);
@@ -569,31 +697,37 @@ impl<'a> Borrows<'a> {
                 self.expr(index, true);
                 none
             }
-            // Slicing a `String` or `Vec` borrows it, as `&s` does; slicing
-            // a `BStr` or slice gives what it held.
+            // Slicing a `String` or `Vec` borrows it, as `&s` does, and so
+            // does slicing a `&mut` slice in a variable, which lends it on;
+            // slicing a `BStr` or `&` slice gives what it held.
             ExprKind::Slice(text, start, end, _) => {
                 self.expr(start, true);
                 self.expr(end, true);
-                if matches!(text.ty, Type::String | Type::Vec(_)) {
-                    self.borrow(e, text, false)
+                let lent = matches!(text.ty, Type::Slice(_, true)) && place(text).is_some();
+                if matches!(text.ty, Type::String | Type::Vec(_)) || lent {
+                    self.borrow(e, text, matches!(e.ty, Type::Slice(_, true)))
                 } else {
-                    self.expr(text, false)
+                    whole(flat(&self.expr(text, false)))
                 }
             }
             ExprKind::VecLit(items) => {
                 let mut loans = BTreeSet::new();
                 for item in items {
-                    loans.extend(self.expr(item, true));
+                    loans.extend(flat(&self.expr(item, true)));
                 }
-                loans
+                whole(loans)
             }
             ExprKind::VecOp(op, values) => {
                 let Some((target, rest)) = values.split_first() else {
                     return none;
                 };
-                // A reference to an item borrows the `Vec`.
-                if matches!(op, VecOp::First | VecOp::Last) {
-                    return self.borrow(e, target, false);
+                // A reference to an item borrows the `Vec`, and `&mut`
+                // slices of its items borrow it as `&mut`.
+                if matches!(op, VecOp::First | VecOp::Last | VecOp::SplitAtMut) {
+                    for value in rest {
+                        self.expr(value, true);
+                    }
+                    return self.borrow(e, target, *op == VecOp::SplitAtMut);
                 }
                 if !op.changes() {
                     self.expr(target, false);
@@ -607,7 +741,7 @@ impl<'a> Borrows<'a> {
                 let held = self.temporaries.len();
                 let mut added = BTreeSet::new();
                 for value in rest {
-                    let loans = self.expr(value, true);
+                    let loans = flat(&self.expr(value, true));
                     added.extend(loans.iter().copied());
                     self.temporaries.extend(loans.into_iter().map(|loan| (loan, Held::Added)));
                 }
@@ -615,13 +749,17 @@ impl<'a> Borrows<'a> {
                 // `pop` and `remove` give an item, holding what the `Vec` did.
                 let mut taken = none;
                 match place(target) {
-                    Some((local, path)) => {
+                    Some((local, mut path)) => {
+                        // A slice's items are reached through it.
+                        if let Type::Slice(..) = target.ty {
+                            path.push(DEREF);
+                        }
                         self.index_operands(target);
-                        self.record_use(local, &target.span);
+                        self.record_use(local, &path, &target.span);
                         self.access(target, local, &path, Access::Write);
-                        self.store_into(target, local, &path, &added);
+                        self.store_into(target, local, &path, &whole(added), false);
                         if self.types.may_borrow(&e.ty, true) {
-                            taken = self.held_by(local);
+                            taken = whole(flat(&project(&self.held_by(local), &path)));
                         }
                     }
                     None => {
@@ -634,14 +772,14 @@ impl<'a> Borrows<'a> {
             // Changes the `String` where it is, while the text added is still
             // used: `s.push_str(&s)` would read text that growing `s` freed.
             ExprKind::Append(target, text) => {
-                let loans = self.expr(text, false);
+                let loans = flat(&self.expr(text, false));
                 let held = self.temporaries.len();
                 self.temporaries.extend(loans.into_iter().map(|loan| (loan, Held::Added)));
                 self.index_operands(target);
                 self.order += 1;
                 match place(target) {
                     Some((local, path)) => {
-                        self.record_use(local, &target.span);
+                        self.record_use(local, &path, &target.span);
                         self.access(target, local, &path, Access::Write);
                     }
                     None => {
@@ -653,21 +791,25 @@ impl<'a> Borrows<'a> {
             }
             // Arguments' loans last until the call returns; the result
             // holds those of the arguments it may borrow from.
-            ExprKind::Call(id, type_args, args) => {
+            ExprKind::Call(id, _, args) => {
                 let function = &self.functions[id.0];
-                self.call(e, args, &function.ret_borrows, !type_args.is_empty())
+                let flows = &self.flows[id.0];
+                self.call(e, args, &function.ret_borrows, Some(flows))
             }
+            // Which method runs is not known here, so it may store any
+            // argument's borrows through any other.
             ExprKind::TraitCall(trait_id, method, _, args) => {
                 let def = &self.types.traits[*trait_id].methods[*method];
                 let self_by_ref = def.has_self && matches!(def.params.first(), Some(Type::Ref(..)));
                 let from = self.types.returned_borrows(&def.params, &def.ret, self_by_ref);
-                self.call(e, args, &from, true)
+                self.call(e, args, &from, None)
             }
-            // A tuple, struct or variant holds what its parts held.
+            // A tuple, struct or variant holds what its parts held, each in
+            // its field.
             ExprKind::Tuple(items) | ExprKind::Struct(items) | ExprKind::Variant(_, items) => {
-                let mut loans = BTreeSet::new();
-                for item in items {
-                    loans.extend(self.expr(item, true));
+                let mut loans = Loans::new();
+                for (i, item) in items.iter().enumerate() {
+                    loans.extend(inside(self.expr(item, true), i));
                 }
                 loans
             }
@@ -701,25 +843,25 @@ impl<'a> Borrows<'a> {
                 loans
             }
             ExprKind::Match(m) => {
-                // What a pattern binds holds what the value held.
+                // What a pattern binds holds what that part of the value held.
                 let value_loans = self.expr(&m.value, false);
                 let id = self.construct();
                 let before = self.holders.clone();
                 let mut after = HashMap::new();
-                let mut loans = BTreeSet::new();
+                let mut loans = Loans::new();
                 for (i, arm) in m.arms.iter().enumerate() {
                     self.holders = before.clone();
                     let mut bound = Vec::new();
-                    bindings(&arm.pattern, &mut |local| bound.push((local, Type::Unit, m.value.span.clone())));
-                    for (local, ..) in &bound {
-                        self.hold(*local, value_loans.clone());
-                    }
+                    bindings(&arm.pattern, &[], &mut |local, path| {
+                        bound.push((local, Type::Unit, m.value.span.clone()));
+                        self.hold(local, project(&value_loans, path));
+                    });
                     self.frames.push(Frame::Branch(id, i));
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false);
                     }
                     let arm_loans = self.block(&arm.body);
-                    self.drop_locals(&bound, &arm_loans);
+                    self.drop_locals(&bound, &flat(&arm_loans));
                     loans.extend(arm_loans);
                     self.frames.pop();
                     after = union(after, std::mem::take(&mut self.holders));
@@ -746,15 +888,18 @@ impl<'a> Borrows<'a> {
     /// `&inner`, `&mut inner`, or a `BStr` view of it: a loan on the place.
     /// A temporary is a place of its own, which evaluating this again
     /// replaces, as if assigning to it.
-    fn borrow(&mut self, e: &Expr, inner: &Expr, mutable: bool) -> BTreeSet<usize> {
+    fn borrow(&mut self, e: &Expr, inner: &Expr, mutable: bool) -> Loans {
         // A global cannot change, so borrowing it needs no loan.
         if let ExprKind::Global(_) = inner.kind {
-            return BTreeSet::new();
+            return Loans::new();
         }
+        // What a temporary holds, such as the `Vec` a returned slice
+        // borrows, stays borrowed through the borrow of it.
+        let mut loans = BTreeSet::new();
         let (local, path) = match place(inner) {
             Some(found) => found,
             None => {
-                self.expr(inner, false);
+                loans.extend(flat(&self.expr(inner, false)));
                 let next = FIRST_TEMPORARY + self.temporary_ids.len();
                 let key = (inner.span.start, inner.span.end);
                 let local = *self.temporary_ids.entry(key).or_insert(LocalId(next));
@@ -769,14 +914,14 @@ impl<'a> Borrows<'a> {
             }
         };
         self.order += 1;
-        self.record_use(local, &inner.span);
+        self.record_use(local, &path, &inner.span);
         let access = if mutable { Access::BorrowMut } else { Access::Borrow };
         self.access(inner, local, &path, access);
-        let mut loans: BTreeSet<usize> = BTreeSet::new();
-        // Borrowing through a reference keeps what it borrows borrowed, and
-        // so does borrowing text that may be a view.
-        if path.first() == Some(&DEREF) || self.types.may_borrow(&inner.ty, true) {
-            loans.extend(self.held_by(local));
+        // Borrowing through a reference, wherever it is in the variable,
+        // keeps what it borrows borrowed, and so does borrowing text that
+        // may be a view.
+        if path.contains(&DEREF) || self.types.may_borrow(&inner.ty, true) {
+            loans.extend(flat(&project(&self.held_by(local), &path)));
         }
         // The same borrow, met again around a loop, is the same loan, so that
         // what variables hold stops changing.
@@ -799,19 +944,19 @@ impl<'a> Borrows<'a> {
             }
         };
         loans.insert(id);
-        loans
+        whole(loans)
     }
 
     /// A call. Its arguments' loans last until it returns, and the result
-    /// holds those of the arguments in positions `from`. A generic function
-    /// may also put a borrow it was given into what a `&mut` argument
-    /// points to, which then holds it.
-    fn call(&mut self, e: &Expr, args: &[Expr], from: &[usize], generic: bool) -> BTreeSet<usize> {
+    /// holds those of the arguments in positions `from`. The function may
+    /// also store what one argument holds through another, by its `flows`,
+    /// or by any flow when which function runs is not known.
+    fn call(&mut self, e: &Expr, args: &[Expr], from: &[usize], flows: Option<&Flows>) -> Loans {
         let held = self.temporaries.len();
         let mut given = Vec::new();
         let mut result = BTreeSet::new();
         for (i, arg) in args.iter().enumerate() {
-            let loans = self.expr(arg, true);
+            let loans = flat(&self.expr(arg, true));
             if from.contains(&i) {
                 result.extend(loans.iter().copied());
             }
@@ -819,30 +964,22 @@ impl<'a> Borrows<'a> {
             given.push(loans);
         }
         self.temporaries.truncate(held);
-        if generic {
-            for (i, arg) in args.iter().enumerate() {
-                let ExprKind::AddressOf(target, true) = &arg.kind else {
-                    continue;
-                };
-                let Some((local, path)) = place(target) else {
-                    continue;
-                };
-                if !self.types.may_borrow(&target.ty, true) {
-                    continue;
-                }
-                let others: BTreeSet<usize> = given
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j != i)
-                    .flat_map(|(_, loans)| loans.iter().copied())
-                    .collect();
-                self.store_into(target, local, &path, &others);
+        let pairs: Vec<(usize, usize)> = match flows {
+            Some(flows) => flows.iter().copied().collect(),
+            None => (0..args.len())
+                .flat_map(|i| (0..args.len()).filter(move |&j| j != i).map(move |j| (i, j)))
+                .collect(),
+        };
+        for (i, j) in pairs {
+            if i < args.len() && j < args.len() && !given[i].is_empty() {
+                let loans = whole(given[i].iter().copied());
+                self.store_through(&args[j], &given[j].clone(), &loans, true);
             }
         }
         if self.types.may_borrow(&e.ty, true) {
-            result
+            whole(result)
         } else {
-            BTreeSet::new()
+            Loans::new()
         }
     }
 
@@ -859,9 +996,12 @@ impl<'a> Borrows<'a> {
             .iter()
             .map(|&(loan, why)| (loan, Err(why)))
             .collect();
+        // A loan held by a part of a variable is live while that part is.
         for (holder, loans) in &self.holders {
-            if let Some(later) = self.next_use(*holder, &here) {
-                live.extend(loans.iter().map(|&loan| (loan, Ok(later.clone()))));
+            for (at, loan) in loans {
+                if let Some(later) = self.next_use(*holder, at, &here) {
+                    live.push((*loan, Ok(later)));
+                }
             }
         }
         // Holders are in no particular order: report the use that comes
@@ -882,14 +1022,15 @@ impl<'a> Borrows<'a> {
         }
     }
 
-    /// The first use of a local that can come after a point, if any.
-    fn next_use(&self, local: LocalId, here: &Point) -> Option<Point> {
+    /// The first use of the part of a local at `at`, or of what contains
+    /// it, that can come after a point, if any.
+    fn next_use(&self, local: LocalId, at: &[usize], here: &Point) -> Option<Point> {
         self.uses
             .get(&local)?
             .iter()
-            .filter(|u| u.after(here))
-            .min_by_key(|u| u.order)
-            .cloned()
+            .filter(|(u, path)| overlaps(path, at) && u.after(here))
+            .min_by_key(|(u, _)| u.order)
+            .map(|(u, _)| u.clone())
     }
 
     fn report(&mut self, e: &Expr, access: Access, loan: usize, later: Result<Point, Held>) {
@@ -934,7 +1075,7 @@ impl<'a> Borrows<'a> {
         self.errors.push(error);
     }
 
-    /// How a place is written: `x`, `p.pos` or `*r`.
+    /// How a place is written: `x`, `p.pos`, `*r` or `v[_]`.
     fn name(&self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Local(id) => self.names.get(id).cloned().unwrap_or_else(|| "value".to_string()),
@@ -950,6 +1091,11 @@ impl<'a> Borrows<'a> {
                 }
             }
             ExprKind::Deref(inner) => format!("*{}", self.name(inner)),
+            // Any item of a `Vec` or slice, as one loan stands for them all.
+            ExprKind::Index(base, _) => match &base.kind {
+                ExprKind::Deref(inner) => format!("{}[_]", self.name(inner)),
+                _ => format!("{}[_]", self.name(base)),
+            },
             _ => "value".to_string(),
         }
     }
@@ -974,7 +1120,7 @@ fn place(e: &Expr) -> Option<(LocalId, Vec<usize>)> {
         // A slice's items are reached through it, as through a reference.
         ExprKind::Index(base, _) => {
             let (local, mut path) = place(base)?;
-            if let Type::Slice(_) = base.ty {
+            if let Type::Slice(..) = base.ty {
                 path.push(DEREF);
             }
             path.push(INDEX);
@@ -984,13 +1130,17 @@ fn place(e: &Expr) -> Option<(LocalId, Vec<usize>)> {
     }
 }
 
-/// The names a pattern binds.
-fn bindings(pattern: &Pattern, found: &mut impl FnMut(LocalId)) {
+/// The names a pattern binds, each with the path of fields to the part of
+/// the value it binds, starting from `path`.
+fn bindings(pattern: &Pattern, path: &[usize], found: &mut impl FnMut(LocalId, &[usize])) {
     match pattern {
-        Pattern::Bind(local) => found(*local),
-        Pattern::Tuple(items) | Pattern::Variant(_, items) | Pattern::Or(items) => {
-            items.iter().for_each(|p| bindings(p, found))
+        Pattern::Bind(local) => found(*local, path),
+        Pattern::Tuple(items) | Pattern::Variant(_, items) => {
+            for (i, item) in items.iter().enumerate() {
+                bindings(item, &[path, &[i]].concat(), found);
+            }
         }
+        Pattern::Or(items) => items.iter().for_each(|p| bindings(p, path, found)),
         Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
     }
 }

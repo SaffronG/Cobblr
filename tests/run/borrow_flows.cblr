@@ -1,0 +1,92 @@
+// Borrows that flow from one parameter into another (Phase 4e), worked out
+// from the function bodies, and borrows tracked field by field.
+
+struct Pair { first: &int, second: &int }
+
+struct Shelf { items: Vec<BStr> }
+
+fn add(names: &mut Vec<BStr>, name: BStr) {
+    names.push(name);
+}
+
+// Through another function, and through a `&mut` that is lent on.
+fn add_twice(names: &mut Vec<BStr>, name: BStr) {
+    add(names, name);
+    add(names, name);
+}
+
+// Recursion: the flow is found by going round until nothing changes.
+fn add_after(names: &mut Vec<BStr>, name: BStr, steps: int) {
+    if steps == 0 {
+        names.push(name);
+    } else {
+        add_after(names, name, steps - 1);
+    }
+}
+
+fn replace(target: &mut BStr, text: BStr) {
+    *target = text;
+}
+
+impl Shelf {
+    fn put(&mut self, item: BStr) {
+        self.items.push(item);
+    }
+}
+
+// A generic function stores its argument like any other.
+fn keep<T>(into: &mut Vec<T>, value: T) {
+    into.push(value);
+}
+
+struct Holder { n: int }
+
+impl Holder {
+    // A `T` in the result carries its own borrows: `x`'s, here.
+    fn pass<T>(&self, x: T) -> T {
+        x
+    }
+}
+
+fn main() {
+    let first = "ann".to_string();
+    let second = "bo".to_string();
+    let mut names: Vec<BStr> = [];
+    add(&mut names, &first);
+    add_twice(&mut names, &second);
+    add_after(&mut names, "cy", 3);
+    println("{}", names); //= ["ann", "bo", "bo", "cy"]
+
+    let mut label = "none";
+    let text = "chosen".to_string();
+    replace(&mut label, &text);
+    println("{}", label); //= chosen
+
+    let mut shelf = Shelf <- (items: []);
+    let book = "atlas".to_string();
+    shelf.put(&book);
+    shelf.put("map");
+    println("{}", shelf.items); //= ["atlas", "map"]
+
+    let mut views: Vec<BStr> = [];
+    keep(&mut views, &first);
+    let r = &mut views;
+    keep(r, "lit");
+    println("{}", views); //= ["ann", "lit"]
+
+    let h = Holder <- (n: 1);
+    let passed = h.pass(&second);
+    println("{} {}", passed, h.n); //= bo 1
+
+    // Only the field holding a borrow keeps it alive.
+    let mut a = 1;
+    let b = 2;
+    let p = Pair <- (first: &a, second: &b);
+    a = 10;
+    println("{} {}", *p.second, a); //= 2 10
+
+    let mut c = 3;
+    let (x, y) = (&b, &c);
+    c += 1;
+    println("{} {}", *x, c); //= 2 4
+}

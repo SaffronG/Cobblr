@@ -1,0 +1,20 @@
+fn wants_mut(s: &mut [int]) {}
+
+fn main() {
+    let v = [1, 2, 3];
+    let fixed = &mut v[0..2];
+
+    let mut w = [1, 2, 3];
+    let shared: &[int] = &w;
+    shared.reverse();
+    shared.split_at_mut(1);
+    let again = &mut shared[0..1];
+
+    let s = &mut w[0..2];
+    s.push(4);
+
+    let mut text = "abc".to_string();
+    let part = &mut text[0..1];
+
+    wants_mut(&w);
+}

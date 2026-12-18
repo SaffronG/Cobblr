@@ -462,6 +462,29 @@ void cobblr_vec_remove(Vec *v, int64_t index, int64_t size, void *out, const cha
     v->len--;
 }
 
+// Reverse `len` items of `size` bytes, in place.
+void cobblr_reverse(void *items, int64_t len, int64_t size) {
+    char *low = items;
+    char *high = (char *)items + (len - 1) * size;
+    for (; size > 0 && low < high; low += size, high -= size) {
+        for (int64_t i = 0; i < size; i++) {
+            char byte = low[i];
+            low[i] = high[i];
+            high[i] = byte;
+        }
+    }
+}
+
+// Check that `split_at_mut(at)` splits `len` items.
+void cobblr_check_split(int64_t len, int64_t at, const char *file, int32_t line, int32_t column) {
+    if (at < 0 || at > len) {
+        char message[128];
+        snprintf(message, sizeof message, "split index is %lld, but the length is %lld",
+                 (long long)at, (long long)len);
+        cobblr_panic(message, file, line, column);
+    }
+}
+
 // Check the range `start..end` of the items of a `Vec` or slice of `len`.
 // The pointer is unused, so that the call matches `cobblr_check_slice`.
 void cobblr_check_range(const void *items, int64_t len, int64_t start, int64_t end,

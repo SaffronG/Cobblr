@@ -2,12 +2,6 @@ exit: 1
 --- stdout
 
 --- stderr
-error[E0301]: `&mut [T]` slices are not supported yet
- --> slices.cblr:1:17
-  |
-1 | fn mut_slice(s: &mut [int]) {}
-  |                 ^^^^^^^^^^ cannot be compiled yet
-
 error[E0203]: a slice is always borrowed
  --> slices.cblr:3:18
   |
@@ -43,4 +37,4 @@ error[E0214]: expected `&[i64]`, found `&String`
 11 |     let text: &[int] = &"abc".to_string();
    |                        ^^^^^^^^^^^^^^^^^^ this is `&String`
 
-6 errors in slices.cblr
+5 errors in slices.cblr

@@ -62,6 +62,8 @@ declare void @cobblr_vec_reserve(ptr, i64, i64)
 declare void @cobblr_vec_free(ptr)
 declare ptr @cobblr_vec_insert(ptr, i64, i64, ptr, i32, i32)
 declare void @cobblr_vec_remove(ptr, i64, i64, ptr, ptr, i32, i32)
+declare void @cobblr_reverse(ptr, i64, i64)
+declare void @cobblr_check_split(i64, i64, ptr, i32, i32)
 declare void @cobblr_exit()
 declare void @cobblr_panic(ptr, ptr, i32, i32) cold noreturn
 ";
@@ -449,7 +451,7 @@ impl<'a> Codegen<'a> {
     fn item_address(&mut self, vec: &Expr, index: &Expr, at: &Expr) -> String {
         let address = self.address(vec);
         let i = self.expr(index);
-        let (Type::Vec(item_ty) | Type::Slice(item_ty)) = &vec.ty else {
+        let (Type::Vec(item_ty) | Type::Slice(item_ty, _)) = &vec.ty else {
             unreachable!("the type checker only indexes a `Vec`")
         };
         let llvm = self.ty(&vec.ty);
@@ -570,7 +572,7 @@ impl<'a> Codegen<'a> {
     /// The variable holds each item of the `Vec` at `address`: the item
     /// itself, taken, when `owning`, or else a pointer to it.
     fn items_loop(&mut self, f: &For, vec_ty: &Type, address: &str, owning: bool) {
-        let (Type::Vec(item_ty) | Type::Slice(item_ty)) = vec_ty else {
+        let (Type::Vec(item_ty) | Type::Slice(item_ty, _)) = vec_ty else {
             unreachable!("the type checker gives a `Vec`")
         };
         let llvm = self.ty(vec_ty);
@@ -1315,7 +1317,7 @@ impl<'a> Codegen<'a> {
                 let (bytes, len) = self.text_parts(&text.ty, &value);
                 let location = self.location(expr);
                 let (check, member) = match &text.ty {
-                    Type::Vec(item) | Type::Slice(item) => ("cobblr_check_range", self.layout.member(item)),
+                    Type::Vec(item) | Type::Slice(item, _) => ("cobblr_check_range", self.layout.member(item)),
                     _ => ("cobblr_check_slice", "i8".to_string()),
                 };
                 self.line(&format!(
@@ -1361,7 +1363,7 @@ impl<'a> Codegen<'a> {
     /// A method of `Vec`. `values[0]` is the `Vec`, and `at` the call.
     fn vec_op(&mut self, op: VecOp, values: &[Expr], at: &Expr) -> String {
         let vec = &values[0];
-        let (Type::Vec(item_ty) | Type::Slice(item_ty)) = &vec.ty else {
+        let (Type::Vec(item_ty) | Type::Slice(item_ty, _)) = &vec.ty else {
             unreachable!("the type checker calls these on a `Vec`")
         };
         let item_ty = (**item_ty).clone();
@@ -1460,6 +1462,32 @@ impl<'a> Codegen<'a> {
                 let len_address = self.assign(&format!("getelementptr inbounds {llvm}, ptr {address}, i32 0, i32 1"));
                 self.line(&format!("store i64 0, ptr {len_address}"));
                 String::new()
+            }
+            // A `Vec` and a slice both start with the items and their count.
+            VecOp::Reverse => {
+                let value = self.read(vec);
+                let items = self.assign(&format!("extractvalue {llvm} {value}, 0"));
+                let len = self.assign(&format!("extractvalue {llvm} {value}, 1"));
+                self.line(&format!("call void @cobblr_reverse(ptr {items}, i64 {len}, i64 {size})"));
+                String::new()
+            }
+            VecOp::SplitAtMut => {
+                let value = self.read(vec);
+                let at_index = self.expr(&values[1]);
+                let items = self.assign(&format!("extractvalue {llvm} {value}, 0"));
+                let len = self.assign(&format!("extractvalue {llvm} {value}, 1"));
+                let location = self.location(at);
+                self.line(&format!("call void @cobblr_check_split(i64 {len}, i64 {at_index}, {location})"));
+                let rest = self.assign(&format!("getelementptr inbounds {member}, ptr {items}, i64 {at_index}"));
+                let rest_len = self.assign(&format!("sub i64 {len}, {at_index}"));
+                let slice = "{ ptr, i64 }";
+                let first = self.assign(&format!("insertvalue {slice} poison, ptr {items}, 0"));
+                let first = self.assign(&format!("insertvalue {slice} {first}, i64 {at_index}, 1"));
+                let second = self.assign(&format!("insertvalue {slice} poison, ptr {rest}, 0"));
+                let second = self.assign(&format!("insertvalue {slice} {second}, i64 {rest_len}, 1"));
+                let pair = self.ty(&at.ty);
+                let with_first = self.assign(&format!("insertvalue {pair} poison, {slice} {first}, 0"));
+                self.assign(&format!("insertvalue {pair} {with_first}, {slice} {second}, 1"))
             }
         }
     }
@@ -1743,7 +1771,7 @@ impl<'a> Codegen<'a> {
     /// Equal lengths, then each pair of items, stopping at the first that
     /// differ.
     fn eq_vec(&mut self, ty: &Type) -> String {
-        let (Type::Vec(item_ty) | Type::Slice(item_ty)) = ty else {
+        let (Type::Vec(item_ty) | Type::Slice(item_ty, _)) = ty else {
             unreachable!("only for a `Vec`")
         };
         let item_ty = (**item_ty).clone();
@@ -2012,7 +2040,7 @@ impl<'a> Codegen<'a> {
             Type::Char => self.line(&format!(
                 "call void @cobblr_write_char(ptr {out}, i32 {value}, i1 zeroext {quoted})"
             )),
-            Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(_) => {
+            Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(..) => {
                 let helper = self.helper("print", ty);
                 let llvm = self.ty(ty);
                 self.line(&format!("call void {helper}({llvm} {value}, ptr {out})"));
@@ -2040,7 +2068,7 @@ impl<'a> Codegen<'a> {
         let types = &program.types;
         let out = "%out";
         match ty {
-            Type::Vec(item_ty) | Type::Slice(item_ty) => {
+            Type::Vec(item_ty) | Type::Slice(item_ty, _) => {
                 let item_ty = (**item_ty).clone();
                 let llvm = self.ty(ty);
                 let member = self.layout.member(&item_ty);

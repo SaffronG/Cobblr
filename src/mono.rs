@@ -266,7 +266,7 @@ fn depth(ty: &Type) -> usize {
         Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
             1 + items.iter().map(depth).max().unwrap_or(0)
         }
-        Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner) => 1 + depth(inner),
+        Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => 1 + depth(inner),
         _ => 0,
     }
 }

@@ -29,3 +29,8 @@ writing the code, before any commit had it.
 | 2026-12-05 22:42 | [The error for `s.push_str(&s)` blamed a call](2026-12-05T2242-push-str-error-blamed-a-call.md) | low |
 | 2026-12-05 23:30 | [A global with an error made the globals using it report errors too](2026-12-05T2330-global-errors-cascaded.md) | low, caught before release |
 | 2026-12-17 19:59 | [A `&mut` reference could be copied, so memory could be used after it was freed](2026-12-17T1959-mut-references-could-be-copied.md) | high |
+| 2026-12-17 20:21 | [A generic method's result did not keep its argument borrowed](2026-12-17T2021-generic-result-dropped-borrows.md) | high |
+| 2026-12-17 20:21 | [Borrowing through a reference in a field forgot what it pointed to](2026-12-17T2021-borrow-through-field-reference-lost.md) | high |
+| 2026-12-17 20:21 | [Borrowing a returned reference forgot what it borrowed](2026-12-17T2021-borrow-of-temporary-lost-its-loans.md) | high |
+| 2026-12-17 20:21 | [A `&mut` variable could not be passed to a generic `&mut Vec<T>`](2026-12-17T2021-generic-vec-parameter-not-inferred.md) | medium |
+| 2026-12-17 20:21 | [Borrow errors called a borrowed item `value`](2026-12-17T2021-borrowed-item-named-value.md) | low |

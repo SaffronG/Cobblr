@@ -1,7 +1,20 @@
-fn main() {
+fn refs() {
     let mut n = 1;
     let r1 = &mut n;
     let r2 = r1;
     *r1 = 2;
     *r2 = 3;
+}
+
+fn slices() {
+    let mut v = [1, 2, 3];
+    let s = &mut v[0..2];
+    let t = s;
+    s[0] = 1;
+    t[0] = 2;
+}
+
+fn main() {
+    refs();
+    slices();
 }

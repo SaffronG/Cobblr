@@ -1,0 +1,85 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0247]: cannot store a borrow of `made` through `names`
+  --> borrow_flows.cblr:12:5
+   |
+12 |     names.push(&made);
+   |     ^^^^^ stored here
+   |                ----- `made` is borrowed here
+   |
+   = note: `names` points into the caller's value, which outlives `made`
+   = note: a borrow stored through a parameter must come from a parameter
+
+error[E0247]: cannot store a borrow of `made` through `names`
+  --> borrow_flows.cblr:17:9
+   |
+17 |     add(names, &made);
+   |         ^^^^^ the call stores it here
+   |                ----- `made` is borrowed here
+   |
+   = note: `names` points into the caller's value, which outlives `made`
+   = note: a borrow stored through a parameter must come from a parameter
+
+error[E0232]: cannot change `name` while it is borrowed
+  --> borrow_flows.cblr:32:5
+   |
+31 |     add_twice(&mut names, &name);
+   |                           ----- `name` is borrowed here
+32 |     name.push_str("e");
+   |     ^^^^ here
+33 |     println("{}", names);
+   |                   ----- and the borrow is used later here
+
+error[E0232]: `short` does not live long enough
+  --> borrow_flows.cblr:39:21
+   |
+39 |         let short = "bo".to_string();
+   |                     ^^^^^^^^^^^^^^^^ declared here, and dropped at the end of its block
+40 |         countdown(&mut names, &short, 2);
+   |                               ------ `short` is borrowed here
+42 |     println("{}", names);
+   |                   ----- and the borrow is used later here
+
+error[E0232]: cannot change `a` while it is borrowed
+  --> borrow_flows.cblr:52:5
+   |
+50 |     let p = Pair <- (first: &a, second: &b);
+   |                             -- `a` is borrowed here
+52 |     a = 5;
+   |     ^ here
+53 |     println("{}", *q);
+   |                   -- and the borrow is used later here
+
+error[E0232]: cannot change `v` while it is borrowed
+  --> borrow_flows.cblr:60:5
+   |
+58 |     let h = (&v, 1);
+   |              -- `v` is borrowed here
+60 |     v.push(4);
+   |     ^ here
+61 |     println("{}", *item);
+   |                   ----- and the borrow is used later here
+
+error[E0232]: cannot change `s` while it is borrowed
+  --> borrow_flows.cblr:74:5
+   |
+73 |     let view = h.pass(&s);
+   |                       -- `s` is borrowed here
+74 |     s.push_str("d");
+   |     ^ here
+75 |     println("{}", view);
+   |                   ---- and the borrow is used later here
+
+error[E0232]: cannot change `v` while it is borrowed
+  --> borrow_flows.cblr:84:5
+   |
+83 |     let r = &first_of(&v);
+   |                       -- `v` is borrowed here
+84 |     v.push(4);
+   |     ^ here
+85 |     println("{}", **r);
+   |                   --- and the borrow is used later here
+
+8 errors in borrow_flows.cblr
