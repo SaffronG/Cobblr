@@ -244,6 +244,7 @@ impl Mono<'_> {
                 }
             }
             ExprKind::Block(b) => self.block(b, args),
+            ExprKind::Await(inner) | ExprKind::Spawn(inner) => self.expr(inner, args),
             ExprKind::Closure(c) => {
                 for (_, ty) in &mut c.params {
                     *ty = ty.substitute(args);
@@ -295,6 +296,7 @@ fn depth(ty: &Type) -> usize {
         }
         Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => 1 + depth(inner),
         Type::Fn(params, ret) => 1 + params.iter().map(depth).max().unwrap_or(0).max(depth(ret)),
+        Type::Future(inner) | Type::Task(inner) => 1 + depth(inner),
         _ => 0,
     }
 }

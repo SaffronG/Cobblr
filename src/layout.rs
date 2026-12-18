@@ -37,7 +37,7 @@ impl<'a> Layout<'a> {
             Type::Float32 => "float".to_string(),
             Type::Float64 => "double".to_string(),
             Type::Bool => "i1".to_string(),
-            Type::Ref(..) => "ptr".to_string(),
+            Type::Ref(..) | Type::Future(_) | Type::Task(_) => "ptr".to_string(),
             Type::Slice(..) => "{ ptr, i64 }".to_string(),
             Type::Char => "i32".to_string(),
             Type::String | Type::Vec(_) => "{ ptr, i64, i64 }".to_string(),
@@ -89,7 +89,7 @@ impl<'a> Layout<'a> {
         match ty {
             Type::Bool => (1, 1),
             Type::Int32 | Type::Float32 | Type::Char => (4, 4),
-            Type::Int64 | Type::Float64 | Type::Never | Type::Ref(..) => (8, 8),
+            Type::Int64 | Type::Float64 | Type::Never | Type::Ref(..) | Type::Future(_) | Type::Task(_) => (8, 8),
             Type::Unit => (0, 1),
             Type::String | Type::Vec(_) => (24, 8),
             Type::BStr | Type::Slice(..) | Type::Fn(..) => (16, 8),

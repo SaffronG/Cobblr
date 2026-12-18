@@ -40,6 +40,11 @@ pub enum Type {
     /// closure's captured variables and a count of the copies sharing it;
     /// copying the value adds one, and dropping a copy takes one away.
     Fn(Vec<Type>, Box<Type>),
+    /// `Future<T>`: what calling an `async fn` gives, a suspended coroutine
+    /// that runs when awaited or spawned. A pointer to its frame.
+    Future(Box<Type>),
+    /// `JoinHandle<T>`: a spawned task, to await for its result.
+    Task(Box<Type>),
     /// A type parameter of a generic function, struct or enum: its index
     /// among them, and its name.
     Param(Named),
@@ -111,6 +116,7 @@ impl Type {
                 params.iter().for_each(|t| t.type_params(found));
                 ret.type_params(found);
             }
+            Type::Future(inner) | Type::Task(inner) => inner.type_params(found),
             _ => {}
         }
     }
@@ -166,6 +172,8 @@ impl Type {
                 params.iter().map(|t| t.substitute(args)).collect(),
                 Box::new(ret.substitute(args)),
             ),
+            Type::Future(inner) => Type::Future(Box::new(inner.substitute(args))),
+            Type::Task(inner) => Type::Task(Box::new(inner.substitute(args))),
             Type::Vec(item) => Type::Vec(Box::new(item.substitute(args))),
             Type::Slice(item, mutable) => Type::Slice(Box::new(item.substitute(args)), *mutable),
             other => other.clone(),
@@ -203,6 +211,8 @@ impl fmt::Display for Type {
             Type::Enum(named, args) => write!(f, "{}<{}>", named.name, join_types(args)),
             Type::Ref(inner, false) => write!(f, "&{}", inner),
             Type::Ref(inner, true) => write!(f, "&mut {}", inner),
+            Type::Future(inner) => write!(f, "Future<{}>", inner),
+            Type::Task(inner) => write!(f, "JoinHandle<{}>", inner),
             Type::Fn(params, ret) => {
                 let shown: Vec<String> = params.iter().map(|t| t.to_string()).collect();
                 write!(f, "fn({})", shown.join(", "))?;
@@ -385,6 +395,7 @@ impl Types {
             // A `&mut` is the only way to the value while it lives, so it
             // is moved, not copied.
             Type::String | Type::Vec(_) | Type::Ref(_, true) | Type::Slice(_, true) => false,
+            Type::Future(_) | Type::Task(_) => false,
             _ => true,
         }
     }
@@ -405,6 +416,7 @@ impl Types {
             }
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.clone || b.copy),
             Type::Vec(item) => clone(item),
+            Type::Future(_) | Type::Task(_) => false,
             _ => true,
         }
     }
@@ -415,7 +427,7 @@ impl Types {
         match ty {
             // A function value's copies share its environment, which the
             // last one dropped frees.
-            Type::String | Type::Vec(_) | Type::Fn(..) => true,
+            Type::String | Type::Vec(_) | Type::Fn(..) | Type::Future(_) | Type::Task(_) => true,
             Type::Tuple(_) | Type::Struct(..) => self.fields(ty).iter().any(|t| self.needs_drop(t)),
             Type::Enum(named, args) => (0..self.enums[named.id].variants.len())
                 .any(|v| self.variant_fields(named, args, v).iter().any(|t| self.needs_drop(t))),
@@ -433,7 +445,7 @@ impl Types {
             Type::Enum(named, args) => self.enums[named.id].derives.eq && args.iter().all(eq),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.eq),
             Type::Vec(item) | Type::Slice(item, _) | Type::Ref(item, _) => eq(item),
-            Type::Fn(..) => false,
+            Type::Fn(..) | Type::Future(_) | Type::Task(_) => false,
             _ => true,
         }
     }
@@ -445,7 +457,8 @@ impl Types {
         let may = |t: &Type| self.may_borrow(t, params_may);
         match ty {
             // A closure may hold borrows of what it captured.
-            Type::Ref(..) | Type::BStr | Type::Slice(..) | Type::Fn(..) => true,
+            // A future holds what its `async fn` was given.
+            Type::Ref(..) | Type::BStr | Type::Slice(..) | Type::Fn(..) | Type::Future(_) | Type::Task(_) => true,
             Type::Param(_) => params_may,
             Type::Tuple(items) => items.iter().any(may),
             Type::Vec(item) => may(item),
@@ -523,6 +536,9 @@ pub struct Function {
     /// Whether it is written in C, outside the program: its body is empty,
     /// and it is called by the last part of its name.
     pub external: bool,
+    /// Whether it is an `async fn`: a coroutine, whose `ret` is the
+    /// `Future<T>` a call gives, and whose body gives the `T`.
+    pub is_async: bool,
     pub params: Vec<(LocalId, Type)>,
     pub ret: Type,
     /// The names of the locals that have one, for messages.
@@ -639,6 +655,11 @@ pub enum ExprKind {
     Closure(Box<Closure>),
     /// A block, whose variables are dropped at its end.
     Block(Box<Block>),
+    /// `await f`, in an `async fn`: the future's or task's result, once it
+    /// has one, suspending meanwhile.
+    Await(Box<Expr>),
+    /// `spawn(f)`: the future, started as a task of its own.
+    Spawn(Box<Expr>),
     /// A trait's method, by index, on a type parameter bounded by the trait:
     /// the trait, the method, the type it is called for, and the arguments.
     /// Monomorphization turns it into a call of the right `impl`'s method.
@@ -905,6 +926,7 @@ impl Type {
             }
             Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.has_error(),
             Type::Fn(params, ret) => params.iter().any(Type::has_error) || ret.has_error(),
+            Type::Future(inner) | Type::Task(inner) => inner.has_error(),
             _ => false,
         }
     }
@@ -932,6 +954,7 @@ impl Type {
             (Type::Fn(a, x), Type::Fn(b, y)) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.matches(b, solved)) && x.matches(y, solved)
             }
+            (Type::Future(a), Type::Future(b)) | (Type::Task(a), Type::Task(b)) => a.matches(b, solved),
             (Type::Vec(a), Type::Vec(b)) => a.matches(b, solved),
             (Type::Slice(a, m), Type::Slice(b, n)) => m == n && a.matches(b, solved),
             (pattern, actual) => pattern == actual,
@@ -994,6 +1017,7 @@ impl Expr {
             }
             ExprKind::Closure(c) => c.captures.iter().for_each(|cap| f(&cap.place)),
             ExprKind::Block(b) => b.exprs(f),
+            ExprKind::Await(e) | ExprKind::Spawn(e) => f(e),
             ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(e) = part {
@@ -1073,6 +1097,7 @@ impl Expr {
             }
             ExprKind::Closure(c) => c.captures.iter_mut().for_each(|cap| f(&mut cap.place)),
             ExprKind::Block(b) => b.exprs_mut(f),
+            ExprKind::Await(e) | ExprKind::Spawn(e) => f(e),
             ExprKind::Print(parts, _) => {
                 for part in parts {
                     if let PrintPart::Value(e) = part {

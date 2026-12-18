@@ -1,0 +1,47 @@
+// `async fn`, `await` and `spawn` (Phase 6b): futures run when awaited;
+// spawned tasks run on the executor, which runs `async fn main`.
+
+async fn double(n: int) -> int {
+    n * 2
+}
+
+async fn add_doubles(a: int, b: int) -> int {
+    let x = await double(a);
+    let y = await double(b);
+    x + y
+}
+
+async fn greet(name: String) -> String {
+    "hi " ++ name
+}
+
+// A future keeps what its `async fn` borrows borrowed.
+async fn length(text: &String) -> int {
+    text.len()
+}
+
+async fn worker(id: int) -> int {
+    println("worker {} runs", id);
+    id * 10
+}
+
+async fn main() {
+    println("{}", await add_doubles(3, 4)); //= 14
+    let message = await greet("ann".to_string());
+    println("{}", message); //= hi ann
+    let s = "hello".to_string();
+    println("{}", await length(&s)); //= 5
+    // A future never awaited never runs, and is dropped.
+    let unused = double(5);
+    let t1 = spawn(worker(1));
+    let t2 = spawn(worker(2));
+    println("spawned"); //= spawned
+    // Awaiting a task lets the others run too.
+    let r2 = await t2; //= worker 1 runs
+    //= worker 2 runs
+    let r1 = await t1;
+    println("{} {}", r1, r2); //= 10 20
+    // Left over when `main` ends, it is dropped without running.
+    let detached = spawn(worker(3));
+    println("end of main"); //= end of main
+}

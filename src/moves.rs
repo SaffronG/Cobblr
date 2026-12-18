@@ -251,6 +251,8 @@ impl Moves<'_> {
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
             ExprKind::FnRef(..) => {}
             ExprKind::Block(b) => self.block(b, consume),
+            // Awaiting or spawning a future uses it up.
+            ExprKind::Await(inner) | ExprKind::Spawn(inner) => self.expr(inner, true),
             // What a `move` closure captures is taken into it; what any other
             // captures is only borrowed, so must still be there. The body is
             // followed on its own, as it runs whenever the closure is called.

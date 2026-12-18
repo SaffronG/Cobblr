@@ -710,3 +710,157 @@ int64_t cobblr_parse_float(const Text *text, double *out) {
     *out = value;
     return 1;
 }
+
+// ---------- Tasks ----------
+//
+// An `async fn` is an LLVM coroutine; its handle is the future a call gives.
+// Its promise starts with what the runtime needs: who waits for it, and
+// what state it is in. One thread runs every task: the ready ones in turn,
+// each until it awaits something not yet done.
+
+void cobblr_coro_resume(void *handle);
+void cobblr_coro_destroy(void *handle);
+void *cobblr_coro_promise(void *handle);
+
+typedef struct {
+    void *waiter;
+    int64_t state;
+} Promise;
+
+enum {
+    TASK_SPAWNED = 1,  // run by the executor, not driven by an `await`
+    TASK_TAKEN = 2,    // its result has been taken
+    TASK_DETACHED = 4, // nothing will await it: destroyed when done
+    TASK_DONE = 8,
+};
+
+static Promise *promise_of(void *handle) {
+    return (Promise *)cobblr_coro_promise(handle);
+}
+
+// A list of coroutine handles.
+typedef struct {
+    void **items;
+    int64_t len, cap;
+} Handles;
+
+static void handles_push(Handles *list, void *handle) {
+    if (list->len == list->cap) {
+        int64_t cap = list->cap < 8 ? 8 : list->cap * 2;
+        void **items = realloc(list->items, (size_t)cap * sizeof(void *));
+        if (!items) {
+            heap_bug("cannot grow the task list");
+        }
+        list->items = items;
+        list->cap = cap;
+    }
+    list->items[list->len++] = handle;
+}
+
+static void handles_remove(Handles *list, void *handle) {
+    int64_t kept = 0;
+    for (int64_t i = 0; i < list->len; i++) {
+        if (list->items[i] != handle) {
+            list->items[kept++] = list->items[i];
+        }
+    }
+    list->len = kept;
+}
+
+static Handles ready;   // to resume, oldest first
+static Handles spawned; // tasks the executor owns
+
+static void schedule(void *handle) {
+    handles_push(&ready, handle);
+}
+
+// Called by a coroutine as it finishes: whoever awaits it can go on.
+void cobblr_task_done(void *handle) {
+    Promise *p = promise_of(handle);
+    p->state |= TASK_DONE;
+    if (p->waiter) {
+        schedule(p->waiter);
+        p->waiter = NULL;
+    }
+}
+
+// `await future`, in the coroutine `self`: drive a future that no executor
+// runs until it is done or waits for something. True if it is done;
+// otherwise `self` is resumed when it is.
+_Bool cobblr_poll(void *future, void *self) {
+    Promise *p = promise_of(future);
+    if (!(p->state & (TASK_SPAWNED | TASK_DONE))) {
+        cobblr_coro_resume(future);
+    }
+    if (p->state & TASK_DONE) {
+        return 1;
+    }
+    p->waiter = self;
+    return 0;
+}
+
+void *cobblr_spawn(void *future) {
+    promise_of(future)->state |= TASK_SPAWNED;
+    handles_push(&spawned, future);
+    schedule(future);
+    return future;
+}
+
+// A future dropped without being awaited, or once awaited.
+void cobblr_future_drop(void *future) {
+    if (future) {
+        cobblr_coro_destroy(future);
+    }
+}
+
+// A task's handle dropped: the task is destroyed if it is done, or else
+// finishes on its own.
+void cobblr_task_drop(void *task) {
+    if (!task) {
+        return;
+    }
+    Promise *p = promise_of(task);
+    p->waiter = NULL;
+    if (p->state & TASK_DONE) {
+        handles_remove(&spawned, task);
+        cobblr_coro_destroy(task);
+    } else {
+        p->state |= TASK_DETACHED;
+    }
+}
+
+// A coroutine is being destroyed: nothing may resume it now.
+void cobblr_forget(void *handle) {
+    handles_remove(&ready, handle);
+    handles_remove(&spawned, handle);
+}
+
+// Run `main`'s task, and the tasks it spawns, until it is done. Tasks left
+// over are destroyed, as the program ends.
+void cobblr_run(void *main_task) {
+    promise_of(main_task)->state |= TASK_SPAWNED;
+    schedule(main_task);
+    while (!(promise_of(main_task)->state & TASK_DONE)) {
+        if (ready.len == 0) {
+            cobblr_panic("deadlock: every task is waiting, and nothing will wake one", "<runtime>", 0, 0);
+        }
+        void *task = ready.items[0];
+        memmove(ready.items, ready.items + 1, (size_t)(ready.len - 1) * sizeof(void *));
+        ready.len--;
+        cobblr_coro_resume(task);
+        Promise *p = promise_of(task);
+        if ((p->state & TASK_DONE) && (p->state & TASK_DETACHED)) {
+            handles_remove(&spawned, task);
+            cobblr_coro_destroy(task);
+        }
+    }
+    cobblr_coro_destroy(main_task);
+    while (spawned.len > 0) {
+        void *task = spawned.items[spawned.len - 1];
+        cobblr_coro_destroy(task);
+    }
+    free(ready.items);
+    free(spawned.items);
+    ready = (Handles){0};
+    spawned = (Handles){0};
+}

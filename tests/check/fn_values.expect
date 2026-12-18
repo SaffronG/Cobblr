@@ -6,13 +6,13 @@ error[E0212]: cannot print `fn(i64) -> i64`
  --> fn_values.cblr:5:19
   |
 5 |     println("{}", f);
-  |                   ^ a function cannot be shown as text
+  |                   ^ a function or future cannot be shown as text
 
 error[E0212]: cannot join `fn(i64) -> i64` to text
  --> fn_values.cblr:6:20
   |
 6 |     let s = "x" ++ f;
-  |                    ^ a function cannot be shown as text
+  |                    ^ a function or future cannot be shown as text
 
 error[E0206]: this function takes 1 argument, but 2 were given
  --> fn_values.cblr:7:5

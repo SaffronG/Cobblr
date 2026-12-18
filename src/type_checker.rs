@@ -89,6 +89,8 @@ struct FnDecl<'a> {
     module: String,
     /// Whether it is an `extern fn` of the C runtime, with no body.
     external: bool,
+    /// Whether it is an `async fn`.
+    is_async: bool,
 }
 
 #[derive(Clone)]
@@ -110,6 +112,8 @@ struct Signature {
     curried: bool,
     /// Whether it is the prelude's, whose spans are not in the user's file.
     prelude: bool,
+    /// Whether it is an `async fn`, whose `ret` is then a `Future`.
+    is_async: bool,
 }
 
 #[derive(Clone)]
@@ -158,6 +162,9 @@ struct TcEnv {
     /// In a closure whose result type is not known, the types its
     /// `return`s give, and where.
     closure_returns: Option<Vec<(Type, Span)>>,
+    /// Whether the function being checked is an `async fn`, where `await`
+    /// may be used.
+    in_async: bool,
     errors: Vec<Diagnostic>,
     /// Global variables by name, as indexes in `global_decls`, which are
     /// their indexes in the typed program too.
@@ -546,10 +553,6 @@ impl TcEnv {
             DeclKind::AsyncFunction(n, g, p, r, b) => (n, g, p, r, b, true),
             _ => return None,
         };
-        if is_async {
-            self.unsupported("async functions", name.span.clone());
-            return None;
-        }
         // `fn add(a: int)(b: int) -> int` takes `a`, and gives a function
         // taking `b`.
         let (params, curried) = match groups.as_slice() {
@@ -562,8 +565,21 @@ impl TcEnv {
         };
         // A method's own type parameters come after its `impl`'s.
         let outer = self.enter_generics(generics);
-        let decl = self.declare_fn_in_scope(name, params, ret, body, self_type, curried);
+        let mut decl = self.declare_fn_in_scope(name, params, ret, body, self_type, curried);
         self.type_params = outer;
+        // Calling an `async fn` gives a future of its result.
+        if is_async {
+            if curried.is_some() {
+                self.unsupported("curried `async` functions", name.span.clone());
+                return None;
+            }
+            decl.is_async = true;
+            decl.sig.is_async = true;
+            decl.sig.ret = Type::Future(Box::new(decl.sig.ret.clone()));
+            if let Some(sig) = self.signatures.last_mut() {
+                *sig = decl.sig.clone();
+            }
+        }
         Some(decl)
     }
 
@@ -626,6 +642,7 @@ impl TcEnv {
             ret: ret_ty,
             curried: curried.is_some(),
             prelude: false,
+            is_async: false,
             ret_span: ret.as_ref().map(|t| t.span.clone()),
             generics: self.type_params.iter().map(|(n, ..)| n.clone()).collect(),
             bounds: self.bounds(),
@@ -643,6 +660,7 @@ impl TcEnv {
             curried,
             module: self.module.clone(),
             external: false,
+            is_async: false,
         }
     }
 
@@ -1481,6 +1499,10 @@ impl TcEnv {
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
                 return self.instantiate_type(generic, args, &name.kind, ty.span.clone());
             }
+            TypeKind::Generic(name, args) if (name.kind == "Future" || name.kind == "JoinHandle") && args.len() == 1 => {
+                let inner = Box::new(self.resolve_type(&args[0]));
+                if name.kind == "Future" { Type::Future(inner) } else { Type::Task(inner) }
+            }
             TypeKind::Generic(name, args) if name.kind == "Vec" => {
                 if args.len() != 1 {
                     self.error(
@@ -1786,7 +1808,11 @@ fn check_main(env: &mut TcEnv) -> Option<FnId> {
                 .primary(sig.name.span, "must be `main()`"),
         );
     }
-    if sig.ret.is_value() {
+    let gives = match &sig.ret {
+        Type::Future(inner) if sig.is_async => (**inner).clone(),
+        ret => ret.clone(),
+    };
+    if gives.is_value() {
         env.error(
             Diagnostic::error("E0208", "`main` cannot return a value")
                 .primary(sig.ret_span.unwrap_or_default(), "remove this"),
@@ -1801,7 +1827,12 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     env.names.clear();
     env.self_type = decl.self_type.clone();
     env.type_params = decl.type_params.clone();
-    env.ret = Some(decl.sig.ret.clone());
+    // An `async fn`'s body gives the `T` of its `Future<T>`, and may await.
+    env.ret = Some(match (&decl.sig.ret, decl.is_async) {
+        (Type::Future(inner), true) => (**inner).clone(),
+        (ret, _) => ret.clone(),
+    });
+    env.in_async = decl.is_async;
     env.ret_span = decl.sig.ret_span.clone();
     env.push_scope();
 
@@ -1839,10 +1870,18 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     };
     env.drop_scope();
     let self_by_ref = matches!(decl.sig.receiver, Some(ParamMode::Ref | ParamMode::MutRef));
+    // A future keeps everything its `async fn` was given, `self` or not.
+    let ret_borrows = if decl.is_async {
+        (0..decl.sig.params.len()).filter(|&i| env.types.may_borrow(&decl.sig.params[i], true)).collect()
+    } else {
+        env.types.returned_borrows(&decl.sig.params, &decl.sig.ret, self_by_ref)
+    };
+    env.in_async = false;
     typed::Function {
         name: decl.sig.full_name.clone(),
         external: decl.external,
-        ret_borrows: env.types.returned_borrows(&decl.sig.params, &decl.sig.ret, self_by_ref),
+        is_async: decl.is_async,
+        ret_borrows,
         params,
         ret: decl.sig.ret.clone(),
         names: std::mem::take(&mut env.names),
@@ -1852,7 +1891,7 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
 }
 
 fn check_body(env: &mut TcEnv, decl: &FnDecl) -> typed::Block {
-    let ret = &decl.sig.ret;
+    let ret = &env.ret.clone().unwrap_or(Type::Unit);
     let body = check_block(env, decl.body, Some(ret));
     if body.value.is_none() && body.ty == Type::Unit && ret.is_value() {
         let mut error = Diagnostic::error(
@@ -3216,7 +3255,7 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Reference(inner) => return check_borrow(env, inner, false, None, span),
         ExprKind::MutReference(inner) => return check_borrow(env, inner, true, None, span),
         ExprKind::Deref(inner) => return infer_deref(env, inner, span),
-        ExprKind::Await(_) => "async functions",
+        ExprKind::Await(inner) => return infer_await(env, inner, span),
 
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
         ExprKind::FieldAccess(..) | ExprKind::AssocCall(..) => "paths with more than one `::`",
@@ -3853,6 +3892,7 @@ fn check_closure(
     let outer_ret_span = env.ret_span.take();
     let outer_loops = std::mem::take(&mut env.loops);
     let outer_returns = std::mem::replace(&mut env.closure_returns, expected_ret.is_none().then(Vec::new));
+    let outer_async = std::mem::replace(&mut env.in_async, false);
     let mut body = match &expected_ret {
         Some(ret) => check_branch(env, body, ret),
         None => check_block(env, body, None),
@@ -3861,6 +3901,7 @@ fn check_closure(
     env.ret = outer_ret;
     env.ret_span = outer_ret_span;
     env.loops = outer_loops;
+    env.in_async = outer_async;
     env.drop_scope();
 
     // Without a type expected, the body and the `return`s decide.
@@ -3931,6 +3972,66 @@ fn place_name(names: &HashMap<typed::LocalId, String>, types: &typed::Types, pla
             format!("{}.{}", place_name(names, types, base), field)
         }
         _ => "value".to_string(),
+    }
+}
+
+/// `await f` in an `async fn`: the result of a `Future` or `JoinHandle`.
+fn infer_await(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
+    let value = infer_expr(env, inner);
+    if !env.in_async {
+        env.error(
+            Diagnostic::error("E0255", "`await` can only be used in an `async fn`")
+                .primary(span.clone(), "not in an `async fn`")
+                .help("make the function `async fn`"),
+        );
+        return error_expr(span);
+    }
+    match value.ty.clone() {
+        Type::Future(result) | Type::Task(result) => typed::Expr {
+            kind: typed::ExprKind::Await(Box::new(value)),
+            ty: *result,
+            span,
+        },
+        ty if ty.is_unknown() => base_or_error(value, span),
+        ty => {
+            env.error(
+                Diagnostic::error("E0214", format!("cannot await `{}`", ty))
+                    .primary(value.span.clone(), format!("this is `{}`", ty))
+                    .note("only a `Future`, from calling an `async fn`, or a `JoinHandle` can be awaited"),
+            );
+            error_expr(span)
+        }
+    }
+}
+
+/// `spawn(f)`: the future `f`, started as a task of its own.
+fn infer_spawn(env: &mut TcEnv, args: &[ast::Expr], span: Span) -> typed::Expr {
+    let [future] = args else {
+        env.error(
+            Diagnostic::error("E0206", format!("`spawn` takes 1 argument, but {} given", args.len()))
+                .primary(span.clone(), "in this call"),
+        );
+        args.iter().for_each(|a| {
+            infer_expr(env, a);
+        });
+        return error_expr(span);
+    };
+    let value = infer_expr(env, future);
+    match value.ty.clone() {
+        Type::Future(result) => typed::Expr {
+            kind: typed::ExprKind::Spawn(Box::new(value)),
+            ty: Type::Task(result),
+            span,
+        },
+        ty if ty.is_unknown() => base_or_error(value, span),
+        ty => {
+            env.error(
+                Diagnostic::error("E0214", format!("expected a `Future`, found `{}`", ty))
+                    .primary(value.span.clone(), format!("this is `{}`", ty))
+                    .note("`spawn` starts what calling an `async fn` gives"),
+            );
+            error_expr(span)
+        }
     }
 }
 
@@ -4090,7 +4191,7 @@ fn field_index(env: &TcEnv, ty: &Type, name: &str) -> Option<(usize, Type)> {
 /// Whether a value of the type contains a function, which cannot be shown.
 fn contains_fn(env: &TcEnv, ty: &Type) -> bool {
     match ty {
-        Type::Fn(..) => true,
+        Type::Fn(..) | Type::Future(_) | Type::Task(_) => true,
         Type::Tuple(_) | Type::Struct(..) => env.types.fields(ty).iter().any(|t| contains_fn(env, t)),
         Type::Enum(named, args) => (0..env.types.enums[named.id].variants.len())
             .any(|v| env.types.variant_fields(named, args, v).iter().any(|t| contains_fn(env, t))),
@@ -4107,7 +4208,7 @@ fn reject_fn_text(env: &mut TcEnv, value: &typed::Expr, what: &str) -> bool {
     }
     env.error(
         Diagnostic::error("E0212", what.replace("{}", &format!("`{}`", value.ty)))
-            .primary(value.span.clone(), "a function cannot be shown as text"),
+            .primary(value.span.clone(), "a function or future cannot be shown as text"),
     );
     true
 }
@@ -5013,6 +5114,7 @@ fn infer_call(
         }
         // A user's own `print` is found above and takes priority.
         None if is_print(name) => return infer_print(env, name, args, span),
+        None if name == "spawn" => return infer_spawn(env, args, span),
         None => {
             env.error(
                 Diagnostic::error("E0201", format!("cannot find function `{}`", name))

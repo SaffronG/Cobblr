@@ -67,6 +67,37 @@ declare ptr @cobblr_vec_insert(ptr, i64, i64, ptr, i32, i32)
 declare void @cobblr_vec_remove(ptr, i64, i64, ptr, ptr, i32, i32)
 declare void @cobblr_reverse(ptr, i64, i64)
 declare ptr @cobblr_alloc(i64)
+declare void @cobblr_free(ptr)
+declare void @cobblr_task_done(ptr)
+declare i1 @cobblr_poll(ptr, ptr)
+declare ptr @cobblr_spawn(ptr)
+declare void @cobblr_future_drop(ptr)
+declare void @cobblr_task_drop(ptr)
+declare void @cobblr_forget(ptr)
+declare void @cobblr_run(ptr)
+declare token @llvm.coro.id(i32, ptr, ptr, ptr)
+declare i64 @llvm.coro.size.i64()
+declare ptr @llvm.coro.begin(token, ptr)
+declare i8 @llvm.coro.suspend(token, i1)
+declare ptr @llvm.coro.free(token, ptr)
+declare void @llvm.coro.end(ptr, i1, token)
+declare void @llvm.coro.resume(ptr)
+declare void @llvm.coro.destroy(ptr)
+declare ptr @llvm.coro.promise(ptr, i32, i1)
+
+; What the runtime needs of a coroutine, by its handle.
+define void @cobblr_coro_resume(ptr %h) {
+  call void @llvm.coro.resume(ptr %h)
+  ret void
+}
+define void @cobblr_coro_destroy(ptr %h) {
+  call void @llvm.coro.destroy(ptr %h)
+  ret void
+}
+define ptr @cobblr_coro_promise(ptr %h) {
+  %p = call ptr @llvm.coro.promise(ptr %h, i32 8, i1 false)
+  ret ptr %p
+}
 declare void @cobblr_set_args(i32, ptr)
 declare void @cobblr_env_retain(ptr)
 declare void @cobblr_env_release(ptr)
@@ -112,8 +143,14 @@ pub fn emit(program: &Program, sources: &SourceMap) -> String {
     out.push('\n');
     out += &functions;
     out += &codegen.helpers;
+    // An `async fn main` is run by the executor, with the tasks it spawns.
+    let run_main = if program.functions[program.main.0].is_async {
+        format!("  %task = call ptr {main}()\n  call void @cobblr_run(ptr %task)\n")
+    } else {
+        format!("  call void {main}()\n")
+    };
     out += &format!(
-        "; The C entry point.\ndefine i32 @main(i32 %argc, ptr %argv) {{\n  call void @cobblr_set_args(i32 %argc, ptr %argv)\n  call void {main}()\n  call void @cobblr_exit()\n  ret i32 0\n}}\n"
+        "; The C entry point.\ndefine i32 @main(i32 %argc, ptr %argv) {{\n  call void @cobblr_set_args(i32 %argc, ptr %argv)\n{run_main}  call void @cobblr_exit()\n  ret i32 0\n}}\n"
     );
     out
 }
@@ -156,6 +193,18 @@ struct FnState {
     scopes: Vec<Vec<(Type, String)>>,
     /// Temporaries to drop at the end of the statement being emitted.
     temps: Vec<(Type, String)>,
+    /// In an `async fn`, its coroutine.
+    coro: Option<Coro>,
+}
+
+/// An `async fn` being emitted: its coroutine's handle, its
+/// promise, where its result goes, and the result's type. The promise is
+/// `{ ptr waiter, i64 state, T result }`; the runtime knows the first two.
+struct Coro {
+    handle: String,
+    promise: String,
+    promise_ty: String,
+    result: Type,
 }
 
 impl FnState {
@@ -170,6 +219,7 @@ impl FnState {
             ret,
             scopes: Vec::new(),
             temps: Vec::new(),
+            coro: None,
         }
     }
 }
@@ -229,6 +279,9 @@ impl<'a> Codegen<'a> {
                 .collect();
             return format!("declare {} {}({})\n\n", self.ty(&function.ret), symbol(function), params.join(", "));
         }
+        if function.is_async {
+            return self.async_function(function);
+        }
         self.f = FnState::new(function.ret.clone());
         self.f.scopes.push(Vec::new());
 
@@ -257,6 +310,149 @@ impl<'a> Codegen<'a> {
             self.f.allocas,
             self.f.body
         )
+    }
+
+    /// An `async fn`: a coroutine, which calling makes and suspends at once,
+    /// giving its handle as the future. Its frame, on the heap, holds its
+    /// variables while it is suspended.
+    fn async_function(&mut self, function: &Function) -> String {
+        let Type::Future(result) = &function.ret else {
+            unreachable!("an `async fn` gives a `Future`")
+        };
+        let result = (**result).clone();
+        self.f = FnState::new(result.clone());
+        self.f.scopes.push(Vec::new());
+
+        let promise_ty = format!("{{ ptr, i64, {} }}", self.layout.member(&result));
+        let promise = self.plain_slot(&promise_ty);
+        let id = self.assign(&format!("call token @llvm.coro.id(i32 8, ptr {promise}, ptr null, ptr null)"));
+        let size = self.assign("call i64 @llvm.coro.size.i64()");
+        let memory = self.assign(&format!("call ptr @cobblr_alloc(i64 {size})"));
+        let handle = self.assign(&format!("call ptr @llvm.coro.begin(token {id}, ptr {memory})"));
+        self.line(&format!("store ptr null, ptr {promise}"));
+        let state = self.assign(&format!("getelementptr inbounds {promise_ty}, ptr {promise}, i32 0, i32 1"));
+        self.line(&format!("store i64 0, ptr {state}"));
+        self.f.coro = Some(Coro {
+            handle: handle.clone(),
+            promise: promise.clone(),
+            promise_ty: promise_ty.clone(),
+            result: result.clone(),
+        });
+
+        // The frame owns what the call is given, from the start.
+        let mut params = Vec::new();
+        for (local, ty) in &function.params {
+            if !ty.is_value() {
+                self.f.locals.insert(*local, Storage::Value(String::new()));
+                continue;
+            }
+            let value = format!("%p{}", local.0);
+            params.push(format!("{} {}", self.ty(ty), value));
+            self.declare(*local, ty, false, value);
+        }
+
+        // Nothing runs until it is awaited or spawned. Destroyed first, it
+        // drops what it was given.
+        let first = self.assign("call i8 @llvm.coro.suspend(token none, i1 false)");
+        self.line(&format!(
+            "switch i8 {first}, label %coro.suspend [ i8 0, label %coro.start i8 1, label %coro.destroy.start ]"
+        ));
+        self.start("coro.destroy.start");
+        self.drop_scopes_from(0);
+        self.jump("coro.cleanup");
+        self.start("coro.start");
+        let value = self.block(&function.body);
+        self.drop_temps_from(0);
+        self.drop_scopes_from(0);
+        self.ret(&value);
+
+        // Done: whoever awaits it is told, and destroys it once it has the
+        // result. A result never taken is dropped with it.
+        self.start("coro.final");
+        self.line(&format!("call void @cobblr_task_done(ptr {handle})"));
+        let last = self.assign("call i8 @llvm.coro.suspend(token none, i1 true)");
+        self.line(&format!(
+            "switch i8 {last}, label %coro.suspend [ i8 0, label %coro.unreachable i8 1, label %coro.destroy.final ]"
+        ));
+        self.start("coro.destroy.final");
+        if self.needs_drop(&result) {
+            let state_now = self.assign(&format!("load i64, ptr {state}"));
+            let taken = self.assign(&format!("and i64 {state_now}, 2"));
+            let is_taken = self.assign(&format!("icmp ne i64 {taken}, 0"));
+            self.branch(&is_taken, "coro.cleanup", "coro.drop.result");
+            self.start("coro.drop.result");
+            let slot = self.assign(&format!("getelementptr inbounds {promise_ty}, ptr {promise}, i32 0, i32 2"));
+            self.drop_at(&result, &slot);
+        }
+        self.jump("coro.cleanup");
+        self.start("coro.cleanup");
+        self.line(&format!("call void @cobblr_forget(ptr {handle})"));
+        let frame = self.assign(&format!("call ptr @llvm.coro.free(token {id}, ptr {handle})"));
+        self.line(&format!("call void @cobblr_free(ptr {frame})"));
+        self.jump("coro.suspend");
+        self.start("coro.suspend");
+        self.line(&format!("call void @llvm.coro.end(ptr {handle}, i1 false, token none)"));
+        self.line(&format!("ret ptr {handle}"));
+        self.start("coro.unreachable");
+        self.line("unreachable");
+
+        format!(
+            "define internal ptr {}({}) presplitcoroutine {{\nentry:\n{}{}}}\n\n",
+            symbol(function),
+            params.join(", "),
+            self.f.allocas,
+            self.f.body
+        )
+    }
+
+    /// `await f`: drive the future, or wait for the task, until it has its
+    /// result, suspending meanwhile; then take the result and destroy it.
+    fn await_expr(&mut self, future: &Expr, ty: &Type) -> String {
+        let Some(coro) = &self.f.coro else {
+            unreachable!("the type checker only allows `await` in an `async fn`")
+        };
+        let handle = coro.handle.clone();
+        let value = self.expr(future);
+        if value == POISON {
+            return POISON.to_string();
+        }
+        // In a slot of the scope, so that destroying this coroutine while it
+        // waits destroys the future too.
+        let slot = self.slot(&future.ty);
+        self.store(&future.ty, &value, &slot);
+        if let Some(scope) = self.f.scopes.last_mut() {
+            scope.push((future.ty.clone(), slot.clone()));
+        }
+        let id = self.fresh();
+        let (wait, ready, destroy) = (format!("await{id}.wait"), format!("await{id}.ready"), format!("await{id}.destroy"));
+        let done = self.assign(&format!("call i1 @cobblr_poll(ptr {value}, ptr {handle})"));
+        self.branch(&done, &ready, &wait);
+        self.start(&wait);
+        let resumed = self.assign("call i8 @llvm.coro.suspend(token none, i1 false)");
+        self.line(&format!(
+            "switch i8 {resumed}, label %coro.suspend [ i8 0, label %{ready} i8 1, label %{destroy} ]"
+        ));
+        self.start(&destroy);
+        self.drop_temps_from(0);
+        self.drop_scopes_from(0);
+        self.jump("coro.cleanup");
+
+        // Take the result out of its promise, then destroy it.
+        self.start(&ready);
+        let promise_ty = format!("{{ ptr, i64, {} }}", self.layout.member(ty));
+        let promise = self.assign(&format!("call ptr @cobblr_coro_promise(ptr {value})"));
+        let state = self.assign(&format!("getelementptr inbounds {promise_ty}, ptr {promise}, i32 0, i32 1"));
+        let old = self.assign(&format!("load i64, ptr {state}"));
+        let taken = self.assign(&format!("or i64 {old}, 2"));
+        self.line(&format!("store i64 {taken}, ptr {state}"));
+        let result = if ty.is_value() {
+            let at = self.assign(&format!("getelementptr inbounds {promise_ty}, ptr {promise}, i32 0, i32 2"));
+            self.assign(&format!("load {}, ptr {at}", self.layout.member(ty)))
+        } else {
+            String::new()
+        };
+        self.drop_at(&future.ty, &slot);
+        result
     }
 
     fn ty(&self, ty: &Type) -> String {
@@ -1172,6 +1368,16 @@ impl<'a> Codegen<'a> {
     }
 
     fn ret(&mut self, value: &str) {
+        // An `async fn` keeps its result in its promise, and suspends.
+        if let Some(coro) = &self.f.coro {
+            let (promise, promise_ty, result) = (coro.promise.clone(), coro.promise_ty.clone(), coro.result.clone());
+            if result.is_value() && value != POISON {
+                let slot = self.assign(&format!("getelementptr inbounds {promise_ty}, ptr {promise}, i32 0, i32 2"));
+                self.store(&result, value, &slot);
+            }
+            self.jump("coro.final");
+            return;
+        }
         if self.f.ret.is_value() {
             let ty = self.ty(&self.f.ret.clone());
             self.line(&format!("ret {ty} {value}"));
@@ -1408,6 +1614,12 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Closure(c) => self.closure(c),
             ExprKind::Block(b) => self.block(b),
+            ExprKind::Await(future) => self.await_expr(future, &expr.ty),
+            // The executor runs it from now on; the handle is its future's.
+            ExprKind::Spawn(future) => {
+                let value = self.expr(future);
+                self.assign(&format!("call ptr @cobblr_spawn(ptr {value})"))
+            }
             ExprKind::Tuple(items) | ExprKind::Struct(items) => {
                 let values: Vec<String> = items.iter().map(|e| self.expr(e)).collect();
                 self.build(&expr.ty, &values)
@@ -2096,6 +2308,14 @@ impl<'a> Codegen<'a> {
             self.line(&format!("call void @cobblr_string_drop(ptr {address})"));
             return;
         }
+        // A future is destroyed; a task is let go, to finish on its own.
+        if let Type::Future(_) | Type::Task(_) = ty {
+            let handle = self.assign(&format!("load ptr, ptr {address}"));
+            let drop = if matches!(ty, Type::Future(_)) { "cobblr_future_drop" } else { "cobblr_task_drop" };
+            self.line(&format!("call void @{drop}(ptr {handle})"));
+            self.line(&format!("store ptr null, ptr {address}"));
+            return;
+        }
         // One copy fewer shares the environment.
         if let Type::Fn(..) = ty {
             let env_address = self.assign(&format!("getelementptr inbounds {{ ptr, ptr }}, ptr {address}, i32 0, i32 1"));
@@ -2264,7 +2484,7 @@ impl<'a> Codegen<'a> {
     /// Write a value. Text inside a tuple, struct or enum is `quoted`.
     fn write_value(&mut self, ty: &Type, value: &str, out: &str, quoted: bool) {
         match ty {
-            Type::Fn(..) => unreachable!("the type checker rejects showing a function"),
+            Type::Fn(..) | Type::Future(_) | Type::Task(_) => unreachable!("the type checker rejects showing a function or future"),
             Type::Int32 => {
                 let value = self.assign(&format!("sext i32 {value} to i64"));
                 self.line(&format!("call void @cobblr_write_int(ptr {out}, i64 {value})"));

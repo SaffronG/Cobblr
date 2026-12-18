@@ -1,0 +1,15 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0228]: `g` was moved
+ --> async_moves.cblr:6:11
+  |
+5 |     await g;
+  |           - moved here
+6 |     await g;
+  |           ^ used here after the move
+  |
+  = note: `Future<i64>` is not `Copy`, so using it moves it
+
+1 error in async_moves.cblr

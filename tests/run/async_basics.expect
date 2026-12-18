@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+14
+hi ann
+5
+spawned
+worker 1 runs
+worker 2 runs
+10 20
+end of main
+--- stderr
+

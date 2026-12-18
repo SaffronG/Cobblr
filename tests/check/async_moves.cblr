@@ -1,0 +1,9 @@
+async fn number() -> int { 1 }
+
+async fn twice() {
+    let g = number();
+    await g;
+    await g;
+}
+
+fn main() {}

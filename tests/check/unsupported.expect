@@ -2,12 +2,6 @@ exit: 1
 --- stdout
 
 --- stderr
-error[E0301]: async functions are not supported yet
- --> unsupported.cblr:3:10
-  |
-3 | async fn later() {}
-  |          ^^^^^ cannot be compiled yet
-
 error[E0234]: cannot tell the type of `x`
  --> unsupported.cblr:8:14
   |
@@ -16,4 +10,4 @@ error[E0234]: cannot tell the type of `x`
   |
   = help: write it, as in `|x: int|`
 
-2 errors in unsupported.cblr
+1 error in unsupported.cblr

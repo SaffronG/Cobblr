@@ -1,0 +1,24 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0256]: a spawned task cannot borrow `s`
+ --> async_borrows.cblr:5:22
+  |
+5 |     let task = spawn(length(&s));
+  |                      ^^^^^^^^^^ this future borrows it
+  |
+  = note: the task may run after everything here is gone
+  = help: give the `async fn` owned values instead
+
+error[E0232]: cannot change `s` while it is borrowed
+  --> async_borrows.cblr:12:5
+   |
+11 |     let f = length(&s);
+   |                    -- `s` is borrowed here
+12 |     s.push_str("y");
+   |     ^ here
+13 |     await f;
+   |           - and the borrow is used later here
+
+2 errors in async_borrows.cblr

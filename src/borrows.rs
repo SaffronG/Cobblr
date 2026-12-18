@@ -915,6 +915,27 @@ impl<'a> Borrows<'a> {
             }
             ExprKind::FnRef(..) => none,
             ExprKind::Block(b) => self.block(b),
+            // The result may hold what the future held.
+            ExprKind::Await(inner) => {
+                let loans = self.expr(inner, true);
+                if self.types.may_borrow(&e.ty, true) { whole(flat(&loans)) } else { none }
+            }
+            // A task may outlive anything here, so it cannot borrow.
+            ExprKind::Spawn(inner) => {
+                let loans = self.expr(inner, true);
+                if let Some(&loan) = flat(&loans).iter().find(|&&l| !self.loans[l].path.contains(&DEREF)) {
+                    if self.checking && self.reported.insert((inner.span.start, inner.span.end)) {
+                        let name = self.loans[loan].name.clone();
+                        self.errors.push(
+                            Diagnostic::error("E0256", format!("a spawned task cannot borrow `{}`", name))
+                                .primary(inner.span.clone(), "this future borrows it")
+                                .note("the task may run after everything here is gone")
+                                .help("give the `async fn` owned values instead"),
+                        );
+                    }
+                }
+                none
+            }
             // Making a closure borrows what it captures, or takes it in for
             // `move`, and holds all of that. A place it changes may get any
             // of it stored in it when it is called, so holds it from now on.
