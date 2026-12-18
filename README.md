@@ -11,7 +11,7 @@ A multi-paradigm systems language
 
 ## Install
 
-Download an installer for Windows, macOS or Linux, or the source code, from the
+Download an installer for Windows or Linux, or the source code, from the
 [latest release](https://github.com/SaffronG/Cobblr/releases/latest). Building programs needs
 clang 15 or later. [INSTALL.md](INSTALL.md) has the details, limits and tradeoffs.
 

@@ -5,7 +5,6 @@ Choose one:
 | | Download from the [latest release](https://github.com/SaffronG/Cobblr/releases/latest) |
 |---|---|
 | **Windows** 10 or later, x64 | `cobblr-windows-x64-setup.exe` |
-| **macOS** 11 or later, Apple silicon or Intel | `cobblr-macos-universal.pkg` |
 | **Debian, Ubuntu**, x64 or arm64 | `cobblr-linux-x64.deb`, `cobblr-linux-arm64.deb` |
 | **Source code** | `Source code (zip)` or `(tar.gz)`; build it with `cargo build --release` |
 
@@ -28,7 +27,6 @@ turn LLVM IR into a program, and clang needs the system's linker and C library:
 | | What to install | Done by the installer |
 |---|---|---|
 | Windows | LLVM, and the Visual Studio C++ Build Tools (several GB) | Offered on its last page |
-| macOS | `xcode-select --install` | No |
 | Debian, Ubuntu | `clang` | Yes, by the `.deb` |
 | Fedora, Arch | `clang` | No |
 
@@ -48,14 +46,14 @@ set `COBBLR_CLANG` to its path. Building Cobblr from source needs a stable Rust.
 ## Tradeoffs
 
 - **clang is not bundled.** Bundling would make installing a single step, but
-  turn a few MB into hundreds, and Windows and macOS would still need their
-  linker and system libraries from Microsoft and Apple.
+  turn a few MB into hundreds, and Windows would still need the linker
+  and system libraries from Microsoft.
 - **The installers are not signed**, because certificates cost money. Windows
-  SmartScreen warns (More info, Run anyway), and macOS blocks the first try
-  (System Settings, Privacy & Security, Open Anyway). `SHA256SUMS` lists the
-  checksums. The terminal commands avoid both warnings.
+  SmartScreen warns (More info, Run anyway). `SHA256SUMS` lists the
+  checksums. The terminal commands avoid the warning.
 - **The Linux binary is static**, so it runs on any distribution. The programs
   it builds use the system's C library, so they may not run on an older system.
 - **No cross-compiling**: programs are built for the machine Cobblr runs on.
-- **The Intel half of the macOS build is compiled but not tested.**
+- **macOS** has no installer, because the tests do not pass there reliably. It can
+  be built from source, with `xcode-select --install` for clang.
 - **Windows on ARM** has no build of its own.

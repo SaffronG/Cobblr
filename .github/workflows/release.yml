@@ -91,32 +91,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: "${{ env.NAME }}", path: dist/, if-no-files-found: error }
 
-  macos:
-    needs: version
-    runs-on: macos-latest
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable && rustup default stable
-      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
-      - run: cargo test --release --locked --target aarch64-apple-darwin
-      - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
-      - name: Package
-        run: |
-          mkdir dist root
-          lipo -create -output root/cobblr target/{aarch64,x86_64}-apple-darwin/release/cobblr
-          cp root/cobblr dist/cobblr-macos-universal
-          pkgbuild --root root --install-location /usr/local/bin --identifier io.github.saffrong.cobblr \
-            --version "${{ needs.version.outputs.version }}" dist/cobblr-macos-universal.pkg
-      - name: Install the package and use it
-        run: |
-          sudo installer -pkg dist/cobblr-macos-universal.pkg -target /
-          /usr/local/bin/cobblr --version
-          /usr/local/bin/cobblr run tests/run/async_timers.cblr
-      - uses: actions/upload-artifact@v7
-        with: { name: cobblr-macos, path: dist/, if-no-files-found: error }
-
   windows:
     needs: version
     runs-on: windows-latest
@@ -160,7 +134,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [version, clang, linux, macos, windows]
+    needs: [version, clang, linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
