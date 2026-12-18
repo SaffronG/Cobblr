@@ -1,7 +1,7 @@
 # Moving a variable declared inside a loop was reported as a second move
 
 - **Found:** 2026-12-17, while testing closures made in a loop (Phase 5b)
-- **Fixed in:** Phase 5b (2026-12-17 21:04)
+- **Fixed in:** `02782e9` (2026-12-17 21:04)
 - **Area:** move checker (`src/moves.rs`)
 - **Severity:** high (common, valid programs were rejected); present since
   Phase 2, when the move checker began following loops (`525d12b`)
