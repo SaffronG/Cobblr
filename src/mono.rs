@@ -187,7 +187,9 @@ impl Mono<'_> {
             ExprKind::Slice(text, start, end, _) => {
                 self.expr(text, args);
                 self.expr(start, args);
-                self.expr(end, args);
+                if let Some(end) = end {
+                    self.expr(end, args);
+                }
             }
             ExprKind::VecLit(items) | ExprKind::VecOp(_, items) => {
                 for item in items {
@@ -241,6 +243,7 @@ impl Mono<'_> {
                     self.expr(value, args);
                 }
             }
+            ExprKind::Block(b) => self.block(b, args),
             ExprKind::Closure(c) => {
                 for (_, ty) in &mut c.params {
                     *ty = ty.substitute(args);

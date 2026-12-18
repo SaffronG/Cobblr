@@ -250,6 +250,7 @@ impl Moves<'_> {
             }
             ExprKind::Variant(_, args) => args.iter().for_each(|a| self.expr(a, true)),
             ExprKind::FnRef(..) => {}
+            ExprKind::Block(b) => self.block(b, consume),
             // What a `move` closure captures is taken into it; what any other
             // captures is only borrowed, so must still be there. The body is
             // followed on its own, as it runs whenever the closure is called.
@@ -307,7 +308,9 @@ impl Moves<'_> {
             ExprKind::Slice(text, start, end, _) => {
                 self.expr(text, false);
                 self.expr(start, true);
-                self.expr(end, true);
+                if let Some(end) = end {
+                    self.expr(end, true);
+                }
             }
             ExprKind::VecLit(items) => items.iter().for_each(|item| self.expr(item, true)),
             // The `Vec` is only used where it is; what is added is taken,

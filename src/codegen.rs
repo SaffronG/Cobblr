@@ -1395,6 +1395,7 @@ impl<'a> Codegen<'a> {
                 }
             }
             ExprKind::Closure(c) => self.closure(c),
+            ExprKind::Block(b) => self.block(b),
             ExprKind::Tuple(items) | ExprKind::Struct(items) => {
                 let values: Vec<String> = items.iter().map(|e| self.expr(e)).collect();
                 self.build(&expr.ty, &values)
@@ -1523,12 +1524,13 @@ impl<'a> Codegen<'a> {
                     self.read(text)
                 };
                 let start = self.expr(start);
-                let mut end = self.expr(end);
+                let end = end.as_ref().map(|end| self.expr(end));
+                // Text and items both start with a pointer and a length.
+                let (bytes, len) = self.text_parts(&text.ty, &value);
+                let mut end = end.unwrap_or_else(|| len.clone());
                 if *inclusive {
                     end = self.assign(&format!("add i64 {end}, 1"));
                 }
-                // Text and items both start with a pointer and a length.
-                let (bytes, len) = self.text_parts(&text.ty, &value);
                 let location = self.location(expr);
                 let (check, member) = match &text.ty {
                     Type::Vec(item) | Type::Slice(item, _) => ("cobblr_check_range", self.layout.member(item)),

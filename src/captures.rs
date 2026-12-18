@@ -112,7 +112,9 @@ fn find(e: &Expr, changed: bool, first_inner: usize, found: &mut Vec<Found>) {
         ExprKind::Slice(text, start, end, _) => {
             visit(text, matches!(e.ty, Type::Slice(_, true)));
             visit(start, false);
-            visit(end, false);
+            if let Some(end) = end {
+                visit(end, false);
+            }
         }
         ExprKind::VecOp(op, values) => {
             for (i, value) in values.iter().enumerate() {
@@ -130,7 +132,7 @@ fn find(e: &Expr, changed: bool, first_inner: usize, found: &mut Vec<Found>) {
             }
         }
         // Assigning changes the target; blocks have statements to look in.
-        ExprKind::If(_) | ExprKind::Match(_) => {
+        ExprKind::If(_) | ExprKind::Match(_) | ExprKind::Block(_) => {
             e.children(&mut |child| visit(child, false));
             let mut blocks = Vec::new();
             collect_blocks(e, &mut blocks);
@@ -142,7 +144,7 @@ fn find(e: &Expr, changed: bool, first_inner: usize, found: &mut Vec<Found>) {
     }
 }
 
-/// The blocks directly inside an `if` or `match`.
+/// The blocks directly inside an `if`, a `match` or a block.
 fn collect_blocks<'a>(e: &'a Expr, blocks: &mut Vec<&'a Block>) {
     match &e.kind {
         ExprKind::If(s) => {
@@ -152,6 +154,7 @@ fn collect_blocks<'a>(e: &'a Expr, blocks: &mut Vec<&'a Block>) {
             }
         }
         ExprKind::Match(m) => blocks.extend(m.arms.iter().map(|a| &a.body)),
+        ExprKind::Block(b) => blocks.push(b),
         _ => {}
     }
 }

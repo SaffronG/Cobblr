@@ -93,6 +93,8 @@ pub enum ParamMode {
 #[derive(Debug, Clone)]
 pub enum BindingKind {
     Name(String),
+    /// `mut name`, inside a tuple binding.
+    MutName(String),
     Wildcard,
     Tuple(Vec<Binding>),
 }
@@ -200,6 +202,8 @@ pub enum StmtKind {
     Continue,
     For(Binding, Expr, Block),
     Match(Expr),
+    /// `{ ... }` as a statement.
+    Block(Block),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +250,9 @@ pub enum ExprKind {
     Range(Box<Expr>, Box<Expr>),
     // Inclusive range: start..=end
     RangeInclusive(Box<Expr>, Box<Expr>),
+    /// A range with its start or end left out, only for slicing: the start,
+    /// the end, and whether the end is included.
+    OpenRange(Option<Box<Expr>>, Option<Box<Expr>>, bool),
     // Function calls
     Call(Box<Expr>, Vec<Expr>),
     AssocCall(String, String, Vec<Expr>), // AssocCall(TypeName, MethodName, Args)

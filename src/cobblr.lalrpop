@@ -229,11 +229,17 @@ Binding: ast::Binding = {
 
 OtherBinding: BindingKind = {
     "_" => BindingKind::Wildcard,
-    "(" <b:Binding> "," <rest:Comma<Binding>> ")" => {
+    "(" <b:TupleBinding> "," <rest:Comma<TupleBinding>> ")" => {
         let mut v = vec![b];
         v.extend(rest);
         BindingKind::Tuple(v)
     }
+};
+
+// A part of a tuple binding, which alone may be `mut`: `let (mut a, b)`.
+TupleBinding: ast::Binding = {
+    Binding,
+    <l:@L> "mut" <id:Ident> <r:@R> => Node::new(BindingKind::MutName(id.kind), l..r),
 };
 
 pub Block: ast::Block = Sp<BlockBody>;
@@ -291,6 +297,8 @@ KeywordStatement: StmtKind = {
     "break" ";" => StmtKind::Break,
     "continue" ";" => StmtKind::Continue,
     "for" <v:Binding> "in" <e:Expr> <b:Block> => StmtKind::For(v, e, b),
+    // A block of its own, whose variables are dropped at its end.
+    <b:Block> => StmtKind::Block(b),
 };
 
 // What may appear on the left of an assignment.
@@ -488,6 +496,15 @@ PipeExpr<P>: ast::Expr = {
     RangeExpr<P>,
 };
 
+// A range with an end left out, only for slicing: `v[a..]`, `v[..b]`,
+// `v[..=b]` and `v[..]`.
+OpenRange: ast::Expr = {
+    <a:@L> <s:OrExpr<"any">> ".." <b:@R> => Node::new(ExprKind::OpenRange(Some(Box::new(s)), None, false), a..b),
+    <a:@L> ".." <e:OrExpr<"any">> <b:@R> => Node::new(ExprKind::OpenRange(None, Some(Box::new(e)), false), a..b),
+    <a:@L> "..=" <e:OrExpr<"any">> <b:@R> => Node::new(ExprKind::OpenRange(None, Some(Box::new(e)), true), a..b),
+    <a:@L> ".." <b:@R> => Node::new(ExprKind::OpenRange(None, None, false), a..b),
+};
+
 RangeExpr<P>: ast::Expr = {
     <l:OrExpr<P>> ".." <r:OrExpr<"any">> => ast::Expr::binary(ExprKind::Range, l, r),
     <l:OrExpr<P>> "..=" <r:OrExpr<"any">> => ast::Expr::binary(ExprKind::RangeInclusive, l, r),
@@ -574,6 +591,7 @@ Postfix<P>: ast::Expr = {
     <l:Postfix<P>> "::" <id:Ident> <r:@R> => ast::Expr::postfix(l, r, |l| ExprKind::FieldAccess(l, id)),
     <l:Postfix<P>> "(" <args:ArgList> ")" <r:@R> => ast::Expr::postfix(l, r, |l| ExprKind::Call(l, args)),
     <l:Postfix<P>> "[" <idx:Expr> "]" <r:@R> => ast::Expr::postfix(l, r, |l| ExprKind::Index(l, Box::new(idx))),
+    <l:Postfix<P>> "[" <idx:OpenRange> "]" <r:@R> => ast::Expr::postfix(l, r, |l| ExprKind::Index(l, Box::new(idx))),
     <l:Postfix<P>> "." <field:Ident> <r:@R> => ast::Expr::postfix(l, r, |l| ExprKind::DotAccess(l, field)),
     <l:Postfix<P>> "." <n:"i32"> <r:@R> => ast::Expr::postfix(l, r, |l| ExprKind::TupleIndex(l, n as usize)),
     <l:Postfix<P>> "?" <r:@R> => ast::Expr::postfix(l, r, ExprKind::Try),

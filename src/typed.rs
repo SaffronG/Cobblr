@@ -634,6 +634,8 @@ pub enum ExprKind {
     CallValue(Box<Expr>, Vec<Expr>),
     /// A closure, made where it is written.
     Closure(Box<Closure>),
+    /// A block, whose variables are dropped at its end.
+    Block(Box<Block>),
     /// A trait's method, by index, on a type parameter bounded by the trait:
     /// the trait, the method, the type it is called for, and the arguments.
     /// Monomorphization turns it into a call of the right `impl`'s method.
@@ -672,8 +674,8 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// `s[a..b]` or `s[a..=b]`: a `BStr` of part of some text, by byte
     /// positions that must fall between characters, or a slice of a `Vec`
-    /// or of another slice.
-    Slice(Box<Expr>, Box<Expr>, Box<Expr>, bool),
+    /// or of another slice. With no end, it goes to the end.
+    Slice(Box<Expr>, Box<Expr>, Option<Box<Expr>>, bool),
     /// `[a, b, c]`: a new `Vec`.
     VecLit(Vec<Expr>),
     /// A method of `Vec`. The first value is the `Vec`: a place, for the
@@ -970,7 +972,9 @@ impl Expr {
             ExprKind::Slice(a, b, c, _) => {
                 f(a);
                 f(b);
-                f(c);
+                if let Some(c) = c {
+                    f(c);
+                }
             }
             ExprKind::Call(_, _, items)
             | ExprKind::TraitCall(_, _, _, items)
@@ -985,6 +989,7 @@ impl Expr {
                 args.iter().for_each(|e| f(e));
             }
             ExprKind::Closure(c) => c.captures.iter().for_each(|cap| f(&cap.place)),
+            ExprKind::Block(b) => b.exprs(f),
             ExprKind::Print(parts) => {
                 for part in parts {
                     if let PrintPart::Value(e) = part {
@@ -1046,7 +1051,9 @@ impl Expr {
             ExprKind::Slice(a, b, c, _) => {
                 f(a);
                 f(b);
-                f(c);
+                if let Some(c) = c {
+                    f(c);
+                }
             }
             ExprKind::Call(_, _, items)
             | ExprKind::TraitCall(_, _, _, items)
@@ -1061,6 +1068,7 @@ impl Expr {
                 args.iter_mut().for_each(|e| f(e));
             }
             ExprKind::Closure(c) => c.captures.iter_mut().for_each(|cap| f(&mut cap.place)),
+            ExprKind::Block(b) => b.exprs_mut(f),
             ExprKind::Print(parts) => {
                 for part in parts {
                     if let PrintPart::Value(e) = part {

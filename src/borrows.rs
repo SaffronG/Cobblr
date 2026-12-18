@@ -817,7 +817,9 @@ impl<'a> Borrows<'a> {
             // slicing a `BStr` or `&` slice gives what it held.
             ExprKind::Slice(text, start, end, _) => {
                 self.expr(start, true);
-                self.expr(end, true);
+                if let Some(end) = end {
+                    self.expr(end, true);
+                }
                 let lent = matches!(text.ty, Type::Slice(_, true)) && place(text).is_some();
                 if matches!(text.ty, Type::String | Type::Vec(_)) || lent {
                     self.borrow(e, text, matches!(e.ty, Type::Slice(_, true)))
@@ -912,6 +914,7 @@ impl<'a> Borrows<'a> {
                 self.call(e, args, &function.ret_borrows, Some(flows))
             }
             ExprKind::FnRef(..) => none,
+            ExprKind::Block(b) => self.block(b),
             // Making a closure borrows what it captures, or takes it in for
             // `move`, and holds all of that. A place it changes may get any
             // of it stored in it when it is called, so holds it from now on.

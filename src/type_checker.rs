@@ -1645,6 +1645,16 @@ fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt) -> (Option<typed::Stmt>, bool) 
             }
             (Some(typed::Stmt::Return(value)), true)
         }
+        StmtKind::Block(block) => {
+            let block = check_block(env, block, None);
+            let diverges = block.ty == Type::Never;
+            let e = typed::Expr {
+                ty: block.ty.clone(),
+                kind: typed::ExprKind::Block(Box::new(block)),
+                span,
+            };
+            (Some(typed::Stmt::Expr(e)), diverges)
+        }
         StmtKind::While(cond, body) => {
             let cond = check_expr(env, cond, &Type::Bool);
             let (body, _) = check_loop(env, body);
@@ -1711,7 +1721,7 @@ fn check_for(
 
     env.push_scope();
     let name = match &binding.kind {
-        BindingKind::Name(name) => name.as_str(),
+        BindingKind::Name(name) | BindingKind::MutName(name) => name.as_str(),
         BindingKind::Wildcard => "_",
         BindingKind::Tuple(_) => {
             env.unsupported("tuples", binding.span.clone());
@@ -1866,7 +1876,7 @@ fn is_place(expr: &ast::Expr) -> bool {
         ExprKind::DotAccess(base, _) | ExprKind::TupleIndex(base, _) => is_place(base),
         // A slice, `s[a..b]`, is a new `BStr` rather than a place.
         ExprKind::Index(base, index) => {
-            !matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeInclusive(..)) && is_place(base)
+            range_parts(index).is_none() && is_place(base)
         }
         _ => false,
     }
@@ -2069,8 +2079,7 @@ fn check_borrow(env: &mut TcEnv, inner: &ast::Expr, mutable: bool, expected: Opt
     // `&v[a..b]` is the slice itself, as `v[a..b]` is; `&mut v[a..b]` lets
     // its items change.
     if let ExprKind::Index(base, index) = &inner.kind {
-        if let ExprKind::Range(start, end) | ExprKind::RangeInclusive(start, end) = &index.kind {
-            let inclusive = matches!(index.kind, ExprKind::RangeInclusive(..));
+        if let Some((start, end, inclusive)) = range_parts(index) {
             return infer_slice(env, base, start, end, inclusive, mutable, span);
         }
     }
@@ -2159,7 +2168,7 @@ fn check_slice_view(
     let wanted = Type::Slice(Box::new(item.clone()), wanted_mut);
     // `&v[a..b]` and `&mut v[a..b]` are slices already.
     if let ExprKind::Index(_, index) = &inner.kind {
-        if matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeInclusive(..)) {
+        if range_parts(index).is_some() {
             let value = check_borrow(env, inner, borrowed_mut, None, span.clone());
             return match &value.ty {
                 Type::Slice(found, mutable) if compatible(found, item) && (*mutable || !wanted_mut) => {
@@ -2306,10 +2315,21 @@ fn vec_literal(env: &mut TcEnv, items: &[ast::Expr], expected: Option<&Type>, sp
     }
 }
 
+/// The parts of a range used to slice: `a..b`, `a..=b`, `a..`, `..b`,
+/// `..=b` or `..`. The start and end, if written, and whether the end is
+/// included.
+fn range_parts(index: &ast::Expr) -> Option<(Option<&ast::Expr>, Option<&ast::Expr>, bool)> {
+    match &index.kind {
+        ExprKind::Range(start, end) => Some((Some(start), Some(end), false)),
+        ExprKind::RangeInclusive(start, end) => Some((Some(start), Some(end), true)),
+        ExprKind::OpenRange(start, end, inclusive) => Some((start.as_deref(), end.as_deref(), *inclusive)),
+        _ => None,
+    }
+}
+
 /// `v[i]`, an item of a `Vec`, or `s[a..b]`, a slice of text.
 fn infer_index(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span) -> typed::Expr {
-    if let ExprKind::Range(start, end) | ExprKind::RangeInclusive(start, end) = &index.kind {
-        let inclusive = matches!(index.kind, ExprKind::RangeInclusive(..));
+    if let Some((start, end, inclusive)) = range_parts(index) {
         return infer_slice(env, base, start, end, inclusive, false, span);
     }
     if is_place(base) {
@@ -2354,8 +2374,8 @@ fn index_error(env: &mut TcEnv, ty: &Type, span: Span) {
 fn infer_slice(
     env: &mut TcEnv,
     base: &ast::Expr,
-    start: &ast::Expr,
-    end: &ast::Expr,
+    start: Option<&ast::Expr>,
+    end: Option<&ast::Expr>,
     inclusive: bool,
     mutable: bool,
     span: Span,
@@ -2380,10 +2400,18 @@ fn infer_slice(
     } else {
         deref_all(infer_expr(env, base))
     };
-    let start = check_expr(env, start, &Type::Int64);
-    let end = check_expr(env, end, &Type::Int64);
+    // With no start, it starts at the first; with no end, it goes to the end.
+    let start = match start {
+        Some(start) => check_expr(env, start, &Type::Int64),
+        None => typed::Expr {
+            kind: typed::ExprKind::Int(0),
+            ty: Type::Int64,
+            span: base.span.end..base.span.end,
+        },
+    };
+    let end = end.map(|end| Box::new(check_expr(env, end, &Type::Int64)));
     let slice = |ty| typed::Expr {
-        kind: typed::ExprKind::Slice(Box::new(text.clone()), Box::new(start.clone()), Box::new(end.clone()), inclusive),
+        kind: typed::ExprKind::Slice(Box::new(text.clone()), Box::new(start.clone()), end.clone(), inclusive),
         ty,
         span: span.clone(),
     };
@@ -2510,12 +2538,15 @@ fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> (Option<typed::Stmt>, bool) {
         BindingKind::Wildcard => Some(typed::Stmt::Expr(value)),
         BindingKind::Tuple(_) => {
             let pattern = bind_pattern(env, binding, &ty, mutable);
+            // Each name with `mut` can change; codegen gives them all slots.
             Some(typed::Stmt::LetPattern {
                 pattern,
-                mutable,
+                mutable: mutable || has_mut_name(binding),
                 value,
             })
         }
+        // Only inside a tuple, which the grammar sees to.
+        BindingKind::MutName(_) => None,
     };
     (stmt, diverges)
 }
@@ -2523,7 +2554,8 @@ fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> (Option<typed::Stmt>, bool) {
 /// The pattern of `let (a, (b, _)) = ...`, which declares its names.
 fn bind_pattern(env: &mut TcEnv, binding: &ast::Binding, ty: &Type, mutable: bool) -> typed::Pattern {
     match &binding.kind {
-        BindingKind::Name(name) => {
+        BindingKind::Name(name) | BindingKind::MutName(name) => {
+            let mutable = mutable || matches!(binding.kind, BindingKind::MutName(_));
             let local = env.push_name(name, ty.clone(), mutable, binding.span.clone());
             if let Some(local) = env.scopes.last_mut().and_then(|s| s.get_mut(name)) {
                 local.is_let = true;
@@ -2557,10 +2589,19 @@ fn bind_pattern(env: &mut TcEnv, binding: &ast::Binding, ty: &Type, mutable: boo
     }
 }
 
+/// Whether a binding has `mut` before one of its names.
+fn has_mut_name(binding: &ast::Binding) -> bool {
+    match &binding.kind {
+        BindingKind::MutName(_) => true,
+        BindingKind::Tuple(items) => items.iter().any(has_mut_name),
+        BindingKind::Name(_) | BindingKind::Wildcard => false,
+    }
+}
+
 /// Declare the names in an unsupported binding, so their uses are not errors.
 fn push_unknown(env: &mut TcEnv, binding: &ast::Binding) {
     match &binding.kind {
-        BindingKind::Name(name) => {
+        BindingKind::Name(name) | BindingKind::MutName(name) => {
             env.push_name(name, Type::Error, true, binding.span.clone());
         }
         BindingKind::Wildcard => {}
