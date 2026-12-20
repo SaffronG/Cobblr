@@ -1,10 +1,8 @@
-use logos::{Filter, Logos};
-use std::fmt;
+use logos::Logos;
 use std::ops::Range;
 
-/// What went wrong while lexing. This is the error type Logos itself produces,
-/// so it carries no position; `Lexer` attaches one to make a `LexicalError`.
-#[derive(Default, Debug, Clone, PartialEq)]
+/// What went wrong while lexing.
+#[derive(Debug, Clone, PartialEq)]
 pub enum LexicalErrorKind {
     IntegerOutOfRange,
     FloatOutOfRange,
@@ -14,10 +12,6 @@ pub enum LexicalErrorKind {
     CharLength,
     UnexpectedChar(char),
     InvalidEscape(char),
-    /// Logos' "nothing matched" default. `Lexer` refines this into one of the
-    /// more specific kinds above.
-    #[default]
-    InvalidToken,
 }
 
 /// A lexical error and the byte range of source it applies to.
@@ -27,35 +21,39 @@ pub struct LexicalError {
     pub span: Range<usize>,
 }
 
-/// `#` starts a line comment, except for the `#derive` attribute. A word that
-/// merely begins that way (`#derived`) is still a comment.
-fn derive_or_comment(lex: &mut logos::Lexer<Token>) -> Filter<()> {
+/// Take the rest of the line, without its line ending.
+fn line_comment(lex: &mut logos::Lexer<SyntaxKind>) {
     let rest = lex.remainder();
-    let continues_word = rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-    if lex.slice() == "#derive" && !continues_word {
-        return Filter::Emit(());
-    }
-    lex.bump(rest.find('\n').unwrap_or(rest.len()));
-    Filter::Skip
+    let line = rest.split('\n').next().unwrap_or(rest);
+    lex.bump(line.strip_suffix('\r').unwrap_or(line).len());
 }
 
-fn parse_int(lex: &mut logos::Lexer<Token>) -> Result<i64, LexicalErrorKind> {
-    lex.slice()
-        .parse()
-        .map_err(|_| LexicalErrorKind::IntegerOutOfRange)
-}
-
-// Parsing a float that is too large succeeds and returns infinity.
-fn parse_f64(lex: &mut logos::Lexer<Token>) -> Result<f64, LexicalErrorKind> {
-    match lex.slice().parse::<f64>() {
-        Ok(n) if n.is_finite() => Ok(n),
-        _ => Err(LexicalErrorKind::FloatOutOfRange),
+/// `#` starts a line comment, except for the `#derive` attribute. A word that
+/// merely begins that way (`#derived`) is still a comment. `Lexer` tells the
+/// two apart by their text.
+fn derive_or_comment(lex: &mut logos::Lexer<SyntaxKind>) {
+    let continues_word = lex
+        .remainder()
+        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if lex.slice() != "#derive" || continues_word {
+        line_comment(lex);
     }
 }
 
-#[derive(Logos, Debug, PartialEq, Clone)]
-#[logos(skip r"[ \t\r\n\f]+", skip r"//.*", error = LexicalErrorKind)]
-pub enum Token {
+/// The kind of every token and node in the syntax tree. Tokens carry no value:
+/// it is decoded from their text when the tree is lowered, see `lexer`.
+#[derive(Logos, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u16)]
+pub enum SyntaxKind {
+    // --- Trivia, which the parser skips but the tree keeps ---
+    #[regex(r"[ \t\r\n\f]+")]
+    Whitespace,
+    #[token("//", line_comment)]
+    Comment,
+    /// A character that is in no token. Never matched: `Lexer` makes these.
+    Unknown,
+
+    // --- Tokens ---
     #[token("let")]
     Let,
     #[token("mut")]
@@ -101,13 +99,13 @@ pub enum Token {
     #[token("match")]
     Match,
     #[token("Some")]
-    Some,
+    Some_,
     #[token("None")]
-    None,
+    None_,
     #[token("Ok")]
-    Ok,
+    Ok_,
     #[token("Err")]
-    Err,
+    Err_,
     #[token("use")]
     Use,
     #[token("in")]
@@ -195,7 +193,7 @@ pub enum Token {
     Less,
     #[token(">")]
     Greater,
-    // A `>` directly followed by another. Produced by `Lexer`, never matched.
+    /// A `>` directly followed by another. Produced by `Lexer`, never matched.
     GreaterJoint,
     #[token("^")]
     Carat,
@@ -212,29 +210,161 @@ pub enum Token {
     #[token("]")]
     RBrack,
 
-    #[regex(r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+", parse_f64)]
-    Float64(f64),
-
-    #[regex(r"[0-9]+", parse_int)]
-    Int64(i64),
-
-    // Never matched directly: `Lexer` narrows an `Int64` that fits in an i32.
-    Int32(i32),
-
-    #[regex(r#""([^"\\\r\n]|\\[^\r\n])*""#, |lex| lex.slice().to_string(), priority = 1)]
-    Str(String), // `Lexer` strips the quotes and decodes escapes
-    #[regex(r"'([^'\\\r\n]|\\[^\r\n])*'", |_| '\0', priority = 1)]
-    Char(char), // `Lexer` decodes it, and checks that it is one character
-    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
-    Identifier(String),
+    #[regex(r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+")]
+    Float,
+    #[regex(r"[0-9]+")]
+    Int,
+    #[regex(r#""([^"\\\r\n]|\\[^\r\n])*""#)]
+    Str,
+    #[regex(r"'([^'\\\r\n]|\\[^\r\n])*'")]
+    Char,
+    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*")]
+    Identifier,
     #[token("true")]
     True,
     #[token("false")]
     False,
+    /// The end of the file. Only the parser uses it; it is never in a tree.
+    Eof,
+
+    // --- Nodes ---
+    SourceFile,
+    /// Tokens that were skipped to recover from a syntax error.
+    Error,
+
+    // Declarations
+    FnDecl,
+    ExternDecl,
+    StructDecl,
+    EnumDecl,
+    TraitDecl,
+    ImplDecl,
+    LetDecl,
+    UseDecl,
+    ModDecl,
+    DeriveDecl,
+    PubDecl,
+
+    // Parts of declarations
+    GenericParams,
+    GenericParam,
+    ParamList,
+    Param,
+    RetType,
+    StructMember,
+    EnumVariant,
+    TraitMethod,
+    UseNames,
+    Path,
+
+    // Types
+    NamedType,
+    TypeArgs,
+    RefType,
+    FnType,
+    SliceType,
+    ParenType,
+    TupleType,
+
+    // What `let` and `for` bind
+    NameBinding,
+    WildcardBinding,
+    TupleBinding,
+
+    // Statements. `let`, and `if` and `match` without a `;`, are their own.
+    Block,
+    ExprStmt,
+    AssignStmt,
+    ReturnStmt,
+    WhileStmt,
+    LoopStmt,
+    BreakStmt,
+    ContinueStmt,
+    ForStmt,
+    BlockStmt,
+
+    // Expressions
+    Literal,
+    NameExpr,
+    ParenExpr,
+    TupleExpr,
+    ArrayExpr,
+    VariantExpr,
+    StructExpr,
+    ClosureExpr,
+    IfExpr,
+    MatchExpr,
+    BinaryExpr,
+    CastExpr,
+    NegExpr,
+    NotExpr,
+    DerefExpr,
+    AwaitExpr,
+    RefExpr,
+    /// `a::b`
+    ScopeExpr,
+    /// `a.b`
+    FieldExpr,
+    /// `a.0`
+    TupleIndexExpr,
+    IndexExpr,
+    /// `a[b..]`, with an `OpenRange`.
+    SliceExpr,
+    CallExpr,
+    TryExpr,
+
+    // Parts of expressions
+    ArgList,
+    OpenRange,
+    FieldInit,
+    MatchArm,
+    Guard,
+
+    // Patterns
+    LiteralPattern,
+    WildcardPattern,
+    PathPattern,
+    VariantPattern,
+    /// `Some(p)`, `Ok(p)`, `Err(p)` or `None`.
+    BuiltinPattern,
+    ParenPattern,
+    TuplePattern,
+    ClosurePattern,
+    /// Must stay last: `from_raw` relies on it.
+    OrPattern,
 }
 
-impl fmt::Display for Token {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self)
+use SyntaxKind::*;
+
+impl SyntaxKind {
+    /// The kind a number stored in a tree stands for.
+    pub fn from_raw(raw: u16) -> Self {
+        assert!(raw <= OrPattern as u16);
+        // SAFETY: the enum is `repr(u16)` with no gaps, and `raw` is in range.
+        unsafe { std::mem::transmute::<u16, SyntaxKind>(raw) }
+    }
+
+    pub fn is_trivia(self) -> bool {
+        self <= Unknown
+    }
+
+    pub fn is_decl(self) -> bool {
+        (FnDecl..=PubDecl).contains(&self)
+    }
+
+    pub fn is_type(self) -> bool {
+        matches!(self, NamedType | RefType | FnType | SliceType | ParenType | TupleType)
+    }
+
+    pub fn is_binding(self) -> bool {
+        (NameBinding..=TupleBinding).contains(&self)
+    }
+
+    pub fn is_expr(self) -> bool {
+        (Literal..=TryExpr).contains(&self)
+    }
+
+    pub fn is_pattern(self) -> bool {
+        (LiteralPattern..=OrPattern).contains(&self)
     }
 }

@@ -9,3 +9,11 @@ error[E0008]: a character literal must hold one character
   |                 ^^ not one character
   |
   = help: text of any length is written in double quotes: "abc"
+
+error[E0008]: a character literal must hold one character
+ --> chars.cblr:5:15
+  |
+5 |     let two = 'ab';
+  |               ^^^^ not one character
+  |
+  = help: text of any length is written in double quotes: "abc"

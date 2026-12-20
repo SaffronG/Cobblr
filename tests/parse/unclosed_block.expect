@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0103]: missing `}` before `fn`
+ --> unclosed_block.cblr:6:1
+  |
+1 | fn main() {
+  |           - this block is not closed
+6 | fn other() {
+  | ^^ a declaration cannot be inside a block

@@ -2,10 +2,8 @@ exit: 1
 --- stdout
 --- Lexing & Parsing ---
 --- stderr
-error[E0101]: unexpected `let`
- --> missing_semi.cblr:3:5
+error[E0103]: missing `;`
+ --> missing_semi.cblr:2:19
   |
-3 |     let y = 2;
-  |     ^^^ unexpected here
-  |
-  = note: possible continuations include `::`, `.`, `..`, `..=`, `<<`, `>`, `?`, `as`, and 20 more
+2 |     let x: int = 4
+  |                   ^ add `;` here

@@ -1,0 +1,46 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0101]: expected `,` or `}`, found `;`
+ --> common_mistakes.cblr:1:18
+  |
+1 | struct P { x: i32; y: i32 }
+  |                  ^ unexpected here
+
+error[E0101]: expected `;`, found `{`
+ --> common_mistakes.cblr:3:15
+  |
+3 |     let p = P { x: 1, y: 2 };
+  |               ^ unexpected here
+  |
+  = help: to build a struct, write `Name <- (field: value)`
+
+error[E0101]: expected `{`, found `=`
+ --> common_mistakes.cblr:4:10
+  |
+4 |     if a = b { }
+  |          ^ unexpected here
+  |
+  = help: to compare two values, use `==`
+
+error[E0101]: expected a name, found the keyword `end`
+ --> common_mistakes.cblr:5:9
+  |
+5 |     let end = 4;
+  |         ^^^ a keyword cannot be a name
+
+error[E0103]: missing `end`
+ --> common_mistakes.cblr:6:22
+  |
+6 |     let f = |x| x + 1;
+  |             - this closure is not ended
+  |                      ^ add `end` here
+  |
+  = help: a closure is written `|x| x + 1 end` or `|x| { x + 1 }`
+
+error[E0107]: cannot assign to this expression
+ --> common_mistakes.cblr:7:5
+  |
+7 |     1 + 2 = 3;
+  |     ^^^^^ not a variable, field or element

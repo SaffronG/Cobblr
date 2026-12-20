@@ -6,10 +6,7 @@ edition = "2021"
 
 [dependencies]
 logos = "0.13"
-lalrpop-util = { version = "0.21", features = ["lexer","unicode"] } 
-
-[build-dependencies]
-lalrpop = "0.22.2"
+rowan = "0.17.0"
 
 [lints.rust]
 unused_imports = "allow"

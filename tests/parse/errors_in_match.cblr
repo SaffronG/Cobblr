@@ -1,0 +1,12 @@
+fn main() {
+    match v {
+        1 => 2
+        3 => 4;
+        => 5,
+        _ => 6,
+    }
+    let s = "abc;
+    let t = 4 @ 3;
+    foo(Some, 1)
+    bar();
+}

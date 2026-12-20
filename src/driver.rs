@@ -1,10 +1,9 @@
 //! The `build`, `run` and `check` commands.
 
 use crate::ast;
-use crate::diagnostics::{self, Diagnostic, SourceMap};
+use crate::diagnostics::{Diagnostic, SourceMap};
 use crate::codegen::CoroEnd;
-use crate::lexer::Lexer;
-use crate::{cobblr, codegen, type_checker, typed};
+use crate::{codegen, parser, type_checker, typed};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -166,22 +165,9 @@ struct Compiled {
     program: typed::Program,
 }
 
-pub fn parse(source: &str) -> Result<ast::Program, Diagnostic> {
-    parse_at(source, 0)
-}
-
 /// Parse a file whose spans start at `base` among all the files'.
-pub fn parse_at(source: &str, base: usize) -> Result<ast::Program, Diagnostic> {
-    let tokens = Lexer::new(source).map(move |token| match token {
-        Ok((start, token, end)) => Ok((start + base, token, end + base)),
-        Err(mut error) => {
-            error.span = error.span.start + base..error.span.end + base;
-            Err(error)
-        }
-    });
-    cobblr::ProgramParser::new()
-        .parse(tokens)
-        .map_err(|e| diagnostics::from_parse_error(e, source, base))
+pub fn parse_at(source: &str, base: usize) -> Result<ast::Program, Vec<Diagnostic>> {
+    parser::parse(source).into_ast(base)
 }
 
 fn compile(file: &str) -> Result<Compiled, Failure> {
@@ -192,7 +178,6 @@ fn compile(file: &str) -> Result<Compiled, Failure> {
     let base = sources.add(file, &source);
     let prelude_base = sources.add("<prelude>", PRELUDE);
     let checked = parse_at(&source, base)
-        .map_err(|e| vec![e])
         .and_then(|mut ast| {
             let mut errors = Vec::new();
             let dir = Path::new(file).parent().unwrap_or(Path::new(""));
@@ -265,8 +250,8 @@ fn load_modules(decls: &mut [ast::Decl], dir: &Path, sources: &mut SourceMap, er
             let base = sources.add(&path.display().to_string().replace('\\', "/"), &text);
             *body = Some(match parse_at(&text, base) {
                 Ok(module) => module.decls,
-                Err(error) => {
-                    errors.push(error);
+                Err(found) => {
+                    errors.extend(found);
                     Vec::new()
                 }
             });

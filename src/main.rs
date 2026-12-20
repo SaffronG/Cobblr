@@ -2,24 +2,22 @@ pub mod ast;
 pub mod borrows;
 pub mod captures;
 pub mod codegen;
+pub mod cst;
 pub mod diagnostics;
 pub mod driver;
 pub mod layout;
 pub mod lexer;
+pub mod lower;
 pub mod mono;
 pub mod moves;
+pub mod parser;
 pub mod tokens;
 pub mod type_checker;
 pub mod typed;
 
-#[macro_use]
-extern crate lalrpop_util;
-
 use std::env;
 use std::fs;
 use std::process;
-
-lalrpop_mod!(cobblr);
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -49,12 +47,16 @@ fn main() {
 
     println!("--- Lexing & Parsing ---");
 
-    match driver::parse(&source) {
+    match driver::parse_at(&source, 0) {
         Ok(program) => {
             println!("{:#?}", program);
         }
-        Err(err) => {
-            err.emit(&diagnostics::SourceMap::single(file_name, &source));
+        Err(errors) => {
+            let sources = diagnostics::SourceMap::single(file_name, &source);
+            for error in &errors {
+                error.emit(&sources);
+                eprintln!();
+            }
             process::exit(1);
         }
     }

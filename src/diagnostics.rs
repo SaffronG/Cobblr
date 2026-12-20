@@ -2,8 +2,7 @@
 //!
 //! A stage builds a `Diagnostic`; `render` draws it against the source.
 
-use crate::tokens::{LexicalError, LexicalErrorKind, Token};
-use lalrpop_util::ParseError;
+use crate::tokens::{LexicalError, LexicalErrorKind};
 use std::fmt;
 use std::ops::Range;
 
@@ -89,6 +88,14 @@ impl Diagnostic {
 
     pub fn help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
+        self
+    }
+
+    /// The same, with every span moved `by` bytes on.
+    pub fn shifted(mut self, by: usize) -> Self {
+        for label in &mut self.labels {
+            label.span = label.span.start + by..label.span.end + by;
+        }
         self
     }
 
@@ -284,7 +291,7 @@ fn expand_tabs(text: &str) -> String {
     text.replace('\t', &" ".repeat(TAB_WIDTH))
 }
 
-// Error codes: E00xx lexer, E01xx parser. The type checker's are in its file.
+// Error codes: E00xx lexer, E01xx parser (in its file). The type checker's are in its file.
 
 impl From<LexicalError> for Diagnostic {
     fn from(err: LexicalError) -> Self {
@@ -330,85 +337,15 @@ impl From<LexicalError> for Diagnostic {
                     .primary(span, "not a valid escape")
                     .help("valid escapes are \\n, \\t, \\r, \\0, \\\\, \\\" and \\'")
             }
-            LexicalErrorKind::InvalidToken => {
-                Diagnostic::error("E0005", "invalid token").primary(span, "not recognized")
-            }
         }
-    }
-}
-
-/// Convert a parser error. `source` is used to quote tokens as they were
-/// written; its spans start at `base`.
-pub fn from_parse_error(err: ParseError<usize, Token, LexicalError>, source: &str, base: usize) -> Diagnostic {
-    let quote = |source: &str, span: Span| quote(source, span.start - base..span.end - base);
-    match err {
-        ParseError::User { error } => error.into(),
-        ParseError::UnrecognizedToken {
-            token: (start, _, end),
-            expected,
-        } => with_expected(
-            Diagnostic::error("E0101", format!("unexpected {}", quote(source, start..end)))
-                .primary(start..end, "unexpected here"),
-            &expected,
-        ),
-        ParseError::UnrecognizedEof { location, expected } => with_expected(
-            Diagnostic::error("E0102", "unexpected end of file")
-                .primary(location..location, "the file ends after this"),
-            &expected,
-        ),
-        ParseError::ExtraToken {
-            token: (start, _, end),
-        } => Diagnostic::error(
-            "E0103",
-            format!("unexpected extra {}", quote(source, start..end)),
-        )
-        .primary(start..end, "unexpected here"),
-        ParseError::InvalidToken { location } => Diagnostic::error("E0104", "invalid token")
-            .primary(location..location, "not recognized"),
     }
 }
 
 /// Quote source text in a message, keeping only the first line of a long token.
-fn quote(source: &str, span: Span) -> String {
+pub fn quote(source: &str, span: Span) -> String {
     let text = &source[span];
     match text.split_once('\n') {
         Some((first, _)) => format!("`{}...`", first.trim_end()),
         None => format!("`{}`", text),
-    }
-}
-
-/// LALRPOP's expected set can be incomplete, so it is worded as a hint and
-/// capped rather than presented as the full list of valid tokens.
-fn with_expected(diagnostic: Diagnostic, expected: &[String]) -> Diagnostic {
-    const MAX_SHOWN: usize = 8;
-
-    let mut names: Vec<String> = Vec::new();
-    for terminal in expected {
-        let name = terminal_name(terminal);
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    if names.is_empty() {
-        return diagnostic;
-    }
-
-    let mut list = names[..names.len().min(MAX_SHOWN)].join(", ");
-    if names.len() > MAX_SHOWN {
-        list += &format!(", and {} more", names.len() - MAX_SHOWN);
-    }
-    diagnostic.note(format!("possible continuations include {}", list))
-}
-
-/// LALRPOP reports terminals in quotes, e.g. `"fn"`. The literal terminals are
-/// named after types in the grammar, so spell out what they really match.
-fn terminal_name(terminal: &str) -> String {
-    match terminal.trim_matches('"') {
-        "i32" | "i64" => "an integer".to_string(),
-        "f64" => "a float".to_string(),
-        "string" => "a string".to_string(),
-        "identifier" => "an identifier".to_string(),
-        ">joint" => "`>`".to_string(),
-        other => format!("`{}`", other),
     }
 }
