@@ -1,6 +1,6 @@
 [package]
 name = "cobblr"
-version = "1.0.0"
+version = "1.0.1-unstable"
 authors = ["K Chase Harmer"]
 edition = "2021"
 
