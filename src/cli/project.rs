@@ -129,7 +129,6 @@ type = \"{}\"
     )
 }
 
-/// Write a file, unless there is one already.
 fn write_new(path: &Path, text: &str) -> Result<(), String> {
     fs::File::create_new(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))

@@ -7,7 +7,7 @@
 //! Functions never reached are left out.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::typed::{
+use crate::analysis::typed::{
     Block, Expr, ExprKind, FnId, ForSource, Function, PrintPart, Program, Stmt, Type, Types,
 };
 use std::collections::{HashMap, VecDeque};
@@ -289,7 +289,6 @@ impl Mono<'_> {
     }
 }
 
-/// How deeply types are nested in a type.
 fn depth(ty: &Type) -> usize {
     match ty {
         Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {

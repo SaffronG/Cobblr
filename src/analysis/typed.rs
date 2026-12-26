@@ -28,9 +28,7 @@ pub enum Type {
     /// executable; a view of a `String` is a borrow of it.
     BStr,
     Tuple(Vec<Type>),
-    /// A struct and its type arguments.
     Struct(Named, Vec<Type>),
-    /// An enum and its type arguments.
     Enum(Named, Vec<Type>),
     /// A reference, and whether it is `&mut`. For now only parameters and
     /// locals hold them: not fields, items or returns.
@@ -74,7 +72,6 @@ impl Type {
         matches!(self, Type::Float32 | Type::Float64)
     }
 
-    /// Whether arithmetic works on it.
     pub fn is_number(&self) -> bool {
         self.is_int() || self.is_float()
     }
@@ -87,7 +84,6 @@ impl Type {
         }
     }
 
-    /// `String` or `BStr`.
     pub fn is_text(&self) -> bool {
         matches!(self, Type::String | Type::BStr)
     }
@@ -104,7 +100,6 @@ impl Type {
         }
     }
 
-    /// The ids of the type parameters it mentions.
     pub fn type_params(&self, found: &mut Vec<usize>) {
         match self {
             Type::Param(param) => found.push(param.id),
@@ -131,7 +126,6 @@ impl Type {
         }
     }
 
-    /// Whether it is a tuple, struct or enum.
     pub fn is_aggregate(&self) -> bool {
         matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(..))
     }
@@ -141,7 +135,6 @@ impl Type {
         matches!(self, Type::Never | Type::Error)
     }
 
-    /// The type parameter with this index and name.
     pub fn param(id: usize, name: &str) -> Type {
         Type::Param(builtin(id, name))
     }
@@ -154,7 +147,6 @@ impl Type {
         Type::Enum(builtin(RESULT, "Result"), vec![ok, err])
     }
 
-    /// Replace type parameters with the arguments.
     pub fn substitute(&self, args: &[Type]) -> Type {
         match self {
             Type::Param(param) => args[param.id].clone(),
@@ -237,7 +229,6 @@ pub const OPTION: usize = 0;
 /// Index of `Result` in `Types::enums`; `Ok` is variant 0 and `Err` 1.
 pub const RESULT: usize = 1;
 
-/// The structs and enums of a program.
 #[derive(Debug, Clone)]
 pub struct Types {
     pub structs: Vec<StructDef>,
@@ -289,7 +280,6 @@ pub struct StructDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
     pub derives: Derives,
-    /// How many type parameters it has.
     pub params: usize,
 }
 
@@ -302,7 +292,6 @@ pub struct FieldDef {
 #[derive(Debug, Clone)]
 pub struct EnumDef {
     pub name: String,
-    /// How many type parameters it has.
     pub params: usize,
     pub variants: Vec<VariantDef>,
     pub derives: Derives,
@@ -555,7 +544,6 @@ pub struct Function {
 #[derive(Debug, Clone)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
-    /// The implicit return.
     pub value: Option<Expr>,
     /// `Never` if the end is not reached, even when there is a value.
     pub ty: Type,
@@ -591,14 +579,12 @@ pub enum Stmt {
 #[derive(Debug, Clone)]
 pub struct For {
     pub local: LocalId,
-    /// Where the variable is written.
     pub local_span: Range<usize>,
     pub ty: Type,
     pub source: ForSource,
     pub body: Block,
 }
 
-/// What a `for` loop goes through.
 #[derive(Debug, Clone)]
 pub enum ForSource {
     /// `a..b` or `a..=b`.
@@ -642,7 +628,6 @@ pub enum ExprKind {
     Or(Box<Expr>, Box<Expr>),
     If(Box<If>),
     Match(Box<Match>),
-    /// Converts between number types.
     Cast(Box<Expr>),
     /// A function, its type arguments if it is generic, and the arguments.
     Call(FnId, Vec<Type>, Vec<Expr>),
@@ -651,7 +636,6 @@ pub enum ExprKind {
     FnRef(FnId, Vec<Type>),
     /// A call of a function value, and the arguments.
     CallValue(Box<Expr>, Vec<Expr>),
-    /// A closure, made where it is written.
     Closure(Box<Closure>),
     /// A block, whose variables are dropped at its end.
     Block(Box<Block>),
@@ -676,7 +660,6 @@ pub enum ExprKind {
     Field(Box<Expr>, usize),
     /// `&place` or `&mut place`; of anything else, a temporary holding it.
     AddressOf(Box<Expr>, bool),
-    /// The value a reference points to.
     Deref(Box<Expr>),
     /// Evaluates the value, names it, then evaluates the body.
     Let(LocalId, Box<Expr>, Box<Expr>),
@@ -716,7 +699,6 @@ pub enum ExprKind {
 /// The methods of `Vec`. See `VecOp::changes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VecOp {
-    /// `v.push(x)`
     Push,
     /// `v.pop()`, an `Option` of the last item.
     Pop,
@@ -817,7 +799,6 @@ pub struct Capture {
     pub mode: CaptureMode,
 }
 
-/// How a closure captures a place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CaptureMode {
     /// Borrowed, as the body only reads it.
@@ -920,7 +901,6 @@ impl Type {
 }
 
 impl Type {
-    /// Whether an error is part of it.
     pub fn has_error(&self) -> bool {
         match self {
             Type::Error => true,

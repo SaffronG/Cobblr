@@ -1,0 +1,12 @@
+// Small enough to read its syntax tree: cobblr Examples/simple_ast.cblr
+
+fn show(label: BStr, value: int) -> int {
+    println("{} {}", label, value);
+    value
+}
+
+fn main() {
+    let x: int = 4;
+    let y: int = 123;
+    show("Hello", x + y);
+}

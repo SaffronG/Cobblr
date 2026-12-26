@@ -1,0 +1,40 @@
+// Counts the words in its argument:
+//
+//     cobblr run Examples/wc.cblr -- "some words to count"
+
+use std::env;
+
+enum Error {
+    MissingInput,
+    EmptyInput,
+    TooManyArguments(int),
+}
+
+fn message(error: &Error) -> String {
+    match error {
+        Error::MissingInput => "give the text to count, in quotes".to_string(),
+        Error::EmptyInput => "the text cannot be empty".to_string(),
+        Error::TooManyArguments(count) => "expected 1 argument, found " ++ count,
+    }
+}
+
+// The first argument is the program itself.
+fn read_input(args: &[String]) -> Result<String, Error> {
+    match args.len() {
+        (|n| n <= 1 end) => Err(Error::MissingInput),
+        2 if args[1].trim().len() == 0 => Err(Error::EmptyInput),
+        2 => Ok(args[1].clone()),
+        n => Err(Error::TooManyArguments(n - 1)),
+    }
+}
+
+fn count_words(text: BStr) -> int {
+    text.split(" ").filter(|word| word.len() > 0 end).len()
+}
+
+fn main() {
+    match read_input(&env::args()) {
+        Ok(text) => println("Word count: {}", count_words(&text)),
+        Err(error) => eprintln("error: {}", message(&error)),
+    }
+}

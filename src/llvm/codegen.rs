@@ -28,8 +28,8 @@
 //! only once no use of the old borrow remains.
 
 use crate::diagnostics::SourceMap;
-use crate::layout::Layout;
-use crate::typed::{
+use crate::llvm::layout::Layout;
+use crate::analysis::typed::{
     BinaryOp, Block, CaptureMode, Closure, CompareOp, Expr, ExprKind, For, ForSource, Function, If, LocalId, Match, Pattern,
     PrintPart, Program, Stmt, Type, VecOp, OPTION, RESULT,
 };
@@ -217,9 +217,7 @@ struct Codegen<'a> {
     helper_names: HashMap<String, String>,
     /// The functions whose thunks have been made: see `thunk`.
     thunks: std::collections::HashSet<usize>,
-    /// How many closures have been emitted, to name the next.
     closures: usize,
-    /// The function being emitted.
     f: FnState,
 }
 
@@ -231,7 +229,6 @@ struct FnState {
     locals: HashMap<LocalId, Storage>,
     /// Stack slots go at the start of the function, so that loops reuse them.
     allocas: String,
-    /// The basic block being emitted.
     label: String,
     /// The loops being emitted, innermost last.
     loops: Vec<LoopLabels>,
@@ -1057,7 +1054,6 @@ impl<'a> Codegen<'a> {
         self.start(&end);
     }
 
-    /// Close the innermost scope, dropping its variables.
     fn end_scope(&mut self) {
         let scope = self.f.scopes.pop().unwrap_or_default();
         for (ty, slot) in scope.iter().rev() {
@@ -2641,7 +2637,6 @@ impl<'a> Codegen<'a> {
                 self.write_text(&def.name, out);
                 if !def.fields.is_empty() {
                     self.write_text(" { ", out);
-                    // The field types for this struct's type arguments.
                     let field_types = types.fields(ty);
                     for (i, (field, field_ty)) in def.fields.iter().zip(&field_types).enumerate() {
                         if i > 0 {
@@ -2765,7 +2760,6 @@ impl<'a> Codegen<'a> {
         slot
     }
 
-    /// The name of a constant with these bytes.
     fn constant(&mut self, bytes: &[u8]) -> String {
         if let Some(name) = self.interned.get(bytes) {
             return name.clone();
@@ -2803,7 +2797,7 @@ impl<'a> Codegen<'a> {
     }
 }
 
-fn enum_of(ty: &Type) -> (&crate::typed::Named, &[Type]) {
+fn enum_of(ty: &Type) -> (&crate::analysis::typed::Named, &[Type]) {
     match ty {
         Type::Enum(named, args) => (named, args),
         _ => unreachable!("only an enum has variants"),

@@ -10,13 +10,13 @@
 use crate::ast;
 use crate::ast::{AssignOp, BindingKind, DeclKind, ExprKind, ParamMode, StmtKind, TypeKind};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::{borrows, mono, moves};
-use crate::typed;
-use crate::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
+use crate::analysis::{borrows, mono, moves};
+use crate::analysis::typed;
+use crate::analysis::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
 
 /// The prelude's functions are named this, then the method they provide.
-/// The driver adds the prelude, src/prelude.cblr, to every program.
+/// The driver adds the prelude, src/std/prelude.cblr, to every program.
 const PRELUDE_VEC: &str = "cobblr_vec_";
 
 /// The prelude's methods of text are named this, then the method.
@@ -79,7 +79,6 @@ pub fn type_check(root: &ast::Program, syntax_errors: &[Span]) -> Result<typed::
     }
 }
 
-/// A function declaration that can be compiled.
 struct FnDecl<'a> {
     name: &'a ast::Ident,
     params: &'a [ast::Param],
@@ -97,7 +96,6 @@ struct FnDecl<'a> {
     module: String,
     /// Whether it is an `extern fn` of the C runtime, with no body.
     external: bool,
-    /// Whether it is an `async fn`.
     is_async: bool,
 }
 
@@ -116,7 +114,6 @@ struct Signature {
     bounds: Vec<typed::Bounds>,
     /// How a method takes `self`, if it does: `self`, `&self` or `&mut self`.
     receiver: Option<ParamMode>,
-    /// Whether it is curried, taking its parameters in two groups.
     curried: bool,
     /// Whether it is the prelude's, whose spans are not in the user's file.
     prelude: bool,
@@ -160,7 +157,6 @@ struct TcEnv {
     self_type: Option<Type>,
     scopes: Vec<HashMap<String, Local>>,
     next_local: usize,
-    /// The names of the locals of the function being checked.
     names: HashMap<LocalId, String>,
     /// The return type of the function being checked, and where it is written.
     ret: Option<Type>,
@@ -205,7 +201,6 @@ struct Item<'a> {
     decl: &'a ast::Decl,
 }
 
-/// `name` in the module `module`.
 fn in_module(module: &str, name: &str) -> String {
     if module.is_empty() {
         name.to_string()
@@ -214,12 +209,10 @@ fn in_module(module: &str, name: &str) -> String {
     }
 }
 
-/// Whether the module `inner` is `outer` or inside it.
 fn within(inner: &str, outer: &str) -> bool {
     outer.is_empty() || inner == outer || inner.starts_with(&format!("{}::", outer))
 }
 
-/// A path as written: `a::b::c`.
 fn path_text(path: &ast::Path) -> String {
     match path {
         ast::Path::Single(id) => id.kind.clone(),
@@ -496,9 +489,7 @@ impl TcEnv {
                         .primary(binding.span.clone(), "globals cannot change")
                         .help("make it a local variable in the function that changes it, or pass it as `&mut`"),
                 ),
-                // Declared with the types.
                 DeclKind::Trait(..) => {}
-                // Declared above.
                 DeclKind::Struct(..) | DeclKind::Enum(..) | DeclKind::Derived(..) => {}
                 other => {
                     let what = unsupported_decl(other);
@@ -794,7 +785,6 @@ impl TcEnv {
         self.methods.get(&method_key(ty)?)?.get(name).copied()
     }
 
-    /// The path of the struct or enum a name or path refers to.
     fn type_path(&self, name: &str) -> Option<String> {
         self.candidates(name).into_iter().find(|path| self.type_names.contains_key(path))
     }
@@ -1969,7 +1959,6 @@ fn check_block(env: &mut TcEnv, block: &ast::Block, expected: Option<&Type>) -> 
     typed::Block { stmts, value, ty }
 }
 
-/// Check a block that must have a value of type `expected`.
 fn check_branch(env: &mut TcEnv, block: &ast::Block, expected: &Type) -> typed::Block {
     let checked = check_block(env, block, Some(expected));
     if checked.value.is_none() && checked.ty == Type::Unit && expected.is_value() {
@@ -2616,7 +2605,6 @@ fn reslice(slice: typed::Expr, mutable: bool) -> typed::Expr {
     }
 }
 
-/// The item type of a `Vec` or slice.
 fn vec_item(ty: &Type) -> Type {
     match ty {
         Type::Vec(item) | Type::Slice(item, _) => (**item).clone(),
@@ -2624,7 +2612,6 @@ fn vec_item(ty: &Type) -> Type {
     }
 }
 
-/// A `BStr` view of a `String`.
 fn view(string: typed::Expr) -> typed::Expr {
     let span = string.span.clone();
     typed::Expr {
@@ -2959,7 +2946,6 @@ fn bind_pattern(env: &mut TcEnv, binding: &ast::Binding, ty: &Type, mutable: boo
     }
 }
 
-/// Whether a binding has `mut` before one of its names.
 fn has_mut_name(binding: &ast::Binding) -> bool {
     match &binding.kind {
         BindingKind::MutName(_) => true,
@@ -3612,7 +3598,6 @@ fn field_of(env: &mut TcEnv, base: typed::Expr, field: &ast::Ident, span: Span) 
                 Some(i) => {
                     let named = named.clone();
                     report_private_field(env, &named, i, &field.span);
-                    // The field's type for this struct's type arguments.
                     let ty = env.types.fields(&base.ty)[i].clone();
                     field_expr(base, i, ty, span)
                 }
@@ -3696,7 +3681,6 @@ fn infer_struct_literal(
         }
     }
 
-    // Check the given fields, in the order they are written.
     let mut written = Vec::new();
     let mut ok = true;
     for (field, value) in fields {
@@ -3958,7 +3942,7 @@ fn check_closure(
         return error_expr(span);
     }
 
-    let captures = crate::captures::capture(&mut body, first_inner, is_move, &mut |_| env.fresh_local());
+    let captures = crate::analysis::captures::capture(&mut body, first_inner, is_move, &mut |_| env.fresh_local());
     for capture in &captures {
         let name = place_name(&env.names, &env.types, &capture.place);
         env.names.insert(capture.local, name);
@@ -4214,7 +4198,6 @@ fn path_expr(
     variant_expr(env, type_name, item, None, expected, span)
 }
 
-/// A struct's field by name: its index, and its type.
 fn field_index(env: &TcEnv, ty: &Type, name: &str) -> Option<(usize, Type)> {
     let Type::Struct(named, _) = ty else {
         return None;
@@ -4886,7 +4869,6 @@ fn check_coverage(
     env.errors.extend(errors);
 }
 
-/// Whether a pattern has a closure test in it.
 fn has_test(pattern: &typed::Pattern) -> bool {
     let mut found = false;
     pattern.tests(&mut |_| found = true);
@@ -5116,7 +5098,6 @@ fn infer_call(
             return infer_path_call(env, &type_name, item, args, expected, span);
         }
     }
-    // `p.area()` calls a method.
     if let ExprKind::DotAccess(receiver, method) = &callee.kind {
         return infer_method_call(env, receiver, method, args, expected, span);
     }
@@ -5130,7 +5111,6 @@ fn infer_call(
         return call_value(env, value, args, span);
     };
 
-    // A variable holding a function.
     if let Some(local) = env.lookup(name) {
         if matches!(local.ty, Type::Fn(..)) {
             let value = infer_name(env, name, callee.span.clone());
@@ -5528,7 +5508,6 @@ fn infer_path_call(
             }
         };
     }
-    // `String::new()`, an empty `String`.
     if type_name.kind == "String" && item.kind == "new" {
         if !args.is_empty() {
             env.error(
@@ -6207,7 +6186,6 @@ fn print_expr(parts: Vec<PrintPart>, stderr: bool, span: Span) -> typed::Expr {
     }
 }
 
-/// Split a format string into the text around each `{}`.
 fn split_format(text: &str) -> Result<Vec<String>, &'static str> {
     let mut pieces = vec![];
     let mut piece = String::new();

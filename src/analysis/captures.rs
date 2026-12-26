@@ -14,7 +14,7 @@
 //! The body is then rewritten so that each use of a captured place is a use
 //! of a local of its own, which the closure's environment provides.
 
-use crate::typed::{Block, Capture, CaptureMode, Expr, ExprKind, LocalId, Type};
+use crate::analysis::typed::{Block, Capture, CaptureMode, Expr, ExprKind, LocalId, Type};
 
 /// A captured place: its variable, its path of field indexes, the place as
 /// first written, and whether the body changes it.
@@ -144,7 +144,6 @@ fn find(e: &Expr, changed: bool, first_inner: usize, found: &mut Vec<Found>) {
     }
 }
 
-/// The blocks directly inside an `if`, a `match` or a block.
 fn collect_blocks<'a>(e: &'a Expr, blocks: &mut Vec<&'a Block>) {
     match &e.kind {
         ExprKind::If(s) => {
@@ -162,7 +161,7 @@ fn collect_blocks<'a>(e: &'a Expr, blocks: &mut Vec<&'a Block>) {
 /// Record the targets of the assignments in a block, however deep, as
 /// changed. Everything else in it is found by `children`.
 fn find_assigned(block: &Block, first_inner: usize, found: &mut Vec<Found>) {
-    use crate::typed::Stmt;
+    use crate::analysis::typed::Stmt;
     for stmt in &block.stmts {
         match stmt {
             Stmt::Assign(target, _) => find(target, true, first_inner, found),
@@ -179,7 +178,6 @@ fn find_assigned(block: &Block, first_inner: usize, found: &mut Vec<Found>) {
     }
 }
 
-/// The assignments in the blocks of an `if` or `match`, however deep.
 fn nested_assigned(e: &Expr, first_inner: usize, found: &mut Vec<Found>) {
     let mut blocks = Vec::new();
     collect_blocks(e, &mut blocks);

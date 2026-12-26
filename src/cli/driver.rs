@@ -1,16 +1,16 @@
 //! The command line: `build`, `run`, `check` and `new`, which is in `project`.
 
+use crate::analysis::{type_checker, typed};
 use crate::ast;
+use crate::cli::project::{self, BuildType};
+use crate::cst::parser;
 use crate::diagnostics::{Diagnostic, SourceMap, Span};
-use crate::codegen::CoroEnd;
-use crate::project::{self, BuildType};
-use crate::{codegen, parser, type_checker, typed};
+use crate::llvm::clang::{link, BuildDir};
+use crate::llvm::codegen;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
-
-const RUNTIME: &str = include_str!("../runtime/cobblr_rt.c");
+use std::process::Command;
 
 const USAGE: &str = "\
 Usage:
@@ -133,16 +133,16 @@ impl Options {
 }
 
 /// Functions written in Cobblr that come with every program: see the file.
-const PRELUDE: &str = include_str!("prelude.cblr");
+const PRELUDE: &str = include_str!("../std/prelude.cblr");
 
 /// The standard library's modules, written in Cobblr: `std::io` and so on.
 const STD: &[(&str, &str)] = &[
-    ("io", include_str!("std/io.cblr")),
-    ("env", include_str!("std/env.cblr")),
-    ("math", include_str!("std/math.cblr")),
-    ("text", include_str!("std/text.cblr")),
-    ("time", include_str!("std/time.cblr")),
-    ("sync", include_str!("std/sync.cblr")),
+    ("io", include_str!("../std/io.cblr")),
+    ("env", include_str!("../std/env.cblr")),
+    ("math", include_str!("../std/math.cblr")),
+    ("text", include_str!("../std/text.cblr")),
+    ("time", include_str!("../std/time.cblr")),
+    ("sync", include_str!("../std/sync.cblr")),
 ];
 
 /// `pub mod std { pub mod io { ... } ... }`, from the files above.
@@ -164,7 +164,6 @@ fn std_module(sources: &mut SourceMap) -> ast::Decl {
     public(ast::Decl::new(ast::DeclKind::Module(name, Some(modules)), 0..0))
 }
 
-/// A checked program and the files it came from.
 struct Compiled {
     sources: SourceMap,
     program: typed::Program,
@@ -227,9 +226,7 @@ fn check(file: &str, source: &str) -> Result<Compiled, (SourceMap, Vec<Diagnosti
 /// What is wrong with a program's files, found as they are parsed and loaded.
 #[derive(Default)]
 struct Loaded {
-    /// Each file's syntax errors, in the order of its source.
     syntax: Vec<Diagnostic>,
-    /// Modules whose file cannot be found or read.
     missing: Vec<Diagnostic>,
     /// Where type errors may only follow from syntax errors.
     quiet: Vec<Span>,
@@ -310,7 +307,8 @@ fn build(options: &Options) -> Result<(), Failure> {
             .map_err(|e| format!("cannot write `{}`: {}", path.display(), e).into());
     }
     let dir = BuildDir::create()?;
-    link(&dir, &ir, &options.output_path(env::consts::EXE_EXTENSION))
+    link(&dir, &ir, &options.output_path(env::consts::EXE_EXTENSION))?;
+    Ok(())
 }
 
 fn build_and_run(options: &Options) -> Result<i32, Failure> {
@@ -329,137 +327,11 @@ fn build_and_run(options: &Options) -> Result<i32, Failure> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// Compile the IR and the runtime into an executable.
-fn link(dir: &BuildDir, ir: &str, output: &Path) -> Result<(), Failure> {
-    let runtime_path = dir.write("cobblr_rt.c", RUNTIME)?;
-    let clang = find_clang()?;
-
-    // Apple numbers its clang differently from LLVM, so the version is only a
-    // guess: where the declaration turns out to be wrong, try the others.
-    let guess = CoroEnd::for_clang(clang.version);
-    let others = CoroEnd::ALL.into_iter().filter(|form| *form != guess);
-    let mut first_error = None;
-    for form in std::iter::once(guess).chain(others) {
-        let ir_path = dir.write("program.ll", &codegen::with_coro_end(ir, form))?;
-        let result = Command::new(&clang.path)
-            // The IR names no target, so clang uses the host's and would warn.
-            .args(["-O2", "-Wno-override-module"])
-            // The runtime runs blocking reads and writes on threads.
-            .args(if cfg!(windows) { &[][..] } else { &["-pthread"][..] })
-            .args([&ir_path, &runtime_path])
-            // std::math is in a library of its own on Linux. It goes after its users.
-            .args(if cfg!(windows) { &[][..] } else { &["-lm"][..] })
-            .arg("-o")
-            .arg(output)
-            .output()
-            .map_err(|e| format!("cannot run `{}`: {}", clang.path.display(), e))?;
-        if result.status.success() {
-            return Ok(());
-        }
-        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
-        let wrong_form = stderr.contains("llvm.coro.end");
-        first_error.get_or_insert(format!("clang failed ({})\n{}", result.status, stderr));
-        if !wrong_form {
-            break;
-        }
-    }
-    Err(first_error.unwrap_or_default().into())
-}
-
-/// The oldest clang that compiles what `codegen` writes.
-const OLDEST_CLANG: u32 = 15;
-
-/// The newest clang to look for under a name such as `clang-18`.
-const NEWEST_CLANG: u32 = 30;
-
-struct Clang {
-    path: PathBuf,
-    /// The major version.
-    version: u32,
-}
-
-/// $COBBLR_CLANG if set, otherwise the PATH, then LLVM's usual location.
-fn find_clang() -> Result<Clang, Failure> {
-    if let Some(path) = env::var_os("COBBLR_CLANG") {
-        let path = PathBuf::from(path);
-        return match clang_version(&path) {
-            Some(version) => Ok(Clang { path, version }),
-            None => Err(format!("COBBLR_CLANG is set to `{}`, which does not run", path.display()).into()),
-        };
-    }
-
-    let mut candidates = vec![PathBuf::from("clang")];
-    if cfg!(windows) {
-        if let Some(dir) = env::var_os("ProgramFiles") {
-            candidates.push(Path::new(&dir).join("LLVM").join("bin").join("clang.exe"));
-        }
-    } else {
-        // Debian and Ubuntu install newer versions beside the default one.
-        let versions = (OLDEST_CLANG..=NEWEST_CLANG).rev();
-        candidates.extend(versions.map(|v| PathBuf::from(format!("clang-{}", v))));
-    }
-    let mut too_old = None;
-    for path in candidates {
-        match clang_version(&path) {
-            Some(version) if version >= OLDEST_CLANG => return Ok(Clang { path, version }),
-            Some(version) => too_old = too_old.or(Some(version)),
-            None => {}
-        }
-    }
-    let problem = match too_old {
-        Some(version) => format!("clang {} is too old: Cobblr needs {} or later", version, OLDEST_CLANG),
-        None => "cannot find clang".to_string(),
-    };
-    Err(format!(
-        "{}\nInstall LLVM {} or later, or set COBBLR_CLANG to the path of clang",
-        problem, OLDEST_CLANG
-    )
-    .into())
-}
-
-/// The major version of a clang, or `None` if it does not run.
-fn clang_version(clang: &Path) -> Option<u32> {
-    let output = Command::new(clang).arg("--version").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let number = text.split_once("clang version ")?.1;
-    number.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
-}
-
-/// A temporary directory for intermediate files, deleted when dropped.
-struct BuildDir {
-    path: PathBuf,
-}
-
-impl BuildDir {
-    fn create() -> Result<Self, Failure> {
-        let path = env::temp_dir().join(format!("cobblr-{}", process::id()));
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("cannot create `{}`: {}", path.display(), e))?;
-        Ok(BuildDir { path })
-    }
-
-    fn write(&self, name: &str, text: &str) -> Result<PathBuf, Failure> {
-        let path = self.path.join(name);
-        fs::write(&path, text).map_err(|e| format!("cannot write `{}`: {}", path.display(), e))?;
-        Ok(path)
-    }
-}
-
-impl Drop for BuildDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexer::Lexer;
+    use crate::cst::lexer::Lexer;
 
-    /// Every Cobblr program in the tests, with its path.
     fn programs() -> Vec<(String, String)> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         let mut files = Vec::new();

@@ -1,0 +1,79 @@
+// Structs, loops, `Vec` methods and async: cobblr run Examples/async_and_shapes.cblr
+
+use std::time::sleep;
+
+#derive(Clone, Copy)
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+struct Rectangle {
+    width: f64 = 10.0,
+    height: f64 = 20.0,
+}
+
+impl Point {
+    fn new(x: f64, y: f64) -> Point {
+        Point <- (x: x, y: y)
+    }
+
+    fn translate(&mut self, dx: f64, dy: f64) {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+
+impl Rectangle {
+    fn area(&self) -> f64 {
+        self.width * self.height
+    }
+}
+
+// Stands in for a slow request.
+async fn fetch_data(url: String) -> Result<String, String> {
+    await sleep(10);
+    if url == "ok" {
+        Ok("data".to_string())
+    } else {
+        Err("failed".to_string())
+    }
+}
+
+async fn main() {
+    let mut counter = 0;
+    while counter < 5 {
+        counter += 1;
+    }
+    for i in 0..10 {
+        counter += i;
+    }
+    println("counter: {}", counter);
+
+    // Both requests wait at the same time.
+    let good = spawn(fetch_data("ok".to_string()));
+    let bad = spawn(fetch_data("nowhere".to_string()));
+    for response in [await good, await bad] {
+        match response {
+            Ok(data) => println("Fetched: {}", data),
+            Err(error) => println("Error: {}", error),
+        }
+    }
+
+    let maybe_value: Option<int> = Some(42);
+    match maybe_value {
+        Some(value) => println("Value: {}", value),
+        None => println("No value"),
+    }
+
+    let doubled = [1, 2, 3, 4, 5].map(|n| *n * 2 end);
+    println("{} {}", doubled, doubled.filter(|n| *n % 4 == 0 end));
+
+    let default = Rectangle <- ();
+    let wide = Rectangle <- (width: 15.0);
+    println("Areas: {} and {}", default.area(), wide.area());
+
+    let mut points = [Point::new(1.0, 2.0), Point::new(10.0, 20.0)];
+    points[1].translate(5.0, -3.0);
+    println("Points: {}", points);
+}
