@@ -6,7 +6,7 @@ Work that is agreed on but not started. Remove an entry once it is done.
 
 Rewrites Cobblr source in a consistent layout.
 
-**Builds on:** the concrete syntax tree (`src/cst.rs`), which keeps every
+**Builds on:** the concrete syntax tree (`src/cst/mod.rs`), which keeps every
 comment and space. The AST cannot be used, since it has neither.
 
 **Commands**
@@ -35,17 +35,17 @@ add snapshots of the layout.
 
 Printing a value of a type that contains itself overflows the stack, even
 when the type is allowed, as in `enum Tree { Node(Vec<Tree>), Leaf }`.
-Found by the fuzz test in `src/driver.rs`.
+Found by the fuzz test in `src/cli/driver.rs`.
 
 **Cause:** functions that look through a type's fields go on into the same
-type again. `contains_fn` (`src/type_checker.rs`) and `Types::may_borrow`
-(`src/typed.rs`) do, through the `Vec`. `Types::needs_drop` would for a type
+type again. `contains_fn` (`src/analysis/type_checker.rs`) and `Types::may_borrow`
+(`src/analysis/typed.rs`) do, through the `Vec`. `Types::needs_drop` would for a type
 that contains itself directly, which is already an error (E0221) but is still
 checked on.
 
 **It must:** stop each such walk at a type it is already looking into. Check
-every one, not only those above: `src/moves.rs`, `src/layout.rs` and the
-printing of values in `src/codegen.rs` also look through fields.
+every one, not only those above: `src/analysis/moves.rs`, `src/llvm/layout.rs` and the
+printing of values in `src/llvm/codegen.rs` also look through fields.
 
 **Tests:** a recursive enum and struct that are printed, compared, moved and
 dropped, in `tests/run`, and in `tests/check` a struct that contains itself
@@ -74,22 +74,22 @@ Today it reports `` expected a variant, found `None` ``,
 skipped `Some` also leaves `(i32)` behind, which gives a second error,
 `` expected a variant, found `(` ``.
 
-**Cause:** the lexer makes these four words keywords (`src/tokens.rs`), so that
+**Cause:** the lexer makes these four words keywords (`src/cst/tokens.rs`), so that
 a bare `None` or `Some(x)` means the `Option` or `Result` variant. The parser
 accepts only an `Identifier` as a variant name in an enum
-(`enumeration` in `src/parser.rs`), and after `::` in a path (`name`).
+(`enumeration` in `src/cst/parser.rs`), and after `::` in a path (`name`).
 
 **It must**
 
 - Accept the four keywords as a variant name in an enum declaration, and as
   the name after `::` in expressions, patterns and `use` paths. A helper next
   to `name`, used only in those places, keeps them keywords everywhere else.
-- Lower them as names: `src/lower.rs` looks for an `Identifier` token.
+- Lower them as names: `src/ast/lower.rs` looks for an `Identifier` token.
 - Keep a bare `None`, `Some(x)`, `Ok(x)` and `Err(x)` meaning `Option` and
   `Result`, even when an enum in scope has a variant of that name. Only
   `Enum::None` means the enum's.
 - Check that the type checker's special cases for these names
-  (`src/type_checker.rs`, which compares variant names with `"Some"` and
+  (`src/analysis/type_checker.rs`, which compares variant names with `"Some"` and
   `"None"`) apply only to the bare forms, never to `Enum::Some`.
 
 **Tests:** in `tests/run`, the example above, plus a `Result`-like enum with
@@ -101,15 +101,15 @@ variant is expected, which must report a type mismatch that names
 ## Library projects: `cobblr new <name> -t lib`
 
 A library written in Cobblr that other Cobblr projects import as source. Today
-`-t lib` reports that it is not supported yet (`src/project.rs`).
+`-t lib` reports that it is not supported yet (`src/cli/project.rs`).
 
 Do these three together: a library that cannot be imported is of little use.
 
 1. **Project format.** `cobblr new mylib -t lib` writes `lib.cblr`, with a
    `pub fn add`, and `config.toml` with `type = "lib"`. No `main.cblr`.
 2. **Checking without `main`.** `cobblr check lib.cblr` must accept a file with
-   no `main`, which is E0207 now (`src/type_checker.rs`). Copying generic
-   functions starts from `main` (`src/mono.rs`), so a library stops before it.
+   no `main`, which is E0207 now (`src/analysis/type_checker.rs`). Copying generic
+   functions starts from `main` (`src/analysis/mono.rs`), so a library stops before it.
    `cobblr build` and `cobblr run` on a library fail, and suggest
    `cobblr check`.
 3. **Importing.** In the `config.toml` of the project using it:
@@ -120,7 +120,7 @@ Do these three together: a library that cannot be imported is of little use.
    ```
 
    Its `lib.cblr` is loaded as a public module named `mylib`, much as
-   `std_module` in `src/driver.rs` loads the standard library. Only its `pub`
+   `std_module` in `src/cli/driver.rs` loads the standard library. Only its `pub`
    names can be used.
 
 **It must**
@@ -144,7 +144,7 @@ be called from another language.
 
 **Needs**
 
-- Exported functions: `src/codegen.rs` makes every one `internal`.
+- Exported functions: `src/llvm/codegen.rs` makes every one `internal`.
 - Symbol names that stay the same between builds.
 - A way to pass `String`, `Vec` and other owned values that C can use.
 - Starting the runtime without `main`.

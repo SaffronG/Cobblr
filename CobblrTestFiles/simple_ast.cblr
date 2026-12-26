@@ -1,9 +1,0 @@
-fn print(fmt_str: BStr, value: int) -> int {
-    fmt_str
-}
-
-fn main() {
-    let x: int = 4;
-    let y: int = 123;
-    print("Hello {}", x + y);
-}

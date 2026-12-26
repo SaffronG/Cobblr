@@ -11,8 +11,8 @@
 
 use crate::cst::{Cobblr, Parse};
 use crate::diagnostics::{quote, Diagnostic, Span};
-use crate::lexer::{Lexed, Lexer};
-use crate::tokens::SyntaxKind::{self, *};
+use crate::cst::lexer::{Lexed, Lexer};
+use crate::cst::tokens::SyntaxKind::{self, *};
 use rowan::{Checkpoint, GreenNodeBuilder, Language};
 
 /// How deep syntax may nest before the parser stops, rather than run out of
@@ -46,13 +46,11 @@ pub fn parse(source: &str) -> Parse {
 
 struct Parser<'s> {
     source: &'s str,
-    /// Every token, trivia included.
     tokens: Vec<Lexed>,
     /// The tokens that are not trivia, as indexes into `tokens`.
     significant: Vec<usize>,
     /// For each significant token that opens a bracket, the one closing it.
     closers: Vec<Option<usize>>,
-    /// The current token, as an index into `significant`.
     pos: usize,
     /// The first of `tokens` not in the tree yet.
     next_raw: usize,
@@ -61,7 +59,6 @@ struct Parser<'s> {
     /// Where the last error was reported, or would have been.
     last_error: Option<usize>,
     depth: usize,
-    /// Whether every `{` in the file has its `}`.
     braces_balance: bool,
     /// Blocks ended early because a declaration came next. Their `}` may still
     /// turn up.
@@ -135,7 +132,6 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// The end of the token before the current one.
     fn previous_end(&self) -> usize {
         match self.pos.checked_sub(1) {
             Some(previous) => self.tokens[self.significant[previous]].span.end,
@@ -150,7 +146,6 @@ impl<'s> Parser<'s> {
         &self.tokens[from..to]
     }
 
-    /// Whether the current token is the first on its line.
     fn after_newline(&self) -> bool {
         self.gap().iter().any(|t| self.source[t.span.clone()].contains('\n'))
     }
@@ -222,7 +217,6 @@ impl<'s> Parser<'s> {
         self.errors.push(error);
     }
 
-    /// The current token as it is written.
     fn found(&self) -> String {
         match self.current() {
             Eof => "the end of the file".to_string(),
@@ -376,7 +370,6 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// A list that may not be empty.
     fn list1(&mut self, close: SyntaxKind, what: &str, starts: fn(SyntaxKind) -> bool, item: fn(&mut Self)) {
         if self.at_close(close) {
             self.report_expected(what);
@@ -1246,7 +1239,6 @@ impl Parser<'_> {
         }
     }
 
-    /// What follows the `.`.
     fn member_name(&mut self) -> SyntaxKind {
         if !self.at(Int) {
             self.name("a field or method name");
@@ -1701,10 +1693,9 @@ mod tests {
     use std::fs;
     use std::path::Path as FilePath;
 
-    /// Every Cobblr file in the repository's sources and tests.
     fn sources() -> Vec<String> {
         let root = FilePath::new(env!("CARGO_MANIFEST_DIR"));
-        let mut folders = vec![root.join("src"), root.join("tests")];
+        let mut folders = ["src", "tests", "Examples"].map(|f| root.join(f)).to_vec();
         let mut files = Vec::new();
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).unwrap() {

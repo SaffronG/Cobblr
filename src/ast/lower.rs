@@ -14,12 +14,11 @@ use crate::ast::{
     StmtKind, TypeKind,
 };
 use crate::cst::{SyntaxNode, SyntaxToken};
-use crate::lexer;
-use crate::tokens::SyntaxKind::{self, *};
+use crate::cst::lexer;
+use crate::cst::tokens::SyntaxKind::{self, *};
 use std::cell::RefCell;
 use std::ops::Range;
 
-/// Lower a `SourceFile`, whose spans start at `base`.
 pub fn program(file: &SyntaxNode, base: usize) -> ast::Program {
     let lower = Lower { base, hoisted: RefCell::new(Vec::new()) };
     ast::Program { decls: lower.module(file) }
@@ -69,7 +68,6 @@ impl Lower {
         Node::new(token.text().to_string(), self.range(token.text_range()))
     }
 
-    /// The names directly in a node.
     fn idents(&self, node: &SyntaxNode) -> Vec<ast::Ident> {
         tokens(node).filter(|t| t.kind() == Identifier).map(|t| self.ident(&t)).collect()
     }
@@ -226,7 +224,6 @@ impl Lower {
             .collect()
     }
 
-    /// The parameters in a node's `ParamList`, or none if it has none.
     fn param_list(&self, node: &SyntaxNode) -> Vec<ast::Param> {
         find(node, |k| k == ParamList).map_or_else(Vec::new, |list| self.params(&list))
     }
@@ -362,7 +359,6 @@ impl Lower {
         }
     }
 
-    /// `None` for skipped tokens.
     fn statement(&self, node: &SyntaxNode) -> Option<ast::Stmt> {
         let kind = match node.kind() {
             LetDecl => StmtKind::LetDecl(self.decl(node)?),

@@ -1,5 +1,5 @@
 // The Cobblr runtime, compiled into every program. The declarations must match
-// RUNTIME in src/codegen.rs.
+// RUNTIME in src/llvm/codegen.rs.
 //
 // Values cross into C only as pointers and scalars: an LLVM struct passed by
 // value does not follow the C calling convention for a struct.
@@ -506,7 +506,6 @@ void cobblr_env_release(Env *env) {
     }
 }
 
-// Reverse `len` items of `size` bytes, in place.
 void cobblr_reverse(void *items, int64_t len, int64_t size) {
     char *low = items;
     char *high = (char *)items + (len - 1) * size;
@@ -751,7 +750,6 @@ static Promise *promise_of(void *handle) {
     return (Promise *)cobblr_coro_promise(handle);
 }
 
-// A list of coroutine handles.
 typedef struct {
     void **items;
     int64_t len, cap;

@@ -9,7 +9,7 @@
 //! by byte, so the bytes a small variant leaves unwritten cannot spoil the
 //! ones it wrote. The 8-byte tag keeps the payload aligned for any field.
 
-use crate::typed::{Named, Type, Types};
+use crate::analysis::typed::{Named, Type, Types};
 
 pub struct Layout<'a> {
     types: &'a Types,

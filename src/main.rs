@@ -1,21 +1,11 @@
+pub mod analysis;
 pub mod ast;
-pub mod borrows;
-pub mod captures;
-pub mod codegen;
+pub mod cli;
 pub mod cst;
 pub mod diagnostics;
-pub mod driver;
-pub mod layout;
-pub mod lexer;
-pub mod lower;
-pub mod mono;
-pub mod moves;
-pub mod parser;
-pub mod project;
-pub mod tokens;
-pub mod type_checker;
-pub mod typed;
+pub mod llvm;
 
+use cli::driver;
 use std::env;
 use std::fs;
 use std::process;

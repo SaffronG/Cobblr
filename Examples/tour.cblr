@@ -1,0 +1,154 @@
+// A tour of the language: cobblr run Examples/tour.cblr
+
+struct HttpServer {
+    ip: String,
+    port: i32 = 8080,
+}
+
+impl HttpServer {
+    // `port` is left out, so it takes its default.
+    fn new(ip: BStr) -> HttpServer {
+        HttpServer <- (ip: ip.to_string())
+    }
+
+    fn start(&self) {
+        println("Server started at {}:{}", self.ip, self.port);
+    }
+}
+
+#derive(Clone, Copy, PartialEq)
+struct Point {
+    x: int,
+    y: int,
+}
+
+impl Point {
+    fn new(x: int, y: int) -> Point {
+        Point <- (x: x, y: y)
+    }
+
+    fn scale(&self, scalar: int) -> Point {
+        Point <- (x: self.x * scalar, y: self.y * scalar)
+    }
+}
+
+struct Stack<T> {
+    items: Vec<T>,
+}
+
+impl<T> Stack<T> {
+    fn push(&mut self, item: T) {
+        self.items.push(item);
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+}
+
+enum Value {
+    Text(String),
+    Boolean(bool),
+    Int(i32),
+    Float(f32),
+}
+
+fn describe(value: Value) -> String {
+    match value {
+        Value::Text(text) => "text " ++ text,
+        Value::Boolean(true) => "yes".to_string(),
+        Value::Boolean(false) => "no".to_string(),
+        Value::Int(n) if n < 0 => "a negative number".to_string(),
+        Value::Int(n) => "the number " ++ n,
+        Value::Float(f) => "the decimal " ++ f,
+    }
+}
+
+fn add(l: int, r: int) -> int {
+    l + r
+}
+
+// Curried: `add_to(10)` is a function that takes the second number.
+fn add_to(l: int)(r: int) -> int {
+    l + r
+}
+
+fn square(n: int) -> int {
+    n * n
+}
+
+fn divide(l: int, r: int) -> Result<int, String> {
+    if r == 0 {
+        return Err("cannot divide by zero".to_string());
+    }
+    Ok(l / r)
+}
+
+// `?` returns early with the error, if there is one.
+fn average(numbers: &[int]) -> Result<int, String> {
+    let total = numbers.fold(0, |sum, n| sum + *n end);
+    Ok(divide(total, numbers.len())?)
+}
+
+fn main() {
+    let server = HttpServer::new("127.0.0.1");
+    server.start();
+
+    let point = Point::new(9, 10);
+    println("{} scaled is {}", point, point.scale(5));
+    println("{}", "(" ++ point.x ++ "," ++ point.y ++ ")");
+
+    // A piped value becomes the last argument.
+    println("piped: {}", 1 |> add(2) |> square);
+    println("curried: {}", 5 |> add_to(10));
+
+    // A closure's body is an expression up to `end`, or a block.
+    let area = |n: int, m: int| n * m end;
+    println("area: {}", area(6, 7));
+
+    let numbers = [3, 1, 2];
+    println("doubled: {}", numbers.map(|n| *n * 2 end));
+
+    let mut i = 0;
+    loop {
+        if i == numbers.len() {
+            break;
+        }
+        match numbers[i] {
+            1 => println("one"),
+            2 | 3 => println("two or three"),
+            _ => println("something else"),
+        }
+        i += 1;
+    }
+
+    let mut stack = Stack <- (items: ["first", "second"]);
+    stack.push("third");
+    while pop_and_print(&mut stack) {}
+
+    let values = [
+        Value::Text("hello".to_string()),
+        Value::Boolean(true),
+        Value::Int(-4),
+        Value::Int(7),
+        Value::Float(2.5),
+    ];
+    for value in values {
+        println("{}", describe(value));
+    }
+
+    println("average: {}", average(&numbers));
+    let nothing: Vec<int> = [];
+    println("average of nothing: {}", average(&nothing));
+}
+
+// Print the top of the stack. False once it is empty.
+fn pop_and_print(stack: &mut Stack<BStr>) -> bool {
+    match stack.pop() {
+        Some(item) => {
+            println("popped {}", item);
+            true
+        }
+        None => false,
+    }
+}

@@ -1,7 +1,11 @@
+//! The abstract syntax tree: what a program says, without its layout. `lower`
+//! makes it from the concrete syntax tree.
+
+pub mod lower;
+
 use std::fmt;
 use std::ops::Range;
 
-/// A piece of syntax and the byte range it was parsed from.
 #[derive(Clone)]
 pub struct Node<K> {
     pub kind: K,
@@ -37,14 +41,13 @@ pub struct Program {
 
 #[derive(Debug, Clone)]
 pub enum DeclKind {
-    // name, type_params, param-groups, ret, body
     Function(Ident, Vec<GenericParam>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
     AsyncFunction(Ident, Vec<GenericParam>, Vec<Vec<Param>>, Option<TypeExpr>, Block),
-    Struct(Ident, Vec<GenericParam>, Vec<StructMember>), // name, type_params, members
-    Enum(Ident, Vec<GenericParam>, Vec<(Ident, Option<Vec<TypeExpr>>)>), // name, type_params, variants
+    Struct(Ident, Vec<GenericParam>, Vec<StructMember>),
+    Enum(Ident, Vec<GenericParam>, Vec<(Ident, Option<Vec<TypeExpr>>)>),
     Trait(Ident, Vec<TraitMethod>),
-    Impl(Vec<GenericParam>, TypeExpr, Vec<Decl>), // type_params, target, methods
-    ImplTrait(Vec<GenericParam>, TypeExpr, TypeExpr, Vec<Decl>), // type_params, trait, target, methods
+    Impl(Vec<GenericParam>, TypeExpr, Vec<Decl>),
+    ImplTrait(Vec<GenericParam>, TypeExpr, TypeExpr, Vec<Decl>),
     Let(Binding, Option<TypeExpr>, Expr),
     LetMut(Binding, Option<TypeExpr>, Expr),
     /// `use a::b;`, or `use a::{b, c};` with the names in braces.
@@ -53,7 +56,6 @@ pub enum DeclKind {
     /// `mod name;`, whose declarations the driver loads from its file, or
     /// `mod name { ... }`.
     Module(Ident, Option<Vec<Decl>>),
-    /// `pub` before a declaration: other modules can use it.
     Pub(Box<Decl>),
     /// `extern fn name(params) -> ret;`, a function of the C runtime.
     Extern(Ident, Vec<Param>, Option<TypeExpr>),
@@ -112,7 +114,6 @@ pub struct StructMember {
     pub name: Ident,
     pub ty: TypeExpr,
     pub init: Option<Expr>,
-    /// Whether it is `pub`: other modules can use it.
     pub public: bool,
 }
 
@@ -217,7 +218,6 @@ pub enum StmtKind {
     Continue,
     For(Binding, Expr, Block),
     Match(Expr),
-    /// `{ ... }` as a statement.
     Block(Block),
 }
 
@@ -245,12 +245,11 @@ pub enum ExprKind {
     Bool(bool),
     String(String),
     Char(char),
-    // Unary operators
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Deref(Box<Expr>),
     Await(Box<Expr>),
-    Cast(Box<Expr>, TypeExpr), // expr as type
+    Cast(Box<Expr>, TypeExpr),
     Try(Box<Expr>),            // expr?
     Reference(Box<Expr>),
     MutReference(Box<Expr>),
@@ -261,50 +260,38 @@ pub enum ExprKind {
     If(Box<IfStmt>),
     Tuple(Vec<Expr>), // an empty tuple is the unit value
     Array(Vec<Expr>),
-    // Half-open range: start..end
     Range(Box<Expr>, Box<Expr>),
-    // Inclusive range: start..=end
     RangeInclusive(Box<Expr>, Box<Expr>),
     /// A range with its start or end left out, only for slicing: the start,
     /// the end, and whether the end is included.
     OpenRange(Option<Box<Expr>>, Option<Box<Expr>>, bool),
-    // Function calls
     Call(Box<Expr>, Vec<Expr>),
     AssocCall(String, String, Vec<Expr>), // AssocCall(TypeName, MethodName, Args)
-    MethodCall(Box<Expr>, String, Vec<Expr>), // MethodCall(receiver, method_name, args)
-    // Struct literal: StructName { field: expr, ... }
+    MethodCall(Box<Expr>, String, Vec<Expr>),
     StructLit(Ident, Vec<(Ident, Expr)>),
-    // Closures
     /// The parameters, the body, and whether it is a `move` closure.
     Closure(Vec<Param>, Box<Block>, bool),
     // Enum variants: Some(x) or None
     Variant(String, Option<Box<Expr>>),
-    // Pipe operator: left |> right
     Pipe(Box<Expr>, Box<Expr>),
-    // Postfix accessors
     Index(Box<Expr>, Box<Expr>),
     FieldAccess(Box<Expr>, Ident),
     DotAccess(Box<Expr>, Ident),
     TupleIndex(Box<Expr>, usize),
-    // Binary arithmetic
     Add(Box<Expr>, Box<Expr>),
     Sub(Box<Expr>, Box<Expr>),
     Mul(Box<Expr>, Box<Expr>),
     Div(Box<Expr>, Box<Expr>),
     Mod(Box<Expr>, Box<Expr>),
-    // String concat
     Concat(Box<Expr>, Box<Expr>),
-    // Logical Operators
     LogicalOr(Box<Expr>, Box<Expr>),
     LogicalAnd(Box<Expr>, Box<Expr>),
-    // Comparisons
     Equal(Box<Expr>, Box<Expr>),
     NotEqual(Box<Expr>, Box<Expr>),
     Less(Box<Expr>, Box<Expr>),
     LessEq(Box<Expr>, Box<Expr>),
     Greater(Box<Expr>, Box<Expr>),
     GreaterEq(Box<Expr>, Box<Expr>),
-    // Bitwise
     Or(Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Xor(Box<Expr>, Box<Expr>),
@@ -325,7 +312,6 @@ impl Block {
 }
 
 impl Expr {
-    /// Build a binary expression, e.g. `Expr::binary(ExprKind::Add, l, r)`.
     pub fn binary(kind: fn(Box<Expr>, Box<Expr>) -> ExprKind, l: Expr, r: Expr) -> Self {
         let span = l.span.start..r.span.end;
         Node::new(kind(Box::new(l), Box::new(r)), span)
@@ -383,7 +369,6 @@ pub enum PatternKind {
     Char(char),
     Tuple(Vec<Pattern>),
     Or(Vec<Pattern>),
-    // PartialOp(Box<Expr>, BinaryOp),
     Expr(Expr), // a closure the value is tested with
     None,
     /// What a syntax error left out. It matches anything and binds nothing.
@@ -398,7 +383,7 @@ pub enum TypeKind {
     Float32,
     Bool,
     Char,
-    String, // owned
+    String,
     BStr,   // borrowed string slice
     Custom(String),
     Generic(Ident, Vec<TypeExpr>),

@@ -2,7 +2,7 @@
 //!
 //! A stage builds a `Diagnostic`; `render` draws it against the source.
 
-use crate::tokens::{LexicalError, LexicalErrorKind};
+use crate::cst::tokens::{LexicalError, LexicalErrorKind};
 use std::fmt;
 use std::io::IsTerminal;
 use std::ops::Range;
@@ -320,7 +320,6 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
-    /// A map of one file, starting at offset 0.
     pub fn single(name: &str, text: &str) -> Self {
         let mut map = SourceMap::default();
         map.add(name, text);
@@ -339,13 +338,11 @@ impl SourceMap {
         base
     }
 
-    /// The file an offset is in.
     pub fn file(&self, offset: usize) -> &SourceFile {
         let index = self.files.partition_point(|f| f.base <= offset).saturating_sub(1);
         &self.files[index]
     }
 
-    /// The file, line and column of an offset.
     pub fn locate(&self, offset: usize) -> (&str, usize, usize) {
         let file = self.file(offset);
         let (line, column) = line_column(&file.text, offset - file.base);

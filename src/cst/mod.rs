@@ -3,16 +3,19 @@
 //!
 //! `parser` builds it for any text at all. Where there are syntax errors, parts
 //! are missing from their nodes or skipped tokens are in `Error` nodes, so code
-//! that reads a tree must expect both. `lower` turns a tree into the AST that
+//! that reads a tree must expect both. `ast::lower` turns a tree into the AST that
 //! the type checker uses, with `Error` where parts are missing.
 //!
 //! The space and comments before a node are outside it, in its parent, so a
 //! node's range starts at its first token and ends at its last.
 
-use crate::ast;
+pub mod lexer;
+pub mod parser;
+pub mod tokens;
+
+use crate::ast::{self, lower};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::lower;
-use crate::tokens::SyntaxKind;
+use tokens::SyntaxKind;
 use rowan::GreenNode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,7 +77,6 @@ impl Parse {
     }
 }
 
-/// A file's AST, and what is wrong with it.
 pub struct Lowered {
     pub program: ast::Program,
     pub errors: Vec<Diagnostic>,

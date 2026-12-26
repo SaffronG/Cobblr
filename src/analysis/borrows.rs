@@ -29,7 +29,7 @@
 //! the next time around.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::typed::{
+use crate::analysis::typed::{
     Block, Bounds, CaptureMode, Closure, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program,
     Stmt, Type, Types,
     VecOp,
@@ -128,7 +128,6 @@ struct Loan {
     span: Span,
 }
 
-/// How a place is used.
 #[derive(Clone, Copy, PartialEq)]
 enum Access {
     Read,
@@ -212,21 +211,18 @@ struct Borrows<'a> {
     flows: &'a [Flows],
     /// This function's flows, found while checking it.
     found: Flows,
-    /// Each parameter's position.
     param_index: HashMap<LocalId, usize>,
     /// The parameters the function's result may borrow from, and in a
     /// closure what it borrowed.
     returnable: Vec<LocalId>,
     /// In a closure's body, the locals standing for what it captured.
     captures: HashMap<LocalId, CaptureMode>,
-    /// Whether this is a closure's body.
     closure: bool,
     /// Whether this is the standard library's code, whose closures may keep
     /// what they are given: `std::sync`'s channels do, and only take values
     /// that hold no borrows.
     trusted: bool,
     names: &'a HashMap<LocalId, String>,
-    /// The bounds of the function's type parameters.
     bounds: &'a [Bounds],
     checking: bool,
     /// Where each local is used, recorded by the first pass.
@@ -333,7 +329,6 @@ impl<'a> Borrows<'a> {
         }
     }
 
-    /// Check a closure's body, as a function of its own.
     fn check_closure(&mut self, closure: &Closure) {
         let mut inputs: Vec<(LocalId, Type)> = closure.params.clone();
         inputs.extend(closure.captures.iter().map(|c| (c.local, c.place.ty.clone())));

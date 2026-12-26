@@ -1,4 +1,4 @@
-use crate::tokens::{LexicalError, LexicalErrorKind, SyntaxKind};
+use crate::cst::tokens::{LexicalError, LexicalErrorKind, SyntaxKind};
 use logos::Logos;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -150,7 +150,6 @@ impl Iterator for Lexer<'_> {
     }
 }
 
-/// The value of an integer literal, if it fits in 64 bits.
 pub fn integer(text: &str) -> Option<i64> {
     text.parse().ok()
 }

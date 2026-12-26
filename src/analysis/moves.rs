@@ -12,7 +12,7 @@
 //! move in one iteration is caught when the next uses the value.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::typed::{
+use crate::analysis::typed::{
     Block, Bounds, CaptureMode, Expr, ExprKind, ForSource, Function, LocalId, Pattern, PrintPart, Program, Stmt, Type, Types,
     VecOp,
     OPTION, RESULT,
@@ -38,7 +38,6 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     errors
 }
 
-/// A place that has been moved, and where.
 #[derive(Clone)]
 struct Moved {
     local: LocalId,
@@ -61,7 +60,6 @@ struct LoopFlow {
 struct Moves<'a> {
     types: &'a Types,
     names: &'a HashMap<LocalId, String>,
-    /// The bounds of the function's type parameters.
     bounds: &'a [Bounds],
     state: State,
     loops: Vec<LoopFlow>,

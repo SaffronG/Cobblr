@@ -1,7 +1,6 @@
 use logos::Logos;
 use std::ops::Range;
 
-/// What went wrong while lexing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LexicalErrorKind {
     IntegerOutOfRange,
@@ -14,7 +13,6 @@ pub enum LexicalErrorKind {
     InvalidEscape(char),
 }
 
-/// A lexical error and the byte range of source it applies to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LexicalError {
     pub kind: LexicalErrorKind,
