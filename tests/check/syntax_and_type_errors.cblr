@@ -1,0 +1,16 @@
+// Syntax errors do not stop the type checker: every function's errors are
+// reported, the syntax errors first.
+fn a() -> i32 {
+    let x: i32 = ;
+    let y: i32 = "no";
+    return y;
+}
+
+fn b() -> i32 {
+    let q = (1 + ;
+    return undefined_name;
+}
+
+fn c() -> i32 { return "str"; }
+
+fn main() { c(); }

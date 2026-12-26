@@ -1,0 +1,22 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0103]: missing `;`
+ --> errors_do_not_hide_others.cblr:2:19
+  |
+2 |     let x: i32 = 5
+  |                   ^ add `;` here
+
+error[E0101]: expected an expression, found `;`
+ --> errors_do_not_hide_others.cblr:3:13
+  |
+3 |     let y = ;
+  |             ^ unexpected here
+
+error[E0101]: expected `)`, found `{`
+ --> errors_do_not_hide_others.cblr:6:11
+  |
+6 | fn other( {
+  |         - to close this
+  |           ^ unexpected here

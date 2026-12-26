@@ -1,0 +1,37 @@
+// What a syntax error leaves out causes no type errors of its own. Only the
+// error in `main` is a type error.
+fn add(a: int, b: int) -> int { a + b }
+
+// A skipped argument still counts.
+fn args() -> int {
+    add(1, fn)
+}
+
+// `x` is still declared, and the function is not said to return nothing.
+fn no_value() -> int {
+    let x: int = ;
+    x +
+}
+
+// An arm without a pattern does not make the `match` incomplete.
+fn arms(n: int) -> int {
+    match n {
+        1 => 10,
+        => 20,
+    }
+}
+
+// After a stray character, the rest of its line is not checked.
+fn quote() {
+    let s = “hi there”;
+}
+
+// A declaration in a function is checked as if it were moved out.
+fn outer() -> int {
+    fn inner() -> int { 2 }
+    inner()
+}
+
+fn main() {
+    let wrong: bool = 1;
+}

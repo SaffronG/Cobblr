@@ -1,0 +1,8 @@
+struct P { x: i32; y: i32 }
+fn main() {
+    let p = P { x: 1, y: 2 };
+    if a = b { }
+    let end = 4;
+    let f = |x| x + 1;
+    1 + 2 = 3;
+}

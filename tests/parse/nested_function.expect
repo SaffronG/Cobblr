@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0105]: `fn` is not allowed inside a function
+ --> nested_function.cblr:2:5
+  |
+2 |     fn inner() { 1 }
+  |     ^^ move this out of the function

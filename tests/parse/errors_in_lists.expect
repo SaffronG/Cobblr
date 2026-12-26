@@ -1,0 +1,23 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0103]: missing `)`
+ --> errors_in_lists.cblr:2:13
+  |
+2 |     foo(a, b;
+  |        - to close this
+  |             ^ add `)` here
+
+error[E0101]: expected `,` or `)`, found `b`
+ --> errors_in_lists.cblr:3:11
+  |
+3 |     foo(a b);
+  |           ^ unexpected here
+
+error[E0103]: missing `]`
+ --> errors_in_lists.cblr:4:18
+  |
+4 |     let v = [1, 2
+  |             - to close this
+  |                  ^ add `]` here

@@ -15,6 +15,18 @@ Download an installer for Windows or Linux, or the source code, from the
 [latest release](https://github.com/SaffronG/Cobblr/releases/latest). Building programs needs
 clang 15 or later. [INSTALL.md](INSTALL.md) has the details, limits and tradeoffs.
 
+## Start a project
+
+```sh
+cobblr new hello            # hello/main.cblr and hello/config.toml
+cobblr run hello/main.cblr
+cobblr new gitignore        # a .gitignore in the current folder
+```
+
+`-t` sets what `cobblr build` writes: `exe` (the default, also called `bin`) for
+an executable, or `llvm` for LLVM IR. It is kept as `type` in `config.toml`, which
+must be beside the file being built. `lib` is not supported yet.
+
 ## Release
 
 Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit

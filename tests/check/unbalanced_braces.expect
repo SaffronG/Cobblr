@@ -1,0 +1,13 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0103]: missing `}` before `fn`
+ --> unbalanced_braces.cblr:9:1
+  |
+6 |     if x {
+  |          - this block is not closed
+9 | fn other() {}
+  | ^^ a declaration cannot be inside a block
+
+1 error in unbalanced_braces.cblr

@@ -2,10 +2,10 @@ exit: 1
 --- stdout
 --- Lexing & Parsing ---
 --- stderr
-error[E0102]: unexpected end of file
+error[E0103]: missing `}`
  --> eof.cblr:2:15
   |
+1 | fn main() {
+  |           - to close this
 2 |     let x = 4;
-  |               ^ the file ends after this
-  |
-  = note: possible continuations include `let`, `await`, `if`, `for`, `while`, `loop`, `break`, `continue`, and 24 more
+  |               ^ add `}` here

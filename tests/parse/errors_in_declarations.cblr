@@ -1,0 +1,10 @@
+struct P {
+    x: i32
+    y: i32,
+}
+impl P {
+    let x = 1;
+    fn a(&self) -> { }
+}
+}
+x + 1;

@@ -1,0 +1,15 @@
+# Executables, which `cobblr build` names after the source file.
+# Add a line for each other program, or for a name given with `-o`.
+/main
+*.exe
+
+# LLVM IR, from `cobblr build --emit-llvm`
+*.ll
+
+# Editors and operating systems
+*~
+*.swp
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

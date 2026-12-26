@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0201]: cannot find function `nope`
+ --> match_on_error_inside.cblr:7:20
+  |
+7 |     let pair = (1, nope(1.0));
+  |                    ^^^^ not defined
+
+1 error in match_on_error_inside.cblr

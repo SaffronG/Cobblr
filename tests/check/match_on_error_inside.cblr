@@ -1,0 +1,12 @@
+// A value whose type holds an error, here from an unknown function, is not
+// checked for coverage. Its error is reported once, and the check once
+// crashed on the error inside the tuple.
+enum Shape { Circle(f64), Dot }
+
+fn main() {
+    let pair = (1, nope(1.0));
+    let n = match pair {
+        (_, Shape::Circle(r)) => 1,
+        (_, Shape::Dot) => 2,
+    };
+}

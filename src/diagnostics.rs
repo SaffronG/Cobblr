@@ -2,10 +2,11 @@
 //!
 //! A stage builds a `Diagnostic`; `render` draws it against the source.
 
-use crate::tokens::{LexicalError, LexicalErrorKind, Token};
-use lalrpop_util::ParseError;
+use crate::tokens::{LexicalError, LexicalErrorKind};
 use std::fmt;
+use std::io::IsTerminal;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 /// Byte offsets into the source, as produced by the lexer.
 pub type Span = Range<usize>;
@@ -92,14 +93,38 @@ impl Diagnostic {
         self
     }
 
+    /// Where the error itself is, if it is anywhere.
+    pub fn primary_span(&self) -> Option<Span> {
+        self.labels.iter().find(|l| l.primary).map(|l| l.span.clone())
+    }
+
+    /// The same, with every span moved `by` bytes on.
+    pub fn shifted(mut self, by: usize) -> Self {
+        for label in &mut self.labels {
+            label.span = label.span.start + by..label.span.end + by;
+        }
+        self
+    }
+
+    /// Print it to stderr, in color if that is a terminal.
     pub fn emit(&self, sources: &SourceMap) {
-        eprint!("{}", self.render(sources));
+        eprint!("{}", self.draw(sources, Palette::for_stderr()));
     }
 
     /// Draw it against the files its spans are in. Labels in another file
     /// than the primary one get a heading of their own.
     pub fn render(&self, sources: &SourceMap) -> String {
-        let mut out = format!("{}[{}]: {}\n", self.severity, self.code, self.message);
+        self.draw(sources, Palette::PLAIN)
+    }
+
+    fn draw(&self, sources: &SourceMap, palette: Palette) -> String {
+        let severity = palette.severity(self.severity);
+        let mut out = format!(
+            "{}[{}]: {}\n",
+            palette.paint(severity, &self.severity.to_string()),
+            palette.paint(palette.code, self.code),
+            self.message
+        );
 
         // Each label, made relative to its file.
         let located: Vec<(Label, &SourceFile)> = self
@@ -153,9 +178,7 @@ impl Diagnostic {
                 out.push('\n');
                 previous = Some(line.number);
             }
-            let row = format!("{} | {}", blank, line.underline(label));
-            out += row.trim_end();
-            out.push('\n');
+            out += &format!("{} | {}\n", blank, line.underline(label, palette.label(label, severity)));
         }
 
         for (label, file) in &elsewhere {
@@ -165,9 +188,7 @@ impl Diagnostic {
             let row = format!("{:>gutter$} | {}", line.number, expand_tabs(line.text));
             out += row.trim_end();
             out.push('\n');
-            let row = format!("{} | {}", blank, line.underline(label));
-            out += row.trim_end();
-            out.push('\n');
+            out += &format!("{} | {}\n", blank, line.underline(label, palette.label(label, severity)));
         }
 
         if !labels.is_empty() && (!self.notes.is_empty() || self.help.is_some()) {
@@ -177,9 +198,109 @@ impl Diagnostic {
             out += &format!("{} = note: {}\n", blank, note);
         }
         if let Some(help) = &self.help {
-            out += &format!("{} = help: {}\n", blank, help);
+            out += &format!("{} = {}\n", blank, palette.paint(palette.help, &format!("help: {}", help)));
         }
         out
+    }
+}
+
+/// The word `error`, for a message of the driver's own, in red on a terminal.
+pub fn error_word() -> String {
+    let palette = Palette::for_stderr();
+    palette.paint(palette.error, "error")
+}
+
+/// The colors of a diagnostic's parts, as ANSI escape codes. Each is empty
+/// when not writing to a terminal.
+#[derive(Clone, Copy)]
+struct Palette {
+    error: &'static str,
+    warning: &'static str,
+    code: &'static str,
+    help: &'static str,
+    reset: &'static str,
+}
+
+impl Palette {
+    const PLAIN: Palette = Palette { error: "", warning: "", code: "", help: "", reset: "" };
+
+    const COLOR: Palette = Palette {
+        error: "\x1b[1;31m",          // bold red
+        warning: "\x1b[1;38;5;208m",  // bold orange, from the 256 colors
+        code: "\x1b[33m",             // yellow
+        help: "\x1b[94m",             // light blue
+        reset: "\x1b[0m",
+    };
+
+    /// In color if stderr is a terminal. `NO_COLOR` turns colors off and
+    /// `CLICOLOR_FORCE` on, as is usual: https://no-color.org.
+    fn for_stderr() -> Palette {
+        static COLORED: OnceLock<bool> = OnceLock::new();
+        let colored = *COLORED.get_or_init(|| {
+            let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
+            if set("NO_COLOR") {
+                return false;
+            }
+            (set("CLICOLOR_FORCE") || std::io::stderr().is_terminal()) && console::enable_colors()
+        });
+        if colored { Palette::COLOR } else { Palette::PLAIN }
+    }
+
+    fn severity(&self, severity: Severity) -> &'static str {
+        match severity {
+            Severity::Error => self.error,
+            Severity::Warning => self.warning,
+        }
+    }
+
+    /// A primary label has its diagnostic's color, and others none.
+    fn label(&self, label: &Label, severity: &'static str) -> (&'static str, &'static str) {
+        if label.primary { (severity, self.reset) } else { ("", "") }
+    }
+
+    fn paint(&self, color: &'static str, text: &str) -> String {
+        if color.is_empty() {
+            return text.to_string();
+        }
+        format!("{}{}{}", color, text, self.reset)
+    }
+}
+
+/// Windows' console shows escape codes as text unless told otherwise. Newer
+/// terminals are told already; telling them again does no harm.
+#[cfg(windows)]
+mod console {
+    use std::ffi::c_void;
+
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleMode(console: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(console: *mut c_void, mode: u32) -> i32;
+    }
+
+    /// Whether escape codes will show as colors.
+    pub fn enable_colors() -> bool {
+        // SAFETY: the handle comes from the system, and is checked before use;
+        // `mode` is a valid place for the mode to be written.
+        unsafe {
+            let console = GetStdHandle(STD_ERROR_HANDLE);
+            let mut mode = 0;
+            if console.is_null() || console as isize == -1 || GetConsoleMode(console, &mut mode) == 0 {
+                return false;
+            }
+            SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn enable_colors() -> bool {
+        true
     }
 }
 
@@ -268,14 +389,16 @@ impl<'a> SourceLine<'a> {
         self.before(offset).chars().count() + 1
     }
 
-    /// Carets under a label. A label spanning several lines is cut off at the
-    /// end of its first, and an empty one still gets a single caret.
-    fn underline(&self, label: &Label) -> String {
+    /// Carets under a label, and its message, between `color`'s escape
+    /// codes. A label spanning several lines is cut off at the end of its
+    /// first, and an empty one still gets a single caret.
+    fn underline(&self, label: &Label, (color, reset): (&str, &str)) -> String {
         let from = expand_tabs(self.before(label.span.start)).chars().count();
         let to = expand_tabs(self.before(label.span.end)).chars().count();
         let mark = if label.primary { "^" } else { "-" };
         let marks = mark.repeat(to.saturating_sub(from).max(1));
-        format!("{}{} {}", " ".repeat(from), marks, label.message)
+        let text = format!("{} {}", marks, label.message);
+        format!("{}{}{}{}", " ".repeat(from), color, text.trim_end(), reset)
     }
 }
 
@@ -284,7 +407,7 @@ fn expand_tabs(text: &str) -> String {
     text.replace('\t', &" ".repeat(TAB_WIDTH))
 }
 
-// Error codes: E00xx lexer, E01xx parser. The type checker's are in its file.
+// Error codes: E00xx lexer, E01xx parser (in its file). The type checker's are in its file.
 
 impl From<LexicalError> for Diagnostic {
     fn from(err: LexicalError) -> Self {
@@ -330,46 +453,12 @@ impl From<LexicalError> for Diagnostic {
                     .primary(span, "not a valid escape")
                     .help("valid escapes are \\n, \\t, \\r, \\0, \\\\, \\\" and \\'")
             }
-            LexicalErrorKind::InvalidToken => {
-                Diagnostic::error("E0005", "invalid token").primary(span, "not recognized")
-            }
         }
     }
 }
 
-/// Convert a parser error. `source` is used to quote tokens as they were
-/// written; its spans start at `base`.
-pub fn from_parse_error(err: ParseError<usize, Token, LexicalError>, source: &str, base: usize) -> Diagnostic {
-    let quote = |source: &str, span: Span| quote(source, span.start - base..span.end - base);
-    match err {
-        ParseError::User { error } => error.into(),
-        ParseError::UnrecognizedToken {
-            token: (start, _, end),
-            expected,
-        } => with_expected(
-            Diagnostic::error("E0101", format!("unexpected {}", quote(source, start..end)))
-                .primary(start..end, "unexpected here"),
-            &expected,
-        ),
-        ParseError::UnrecognizedEof { location, expected } => with_expected(
-            Diagnostic::error("E0102", "unexpected end of file")
-                .primary(location..location, "the file ends after this"),
-            &expected,
-        ),
-        ParseError::ExtraToken {
-            token: (start, _, end),
-        } => Diagnostic::error(
-            "E0103",
-            format!("unexpected extra {}", quote(source, start..end)),
-        )
-        .primary(start..end, "unexpected here"),
-        ParseError::InvalidToken { location } => Diagnostic::error("E0104", "invalid token")
-            .primary(location..location, "not recognized"),
-    }
-}
-
 /// Quote source text in a message, keeping only the first line of a long token.
-fn quote(source: &str, span: Span) -> String {
+pub fn quote(source: &str, span: Span) -> String {
     let text = &source[span];
     match text.split_once('\n') {
         Some((first, _)) => format!("`{}...`", first.trim_end()),
@@ -377,38 +466,48 @@ fn quote(source: &str, span: Span) -> String {
     }
 }
 
-/// LALRPOP's expected set can be incomplete, so it is worded as a hint and
-/// capped rather than presented as the full list of valid tokens.
-fn with_expected(diagnostic: Diagnostic, expected: &[String]) -> Diagnostic {
-    const MAX_SHOWN: usize = 8;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut names: Vec<String> = Vec::new();
-    for terminal in expected {
-        let name = terminal_name(terminal);
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    if names.is_empty() {
-        return diagnostic;
+    fn sample(diagnostic: Diagnostic, palette: Palette) -> String {
+        let sources = SourceMap::single("a.cblr", "fn main() {\n    let x: bool = 1;\n}\n");
+        diagnostic.draw(&sources, palette)
     }
 
-    let mut list = names[..names.len().min(MAX_SHOWN)].join(", ");
-    if names.len() > MAX_SHOWN {
-        list += &format!(", and {} more", names.len() - MAX_SHOWN);
+    fn mismatch() -> Diagnostic {
+        Diagnostic::error("E0214", "expected `bool`, found `i64`")
+            .primary(30..31, "this is `i64`")
+            .secondary(19..23, "expected because of this")
+            .help("write `true` or `false`")
     }
-    diagnostic.note(format!("possible continuations include {}", list))
-}
 
-/// LALRPOP reports terminals in quotes, e.g. `"fn"`. The literal terminals are
-/// named after types in the grammar, so spell out what they really match.
-fn terminal_name(terminal: &str) -> String {
-    match terminal.trim_matches('"') {
-        "i32" | "i64" => "an integer".to_string(),
-        "f64" => "a float".to_string(),
-        "string" => "a string".to_string(),
-        "identifier" => "an identifier".to_string(),
-        ">joint" => "`>`".to_string(),
-        other => format!("`{}`", other),
+    #[test]
+    fn plain_has_no_escape_codes() {
+        let plain = sample(mismatch(), Palette::PLAIN);
+        assert!(!plain.contains('\x1b'));
+        assert_eq!(plain, mismatch().render(&SourceMap::single("a.cblr", "fn main() {\n    let x: bool = 1;\n}\n")));
+    }
+
+    #[test]
+    fn each_part_has_its_color() {
+        let colored = sample(mismatch(), Palette::COLOR);
+        let (red, yellow, blue, reset) = ("\x1b[1;31m", "\x1b[33m", "\x1b[94m", "\x1b[0m");
+        assert!(colored.starts_with(&format!("{red}error{reset}[{yellow}E0214{reset}]: expected")));
+        assert!(colored.contains(&format!("{red}^ this is `i64`{reset}\n")));
+        // A secondary label is not colored.
+        assert!(colored.contains("---- expected because of this\n"));
+        assert!(colored.contains(&format!("= {blue}help: write `true` or `false`{reset}\n")));
+        // Without the codes, it is the plain text.
+        let stripped = colored.replace(red, "").replace(yellow, "").replace(blue, "").replace(reset, "");
+        assert_eq!(stripped, sample(mismatch(), Palette::PLAIN));
+    }
+
+    #[test]
+    fn warnings_are_orange() {
+        let warning = Diagnostic::warning("W0001", "unused").primary(20..21, "never read");
+        let colored = sample(warning, Palette::COLOR);
+        assert!(colored.starts_with("\x1b[1;38;5;208mwarning\x1b[0m["));
+        assert!(colored.contains("\x1b[1;38;5;208m^ never read\x1b[0m"));
     }
 }

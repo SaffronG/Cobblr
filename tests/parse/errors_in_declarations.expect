@@ -1,0 +1,28 @@
+exit: 1
+--- stdout
+--- Lexing & Parsing ---
+--- stderr
+error[E0103]: missing `,`
+ --> errors_in_declarations.cblr:2:11
+  |
+2 |     x: i32
+  |           ^ add `,` here
+
+error[E0103]: missing `}`
+ --> errors_in_declarations.cblr:5:9
+  |
+5 | impl P {
+  |        - to close this
+  |         ^ add `}` here
+
+error[E0101]: expected a type, found `{`
+ --> errors_in_declarations.cblr:7:20
+  |
+7 |     fn a(&self) -> { }
+  |                    ^ unexpected here
+
+error[E0104]: unmatched `}`
+ --> errors_in_declarations.cblr:9:1
+  |
+9 | }
+  | ^ this closes nothing

@@ -1,0 +1,4 @@
+fn main() {
+    fn inner() { 1 }
+    inner();
+}
