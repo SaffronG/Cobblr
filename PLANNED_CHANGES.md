@@ -31,43 +31,123 @@ add snapshots of the layout.
 - The style itself: line width, when lists go on several lines, trailing
   commas, and how many blank lines are kept.
 
-## Full CST Check
+## Recursive types crash the compiler
 
-Will check all blocks of code even after the initial error: a file with syntax
-errors has its names and types checked too, and all the errors are reported
-together.
+Printing a value of a type that contains itself overflows the stack, even
+when the type is allowed, as in `enum Tree { Node(Vec<Tree>), Leaf }`.
+Found by the fuzz test in `src/driver.rs`.
 
-**Already works:** the parser recovers, so every syntax error is reported. The
-type checker also carries on after an error, and `Type::Error` is compatible
-with every type.
+**Cause:** functions that look through a type's fields go on into the same
+type again. `contains_fn` (`src/type_checker.rs`) and `Types::may_borrow`
+(`src/typed.rs`) do, through the `Vec`. `Types::needs_drop` would for a type
+that contains itself directly, which is already an error (E0221) but is still
+checked on.
 
-**Missing:** any syntax error stops the type checker from running, in two
-places.
+**It must:** stop each such walk at a type it is already looking into. Check
+every one, not only those above: `src/moves.rs`, `src/layout.rs` and the
+printing of values in `src/codegen.rs` also look through fields.
 
-- `Parse::into_ast` (`src/cst.rs`) returns either an AST or the errors.
-- `compile` (`src/driver.rs`) stops if the main file or a module fails to
-  parse.
+**Tests:** a recursive enum and struct that are printed, compared, moved and
+dropped, in `tests/run`, and in `tests/check` a struct that contains itself
+directly, `struct S { s: S }`, which must report E0221 and nothing worse. Then
+run the fuzz test with `COBBLR_FUZZ_ROUNDS=300`, which hits this now.
 
-**What it would take**
+## `None`, `Some`, `Ok` and `Err` cannot be variant names
 
-1. Lower trees with errors (`src/lower.rs`), which is most of the work. It
-   panics where a part is missing, through `need`, `expect` and `two_exprs`.
-   Add `Error` variants to the AST's expressions, types, patterns and bindings,
-   and use them for missing parts and for literals the lexer rejected.
-2. Give those variants `Type::Error` in the type checker, reporting nothing.
-3. Return the AST and the errors together. The driver merges the syntax and
-   type errors in source order, and never generates code if there are any.
-4. Avoid errors that only follow from a syntax error:
-   - Keep a declaration that has a name, however broken the rest is, so that
-     its uses are not unknown names.
-   - Keep what could be parsed of a module with syntax errors.
-   - Do not report a missing return or a missing `main` that a syntax error
-     may explain.
+An enum cannot have a variant named `None`, and `Enum::None` cannot refer to
+one. `Some`, `Ok` and `Err` fail the same way. This should compile:
 
-**Tests:** delete tokens from the `.cblr` files in the repository, and check
-that nothing panics and that each file that no longer parses reports an error.
-Add snapshots of files with both syntax and type errors.
+```
+enum Choice { Some(i32), None }
 
-**Not included:** move and borrow errors. Those passes need a typed program
-without errors, so they would still run only once there are no others. Running
-them on just the functions without errors would be a separate change.
+fn main() {
+    let c = Choice::None;
+    match c {
+        Choice::Some(x) => print("{}", x),
+        Choice::None => print("none"),
+    }
+}
+```
+
+Today it reports `` expected a variant, found `None` ``,
+`` expected a name, found the keyword `None` ``, and the same for `Some`. The
+skipped `Some` also leaves `(i32)` behind, which gives a second error,
+`` expected a variant, found `(` ``.
+
+**Cause:** the lexer makes these four words keywords (`src/tokens.rs`), so that
+a bare `None` or `Some(x)` means the `Option` or `Result` variant. The parser
+accepts only an `Identifier` as a variant name in an enum
+(`enumeration` in `src/parser.rs`), and after `::` in a path (`name`).
+
+**It must**
+
+- Accept the four keywords as a variant name in an enum declaration, and as
+  the name after `::` in expressions, patterns and `use` paths. A helper next
+  to `name`, used only in those places, keeps them keywords everywhere else.
+- Lower them as names: `src/lower.rs` looks for an `Identifier` token.
+- Keep a bare `None`, `Some(x)`, `Ok(x)` and `Err(x)` meaning `Option` and
+  `Result`, even when an enum in scope has a variant of that name. Only
+  `Enum::None` means the enum's.
+- Check that the type checker's special cases for these names
+  (`src/type_checker.rs`, which compares variant names with `"Some"` and
+  `"None"`) apply only to the bare forms, never to `Enum::Some`.
+
+**Tests:** in `tests/run`, the example above, plus a `Result`-like enum with
+`Ok` and `Err` that is built, matched and printed, with `Option` and `Result`
+used beside it. In `tests/check`, a bare `None` where an enum with a `None`
+variant is expected, which must report a type mismatch that names
+`Option`.
+
+## Library projects: `cobblr new <name> -t lib`
+
+A library written in Cobblr that other Cobblr projects import as source. Today
+`-t lib` reports that it is not supported yet (`src/project.rs`).
+
+Do these three together: a library that cannot be imported is of little use.
+
+1. **Project format.** `cobblr new mylib -t lib` writes `lib.cblr`, with a
+   `pub fn add`, and `config.toml` with `type = "lib"`. No `main.cblr`.
+2. **Checking without `main`.** `cobblr check lib.cblr` must accept a file with
+   no `main`, which is E0207 now (`src/type_checker.rs`). Copying generic
+   functions starts from `main` (`src/mono.rs`), so a library stops before it.
+   `cobblr build` and `cobblr run` on a library fail, and suggest
+   `cobblr check`.
+3. **Importing.** In the `config.toml` of the project using it:
+
+   ```toml
+   [dependencies]
+   mylib = { path = "../mylib" }
+   ```
+
+   Its `lib.cblr` is loaded as a public module named `mylib`, much as
+   `std_module` in `src/driver.rs` loads the standard library. Only its `pub`
+   names can be used.
+
+**It must**
+
+- Report a dependency that is missing, is not a library, or has the name of a
+  module of the project or of `std`.
+- Point errors in a library at the library's own files.
+- Report a library that has dependencies of its own as not supported yet. Two
+  libraries may use the same third one, which must then be loaded only once, or
+  its types would not match.
+
+**Tests:** in `tests/new.rs`, a new library that passes `check`, fails `build`,
+and is used by a second project, including a generic function. Also a use of a
+private name, and each of the errors above.
+
+## Compiled libraries
+
+Building a library to a `.a` or `.so` file, for programs in other languages to
+call. Much harder than source libraries, and worth doing only once Cobblr must
+be called from another language.
+
+**Needs**
+
+- Exported functions: `src/codegen.rs` makes every one `internal`.
+- Symbol names that stay the same between builds.
+- A way to pass `String`, `Vec` and other owned values that C can use.
+- Starting the runtime without `main`.
+
+**To decide:** what to do with generic functions, which have no code until
+their types are known.

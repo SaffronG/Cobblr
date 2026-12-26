@@ -15,7 +15,6 @@ use crate::typed;
 use crate::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
 
-/// Check a whole program, reporting every error found rather than just the first.
 /// The prelude's functions are named this, then the method they provide.
 /// The driver adds the prelude, src/prelude.cblr, to every program.
 const PRELUDE_VEC: &str = "cobblr_vec_";
@@ -23,8 +22,17 @@ const PRELUDE_VEC: &str = "cobblr_vec_";
 /// The prelude's methods of text are named this, then the method.
 const PRELUDE_TEXT: &str = "cobblr_str_";
 
-pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>> {
-    let mut env = TcEnv::default();
+/// Check a whole program, reporting every error found rather than just the first.
+///
+/// With syntax errors, the AST has `Error` in place of what was missing, and
+/// `syntax_errors` are where type errors may only follow from them, which are
+/// not reported. Nor are moves and borrows checked, which needs a program
+/// without errors. `syntax_errors` is empty only if there were none.
+pub fn type_check(root: &ast::Program, syntax_errors: &[Span]) -> Result<typed::Program, Vec<Diagnostic>> {
+    let mut env = TcEnv {
+        syntax_errors: syntax_errors.to_vec(),
+        ..TcEnv::default()
+    };
     let declared = env.declare(root);
     // Messages name the prelude's functions as the methods they provide.
     for (name, id) in &env.functions {
@@ -47,7 +55,7 @@ pub fn type_check(root: &ast::Program) -> Result<typed::Program, Vec<Diagnostic>
 
     let main = check_main(&mut env);
     match main {
-        Some(main) if env.errors.is_empty() => {
+        Some(main) if env.errors.is_empty() && syntax_errors.is_empty() => {
             let globals = std::mem::take(&mut env.globals);
             let program = typed::Program {
                 functions,
@@ -166,6 +174,8 @@ struct TcEnv {
     /// may be used.
     in_async: bool,
     errors: Vec<Diagnostic>,
+    /// Where type errors may only follow from syntax errors.
+    syntax_errors: Vec<Span>,
     /// Global variables by name, as indexes in `global_decls`, which are
     /// their indexes in the typed program too.
     global_names: HashMap<String, usize>,
@@ -416,8 +426,19 @@ impl TcEnv {
         self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
 
+    /// Report an error, unless it is at a syntax error: the `Error` that took
+    /// the place of what was missing may well be its cause.
     fn error(&mut self, diagnostic: Diagnostic) {
-        self.errors.push(diagnostic);
+        if !diagnostic.primary_span().is_some_and(|at| self.at_syntax_error(&at)) {
+            self.errors.push(diagnostic);
+        }
+    }
+
+    /// Whether `span` overlaps text where errors may only follow from syntax
+    /// errors. An empty syntax error, such as a missing `,`, counts as the
+    /// character after it, so it is not part of what comes before.
+    fn at_syntax_error(&self, span: &Span) -> bool {
+        self.syntax_errors.iter().any(|e| e.start < span.end && span.start < e.end.max(e.start + 1))
     }
 
     /// `what` is a plural noun: "closures".
@@ -1402,6 +1423,7 @@ impl TcEnv {
 
     fn resolve_type(&mut self, ty: &ast::TypeExpr) -> Type {
         match &ty.kind {
+            TypeKind::Error => Type::Error,
             TypeKind::Int32 => Type::Int32,
             TypeKind::Int64 => Type::Int64,
             TypeKind::Float32 => Type::Float32,
@@ -1793,6 +1815,10 @@ fn not_constant(env: &mut TcEnv, e: &typed::Expr) -> Option<typed::Expr> {
 
 fn check_main(env: &mut TcEnv) -> Option<FnId> {
     let Some(&main) = env.functions.get("main") else {
+        // It may be there, but with its name or more left out.
+        if !env.syntax_errors.is_empty() {
+            return None;
+        }
         env.error(
             Diagnostic::error("E0207", "no `main` function")
                 .help("add `fn main() { }`, where the program starts"),
@@ -1839,7 +1865,9 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     let mut params = Vec::new();
     for (param, ty) in decl.params.iter().zip(&decl.sig.params) {
         let name = &param.name;
-        if let Some(first) = seen.insert(&name.kind, name.span.clone()) {
+        // An empty name is one that a syntax error left out.
+        let again = if name.kind.is_empty() { None } else { seen.insert(&name.kind, name.span.clone()) };
+        if let Some(first) = again {
             env.error(
                 Diagnostic::error("E0202", format!("`{}` is defined twice", name.kind))
                     .primary(name.span.clone(), "used again here")
@@ -1892,7 +1920,9 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
 fn check_body(env: &mut TcEnv, decl: &FnDecl) -> typed::Block {
     let ret = &env.ret.clone().unwrap_or(Type::Unit);
     let body = check_block(env, decl.body, Some(ret));
-    if body.value.is_none() && body.ty == Type::Unit && ret.is_value() {
+    // A syntax error may have left out the value, or a `return`.
+    let incomplete = env.at_syntax_error(&decl.body.span);
+    if body.value.is_none() && body.ty == Type::Unit && ret.is_value() && !incomplete {
         let mut error = Diagnostic::error(
             "E0211",
             format!("`{}` does not return a value", decl.name.kind),
@@ -2951,6 +2981,9 @@ fn push_unknown(env: &mut TcEnv, binding: &ast::Binding) {
 
 /// Γ ⊢ expr ⇐ expected
 fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr {
+    if let ExprKind::Error = expr.kind {
+        return error_expr(expr.span.clone());
+    }
     // A closure takes its parameters' types from the function type expected.
     if let ExprKind::Closure(params, body, is_move) = &expr.kind {
         let closure = check_closure(env, params, body, *is_move, Some(expected), expr.span.clone());
@@ -3132,6 +3165,9 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
 /// Γ ⊢ expr ⇒ type
 fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
     let span = expr.span.clone();
+    if let ExprKind::Error = expr.kind {
+        return error_expr(span);
+    }
     if let Some(value) = literal(expr) {
         return check_literal(env, value, &Type::Int64, span);
     }
@@ -4309,7 +4345,9 @@ fn check_match(
     let all_ok = checked.iter().all(|(_, ok)| *ok);
     let ast_arms = arms;
     let arms: Vec<typed::Arm> = checked.into_iter().map(|(arm, _)| arm).collect();
-    if all_ok && !scrutinee.is_unknown() {
+    // An error in the value's type was reported already. A syntax error may
+    // have left out an arm, or made one match anything.
+    if all_ok && !scrutinee.is_unknown() && !scrutinee.has_error() && !env.at_syntax_error(&span) {
         check_coverage(env, ast_arms, &arms, &scrutinee, &value.span);
     }
 
@@ -4338,7 +4376,7 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
     // Literals are fine against a value that already had an error.
     let unknown = ty.is_unknown();
     match &pattern.kind {
-        P::Wildcard => Some(typed::Pattern::Wildcard),
+        P::Wildcard | P::Error => Some(typed::Pattern::Wildcard),
         P::Path(ast::PathExpr::Single(name)) => {
             let id = env.push_name(&name.kind, ty.clone(), false, name.span.clone());
             Some(typed::Pattern::Bind(id))
@@ -4471,7 +4509,15 @@ fn check_variant_pattern(
             "Some" => Some((Type::option(Type::Error), 1)),
             "Ok" => Some((Type::result(Type::Error, Type::Error), 0)),
             "Err" => Some((Type::result(Type::Error, Type::Error), 1)),
-            _ => unreachable!("a lone name is a binding"),
+            // A lone name without parentheses is a binding, and never here.
+            other => {
+                env.error(
+                    Diagnostic::error("E0203", format!("unknown variant `{}`", other))
+                        .primary(name.span.clone(), "not `Some`, `Ok` or `Err`")
+                        .help(format!("write an enum's variant with its enum: `Enum::{}(...)`", other)),
+                );
+                None
+            }
         },
         Some(ast::PathExpr::Nested(base, variant)) => match &**base {
             ast::PathExpr::Single(enum_name) => resolve_variant(env, enum_name, variant),

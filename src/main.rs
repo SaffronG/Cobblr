@@ -11,6 +11,7 @@ pub mod lower;
 pub mod mono;
 pub mod moves;
 pub mod parser;
+pub mod project;
 pub mod tokens;
 pub mod type_checker;
 pub mod typed;

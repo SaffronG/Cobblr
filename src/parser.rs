@@ -28,10 +28,20 @@ pub fn parse(source: &str) -> Parse {
     }
     p.builder.finish_node();
 
+    // What follows a token that misleads the parser on its line was likely
+    // meant as part of it: a string, say. It is not worth checking.
+    let mut quiet = Vec::new();
+    for token in p.tokens.iter().filter(|t| t.misleads_parser()) {
+        let start = token.span.start;
+        let end = source[start..].find('\n').map_or(source.len(), |n| start + n);
+        quiet.push(start..end);
+    }
+
     let mut errors: Vec<Diagnostic> = p.errors;
     errors.extend(p.tokens.into_iter().filter_map(|t| t.error).map(Diagnostic::from));
-    errors.sort_by_key(|e| e.labels.iter().find(|l| l.primary).map_or(0, |l| l.span.start));
-    Parse { green: p.builder.finish(), errors }
+    errors.sort_by_key(|e| e.primary_span().map_or(0, |s| s.start));
+    quiet.extend(errors.iter().filter_map(Diagnostic::primary_span));
+    Parse { green: p.builder.finish(), errors, quiet, balanced: p.braces_balance }
 }
 
 struct Parser<'s> {
@@ -1710,12 +1720,12 @@ mod tests {
         files.iter().map(|f| fs::read_to_string(f).unwrap()).collect()
     }
 
-    /// The tree must hold exactly the source, and one without errors must
-    /// lower without a panic.
+    /// The tree must hold exactly the source, and must lower without a
+    /// panic, errors or not.
     fn check(source: &str) {
         let parse = parse(source);
         assert_eq!(parse.syntax().text().to_string(), source);
-        let _ = parse.into_ast(0);
+        let _ = parse.lower(0);
     }
 
     #[test]

@@ -1,0 +1,7 @@
+// A module's syntax errors are reported, and its declarations still checked
+// and used.
+mod damaged;
+
+fn main() {
+    let n: bool = damaged::count();
+}

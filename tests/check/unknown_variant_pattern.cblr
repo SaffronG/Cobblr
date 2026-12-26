@@ -1,0 +1,10 @@
+// A lone name with parentheses in a pattern must be `Some`, `Ok` or `Err`.
+// Any other once made the checker panic.
+enum Shape { Circle(f64), Dot }
+
+fn main() {
+    let n = match Shape::Dot {
+        Circle(_) => 1,
+        _ => 2,
+    };
+}

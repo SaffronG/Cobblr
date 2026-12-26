@@ -1,0 +1,9 @@
+// With a `{` that is never closed, the parser can only guess where blocks
+// end, so what is in which scope cannot be trusted: only the syntax error is
+// reported, not the wrong type below.
+fn main() {
+    let x: bool = 1;
+    if x {
+        let y = 2;
+
+fn other() {}

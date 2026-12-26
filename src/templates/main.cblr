@@ -1,0 +1,24 @@
+// The last expression of a function is its value.
+fn add(l: int, r: int) -> int {
+    l + r
+}
+
+fn main() {
+    println("1 + 2 = {}", add(1, 2));
+
+    // `|>` gives a value to a function, as its last argument.
+    let total = 1 |> add(2) |> add(3);
+    println("1 + 2 + 3 = {}", total);
+
+    // A closure whose body is an expression finishes with `end`.
+    let doubled = [1, 2, 3].map(|n| add(*n, *n) end);
+    println("doubled: {}", doubled);
+
+    // `++` joins strings, and `match` gives a value.
+    let size = match total {
+        0 => "nothing",
+        6 => "six",
+        _ => "something else",
+    };
+    println("{}", "the total is " ++ size);
+}

@@ -1,0 +1,13 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0203]: unknown variant `Circle`
+ --> unknown_variant_pattern.cblr:7:9
+  |
+7 |         Circle(_) => 1,
+  |         ^^^^^^ not `Some`, `Ok` or `Err`
+  |
+  = help: write an enum's variant with its enum: `Enum::Circle(...)`
+
+1 error in unknown_variant_pattern.cblr

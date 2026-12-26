@@ -3,14 +3,14 @@
 //!
 //! `parser` builds it for any text at all. Where there are syntax errors, parts
 //! are missing from their nodes or skipped tokens are in `Error` nodes, so code
-//! that reads a tree must expect both. `lower` turns a tree without errors into
-//! the AST that the type checker uses.
+//! that reads a tree must expect both. `lower` turns a tree into the AST that
+//! the type checker uses, with `Error` where parts are missing.
 //!
 //! The space and comments before a node are outside it, in its parent, so a
 //! node's range starts at its first token and ends at its last.
 
 use crate::ast;
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, Span};
 use crate::lower;
 use crate::tokens::SyntaxKind;
 use rowan::GreenNode;
@@ -38,6 +38,13 @@ pub struct Parse {
     pub green: GreenNode,
     /// In the order of the source, with spans from the file's start.
     pub errors: Vec<Diagnostic>,
+    /// Where type errors are not worth reporting, since they may only follow
+    /// from syntax errors: at each error, and on the rest of the line after a
+    /// token that misleads the parser.
+    pub quiet: Vec<Span>,
+    /// Whether every `{` has its `}`. If not, the parser guessed where blocks
+    /// end, and what is in which scope cannot be trusted.
+    pub balanced: bool,
 }
 
 impl Parse {
@@ -47,10 +54,30 @@ impl Parse {
 
     /// The AST, with spans starting at `base`, or the syntax errors.
     pub fn into_ast(self, base: usize) -> Result<ast::Program, Vec<Diagnostic>> {
-        if self.errors.is_empty() {
-            Ok(lower::program(&self.syntax(), base))
+        let lowered = self.lower(base);
+        if lowered.errors.is_empty() {
+            Ok(lowered.program)
         } else {
-            Err(self.errors.into_iter().map(|e| e.shifted(base)).collect())
+            Err(lowered.errors)
         }
     }
+
+    /// The AST, the syntax errors and the quiet spans, all with spans starting
+    /// at `base`. Where there are errors the AST has `Error` in place of what
+    /// is missing.
+    pub fn lower(self, base: usize) -> Lowered {
+        Lowered {
+            program: lower::program(&self.syntax(), base),
+            errors: self.errors.into_iter().map(|e| e.shifted(base)).collect(),
+            quiet: self.quiet.into_iter().map(|s| s.start + base..s.end + base).collect(),
+        }
+    }
+}
+
+/// A file's AST, and what is wrong with it.
+pub struct Lowered {
+    pub program: ast::Program,
+    pub errors: Vec<Diagnostic>,
+    /// As in `Parse`.
+    pub quiet: Vec<Span>,
 }

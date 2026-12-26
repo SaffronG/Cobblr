@@ -36,3 +36,5 @@ writing the code, before any commit had it.
 | 2026-12-17 20:22 | [Borrow errors called a borrowed item `value`](2026-12-17T2022-borrowed-item-named-value.md) | low |
 | 2026-12-17 21:04 | [Moving a variable declared inside a loop was reported as a second move](2026-12-17T2104-move-in-loop-body-rejected.md) | high |
 | 2026-12-18 02:37 | [clang 21 and older rejected every program](2026-12-18T0237-older-clang-rejected-every-program.md) | high |
+| 2026-12-22 16:45 | [A pattern such as `Circle(_)` made the checker panic](2026-12-22T1645-unknown-lone-variant-pattern-panicked.md) | high |
+| 2026-12-22 16:45 | [Checking a `match` crashed when its value's type held an error](2026-12-22T1645-coverage-crashed-on-error-inside-type.md) | high |

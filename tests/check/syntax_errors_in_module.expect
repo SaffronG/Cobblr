@@ -1,0 +1,23 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0101]: expected an expression, found `;`
+ --> damaged/mod.cblr:2:23
+  |
+2 |     let unused = (1 + ;
+  |                       ^ unexpected here
+
+error[E0214]: expected `i64`, found `BStr`
+ --> damaged/mod.cblr:6:25
+  |
+6 | pub fn wrong() -> int { "text" }
+  |                         ^^^^^^ this is `BStr`
+
+error[E0214]: expected `bool`, found `i64`
+ --> syntax_errors_in_module.cblr:6:19
+  |
+6 |     let n: bool = damaged::count();
+  |                   ^^^^^^^^^^^^^^^^ this is `i64`
+
+3 errors in syntax_errors_in_module.cblr

@@ -1,12 +1,13 @@
 [package]
 name = "cobblr"
-version = "1.0.1-unstable"
+version = "1.0.2-unstable"
 authors = ["K Chase Harmer"]
 edition = "2021"
 
 [dependencies]
 logos = "0.13"
 rowan = "0.17.0"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [lints.rust]
 unused_imports = "allow"

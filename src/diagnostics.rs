@@ -4,7 +4,9 @@
 
 use crate::tokens::{LexicalError, LexicalErrorKind};
 use std::fmt;
+use std::io::IsTerminal;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 /// Byte offsets into the source, as produced by the lexer.
 pub type Span = Range<usize>;
@@ -91,6 +93,11 @@ impl Diagnostic {
         self
     }
 
+    /// Where the error itself is, if it is anywhere.
+    pub fn primary_span(&self) -> Option<Span> {
+        self.labels.iter().find(|l| l.primary).map(|l| l.span.clone())
+    }
+
     /// The same, with every span moved `by` bytes on.
     pub fn shifted(mut self, by: usize) -> Self {
         for label in &mut self.labels {
@@ -99,14 +106,25 @@ impl Diagnostic {
         self
     }
 
+    /// Print it to stderr, in color if that is a terminal.
     pub fn emit(&self, sources: &SourceMap) {
-        eprint!("{}", self.render(sources));
+        eprint!("{}", self.draw(sources, Palette::for_stderr()));
     }
 
     /// Draw it against the files its spans are in. Labels in another file
     /// than the primary one get a heading of their own.
     pub fn render(&self, sources: &SourceMap) -> String {
-        let mut out = format!("{}[{}]: {}\n", self.severity, self.code, self.message);
+        self.draw(sources, Palette::PLAIN)
+    }
+
+    fn draw(&self, sources: &SourceMap, palette: Palette) -> String {
+        let severity = palette.severity(self.severity);
+        let mut out = format!(
+            "{}[{}]: {}\n",
+            palette.paint(severity, &self.severity.to_string()),
+            palette.paint(palette.code, self.code),
+            self.message
+        );
 
         // Each label, made relative to its file.
         let located: Vec<(Label, &SourceFile)> = self
@@ -160,9 +178,7 @@ impl Diagnostic {
                 out.push('\n');
                 previous = Some(line.number);
             }
-            let row = format!("{} | {}", blank, line.underline(label));
-            out += row.trim_end();
-            out.push('\n');
+            out += &format!("{} | {}\n", blank, line.underline(label, palette.label(label, severity)));
         }
 
         for (label, file) in &elsewhere {
@@ -172,9 +188,7 @@ impl Diagnostic {
             let row = format!("{:>gutter$} | {}", line.number, expand_tabs(line.text));
             out += row.trim_end();
             out.push('\n');
-            let row = format!("{} | {}", blank, line.underline(label));
-            out += row.trim_end();
-            out.push('\n');
+            out += &format!("{} | {}\n", blank, line.underline(label, palette.label(label, severity)));
         }
 
         if !labels.is_empty() && (!self.notes.is_empty() || self.help.is_some()) {
@@ -184,9 +198,109 @@ impl Diagnostic {
             out += &format!("{} = note: {}\n", blank, note);
         }
         if let Some(help) = &self.help {
-            out += &format!("{} = help: {}\n", blank, help);
+            out += &format!("{} = {}\n", blank, palette.paint(palette.help, &format!("help: {}", help)));
         }
         out
+    }
+}
+
+/// The word `error`, for a message of the driver's own, in red on a terminal.
+pub fn error_word() -> String {
+    let palette = Palette::for_stderr();
+    palette.paint(palette.error, "error")
+}
+
+/// The colors of a diagnostic's parts, as ANSI escape codes. Each is empty
+/// when not writing to a terminal.
+#[derive(Clone, Copy)]
+struct Palette {
+    error: &'static str,
+    warning: &'static str,
+    code: &'static str,
+    help: &'static str,
+    reset: &'static str,
+}
+
+impl Palette {
+    const PLAIN: Palette = Palette { error: "", warning: "", code: "", help: "", reset: "" };
+
+    const COLOR: Palette = Palette {
+        error: "\x1b[1;31m",          // bold red
+        warning: "\x1b[1;38;5;208m",  // bold orange, from the 256 colors
+        code: "\x1b[33m",             // yellow
+        help: "\x1b[94m",             // light blue
+        reset: "\x1b[0m",
+    };
+
+    /// In color if stderr is a terminal. `NO_COLOR` turns colors off and
+    /// `CLICOLOR_FORCE` on, as is usual: https://no-color.org.
+    fn for_stderr() -> Palette {
+        static COLORED: OnceLock<bool> = OnceLock::new();
+        let colored = *COLORED.get_or_init(|| {
+            let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
+            if set("NO_COLOR") {
+                return false;
+            }
+            (set("CLICOLOR_FORCE") || std::io::stderr().is_terminal()) && console::enable_colors()
+        });
+        if colored { Palette::COLOR } else { Palette::PLAIN }
+    }
+
+    fn severity(&self, severity: Severity) -> &'static str {
+        match severity {
+            Severity::Error => self.error,
+            Severity::Warning => self.warning,
+        }
+    }
+
+    /// A primary label has its diagnostic's color, and others none.
+    fn label(&self, label: &Label, severity: &'static str) -> (&'static str, &'static str) {
+        if label.primary { (severity, self.reset) } else { ("", "") }
+    }
+
+    fn paint(&self, color: &'static str, text: &str) -> String {
+        if color.is_empty() {
+            return text.to_string();
+        }
+        format!("{}{}{}", color, text, self.reset)
+    }
+}
+
+/// Windows' console shows escape codes as text unless told otherwise. Newer
+/// terminals are told already; telling them again does no harm.
+#[cfg(windows)]
+mod console {
+    use std::ffi::c_void;
+
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleMode(console: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(console: *mut c_void, mode: u32) -> i32;
+    }
+
+    /// Whether escape codes will show as colors.
+    pub fn enable_colors() -> bool {
+        // SAFETY: the handle comes from the system, and is checked before use;
+        // `mode` is a valid place for the mode to be written.
+        unsafe {
+            let console = GetStdHandle(STD_ERROR_HANDLE);
+            let mut mode = 0;
+            if console.is_null() || console as isize == -1 || GetConsoleMode(console, &mut mode) == 0 {
+                return false;
+            }
+            SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn enable_colors() -> bool {
+        true
     }
 }
 
@@ -275,14 +389,16 @@ impl<'a> SourceLine<'a> {
         self.before(offset).chars().count() + 1
     }
 
-    /// Carets under a label. A label spanning several lines is cut off at the
-    /// end of its first, and an empty one still gets a single caret.
-    fn underline(&self, label: &Label) -> String {
+    /// Carets under a label, and its message, between `color`'s escape
+    /// codes. A label spanning several lines is cut off at the end of its
+    /// first, and an empty one still gets a single caret.
+    fn underline(&self, label: &Label, (color, reset): (&str, &str)) -> String {
         let from = expand_tabs(self.before(label.span.start)).chars().count();
         let to = expand_tabs(self.before(label.span.end)).chars().count();
         let mark = if label.primary { "^" } else { "-" };
         let marks = mark.repeat(to.saturating_sub(from).max(1));
-        format!("{}{} {}", " ".repeat(from), marks, label.message)
+        let text = format!("{} {}", marks, label.message);
+        format!("{}{}{}{}", " ".repeat(from), color, text.trim_end(), reset)
     }
 }
 
@@ -347,5 +463,51 @@ pub fn quote(source: &str, span: Span) -> String {
     match text.split_once('\n') {
         Some((first, _)) => format!("`{}...`", first.trim_end()),
         None => format!("`{}`", text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(diagnostic: Diagnostic, palette: Palette) -> String {
+        let sources = SourceMap::single("a.cblr", "fn main() {\n    let x: bool = 1;\n}\n");
+        diagnostic.draw(&sources, palette)
+    }
+
+    fn mismatch() -> Diagnostic {
+        Diagnostic::error("E0214", "expected `bool`, found `i64`")
+            .primary(30..31, "this is `i64`")
+            .secondary(19..23, "expected because of this")
+            .help("write `true` or `false`")
+    }
+
+    #[test]
+    fn plain_has_no_escape_codes() {
+        let plain = sample(mismatch(), Palette::PLAIN);
+        assert!(!plain.contains('\x1b'));
+        assert_eq!(plain, mismatch().render(&SourceMap::single("a.cblr", "fn main() {\n    let x: bool = 1;\n}\n")));
+    }
+
+    #[test]
+    fn each_part_has_its_color() {
+        let colored = sample(mismatch(), Palette::COLOR);
+        let (red, yellow, blue, reset) = ("\x1b[1;31m", "\x1b[33m", "\x1b[94m", "\x1b[0m");
+        assert!(colored.starts_with(&format!("{red}error{reset}[{yellow}E0214{reset}]: expected")));
+        assert!(colored.contains(&format!("{red}^ this is `i64`{reset}\n")));
+        // A secondary label is not colored.
+        assert!(colored.contains("---- expected because of this\n"));
+        assert!(colored.contains(&format!("= {blue}help: write `true` or `false`{reset}\n")));
+        // Without the codes, it is the plain text.
+        let stripped = colored.replace(red, "").replace(yellow, "").replace(blue, "").replace(reset, "");
+        assert_eq!(stripped, sample(mismatch(), Palette::PLAIN));
+    }
+
+    #[test]
+    fn warnings_are_orange() {
+        let warning = Diagnostic::warning("W0001", "unused").primary(20..21, "never read");
+        let colored = sample(warning, Palette::COLOR);
+        assert!(colored.starts_with("\x1b[1;38;5;208mwarning\x1b[0m["));
+        assert!(colored.contains("\x1b[1;38;5;208m^ never read\x1b[0m"));
     }
 }

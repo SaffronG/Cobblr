@@ -311,6 +311,9 @@ pub enum ExprKind {
     Shl(Box<Expr>, Box<Expr>),
     Shr(Box<Expr>, Box<Expr>),
     Nor(Box<Expr>, Box<Expr>),
+    /// What a syntax error left out or made unreadable. It has every type,
+    /// so it causes no errors of its own.
+    Error,
 }
 
 impl Block {
@@ -383,6 +386,8 @@ pub enum PatternKind {
     // PartialOp(Box<Expr>, BinaryOp),
     Expr(Expr), // a closure the value is tested with
     None,
+    /// What a syntax error left out. It matches anything and binds nothing.
+    Error,
 }
 
 #[derive(Debug, Clone)]
@@ -402,6 +407,8 @@ pub enum TypeKind {
     Tuple(Vec<TypeExpr>), // an empty tuple is the unit type
     Slice(Box<TypeExpr>), // `[T]`, written behind a reference: `&[T]`
     Function(Vec<TypeExpr>, Option<Box<TypeExpr>>),
+    /// What a syntax error left out. It stands for any type.
+    Error,
 }
 
 impl TypeExpr {

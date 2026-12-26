@@ -1,0 +1,59 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0101]: expected an argument, found `fn`
+ --> syntax_error_followers.cblr:7:12
+  |
+7 |     add(1, fn)
+  |            ^^ unexpected here
+
+error[E0101]: expected an expression, found `;`
+  --> syntax_error_followers.cblr:12:18
+   |
+12 |     let x: int = ;
+   |                  ^ unexpected here
+
+error[E0101]: expected an expression, found `}`
+  --> syntax_error_followers.cblr:13:8
+   |
+13 |     x +
+   |        ^ expected an expression here
+
+error[E0101]: expected a pattern, found `=>`
+  --> syntax_error_followers.cblr:19:17
+   |
+19 |         1 => 10,
+   |                 ^ expected a pattern here
+
+error[E0001]: unexpected character `“` (U+201C)
+  --> syntax_error_followers.cblr:26:13
+   |
+26 |     let s = “hi there”;
+   |             ^ not valid here
+
+error[E0101]: expected `;`, found `there`
+  --> syntax_error_followers.cblr:26:17
+   |
+26 |     let s = “hi there”;
+   |                 ^^^^^ unexpected here
+
+error[E0001]: unexpected character `”` (U+201D)
+  --> syntax_error_followers.cblr:26:22
+   |
+26 |     let s = “hi there”;
+   |                      ^ not valid here
+
+error[E0105]: `fn` is not allowed inside a function
+  --> syntax_error_followers.cblr:31:5
+   |
+31 |     fn inner() -> int { 2 }
+   |     ^^ move this out of the function
+
+error[E0214]: expected `bool`, found `i64`
+  --> syntax_error_followers.cblr:36:23
+   |
+36 |     let wrong: bool = 1;
+   |                       ^ this is `i64`
+
+9 errors in syntax_error_followers.cblr
