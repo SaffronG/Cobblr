@@ -151,3 +151,30 @@ be called from another language.
 
 **To decide:** what to do with generic functions, which have no code until
 their types are known.
+
+## Update alert and `cobblr upgrade`
+
+Tell the user when a newer release is out, and install it when they ask.
+
+**Tutorial, with diagrams, the code and the CI step:**
+<https://claude.ai/artifact/WStmHuVg8bdH5fg8x2oe2B> (private to its owner unless
+shared)
+
+**It must**
+
+- Never make a command wait for the network: show what the last check found,
+  and renew it in the background once a day.
+- Print nothing when stderr is not a terminal, or when `CI` or
+  `COBBLR_NO_UPDATE_CHECK` is set. Describe the check and how to turn it off in
+  `README.md`.
+- Check a download against `SHA256SUMS` before replacing anything.
+- Leave copies installed by the `.deb` or by cargo alone, and print the command
+  that updates them.
+
+**Tests:** the order of versions, with `1.0.2-unstable` before `1.0.2`. In
+`release.yml`, on Linux and Windows, a build marked 0.9.0 that upgrades itself
+to the latest release. The code was tried on Linux only: replacing the running
+`cobblr.exe` on Windows has not been.
+
+**Timing:** 1.0.0 has no check, so its users must install the first release with
+this by hand. The sooner it is released, the fewer they are.
