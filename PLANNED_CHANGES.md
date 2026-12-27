@@ -31,26 +31,37 @@ add snapshots of the layout.
 - The style itself: line width, when lists go on several lines, trailing
   commas, and how many blank lines are kept.
 
-## Recursive types crash the compiler
+## Types that grow inside themselves use up all memory
 
-Printing a value of a type that contains itself overflows the stack, even
-when the type is allowed, as in `enum Tree { Node(Vec<Tree>), Leaf }`.
-Found by the fuzz test in `src/cli/driver.rs`.
+A generic type that contains itself with larger type arguments makes the
+compiler run out of memory, which can take the whole computer's with it:
 
-**Cause:** functions that look through a type's fields go on into the same
-type again. `contains_fn` (`src/analysis/type_checker.rs`) and `Types::may_borrow`
-(`src/analysis/typed.rs`) do, through the `Vec`. `Types::needs_drop` would for a type
-that contains itself directly, which is already an error (E0221) but is still
-checked on.
+```
+enum G<A> { Node(Vec<G<(A, A)>>), Leaf(A) }
+struct H<A> { a: A, h: H<(A, A)> }
+```
 
-**It must:** stop each such walk at a type it is already looking into. Check
-every one, not only those above: `src/analysis/moves.rs`, `src/llvm/layout.rs` and the
-printing of values in `src/llvm/codegen.rs` also look through fields.
+`H` does so once it is declared. `G` does when a value is printed, which
+`cobblr check` hits too, or only dropped, which `cobblr run` hits. Declaring
+`G` without using it works.
 
-**Tests:** a recursive enum and struct that are printed, compared, moved and
-dropped, in `tests/run`, and in `tests/check` a struct that contains itself
-directly, `struct S { s: S }`, which must report E0221 and nothing worse. Then
-run the fuzz test with `COBBLR_FUZZ_ROUNDS=300`, which hits this now.
+**Cause:** `G<int>` contains `G<(int, int)>`, which contains a larger one, and
+so on. `check_not_recursive` (`src/analysis/type_checker.rs`) and
+`Types::any_part` (`src/analysis/typed.rs`) stop at a type they have seen, but
+here each is new. Codegen likewise needs a drop function for each.
+
+**It must:** report an error at the declaration, before anything looks through
+the type's fields, and not look through them afterwards. Only arguments that
+grow are wrong: `G<B, A>` inside `G<A, B>` differs too, but ends, and works
+today. Growth through other types counts, as when `G<A>` contains `K<A>` and
+`K<A>` contains `G<(A, A)>`.
+
+A limit on depth, as `MAX_DEPTH` in `src/analysis/mono.rs`, is not enough:
+`(A, A)` doubles each time, so 32 levels are already 2^32 types.
+
+**Tests:** in `tests/check`, both types above, one that grows by `Vec<A>`, and
+two that grow through each other; in `tests/run`, `G<B, A>` inside `G<A, B>`.
+Limit memory while working on this, with `ulimit -v 1500000` for example.
 
 ## `None`, `Some`, `Ok` and `Err` cannot be variant names
 

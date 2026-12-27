@@ -38,3 +38,4 @@ writing the code, before any commit had it.
 | 2026-12-18 02:37 | [clang 21 and older rejected every program](2026-12-18T0237-older-clang-rejected-every-program.md) | high |
 | 2026-12-22 16:45 | [A pattern such as `Circle(_)` made the checker panic](2026-12-22T1645-unknown-lone-variant-pattern-panicked.md) | high |
 | 2026-12-22 16:45 | [Checking a `match` crashed when its value's type held an error](2026-12-22T1645-coverage-crashed-on-error-inside-type.md) | high |
+| 2026-12-26 18:26 | [Using a type that contains itself overflowed the stack](2026-12-26T1826-recursive-types-overflowed-the-stack.md) | high |

@@ -1,4 +1,4 @@
-//! Runs every program in Examples, so that they keep up with the language.
+//! Runs every program in examples, so that they keep up with the language.
 //! Needs clang.
 
 use std::fs;
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn examples() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("Examples")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples")
 }
 
 /// What an example prints to stdout and stderr.

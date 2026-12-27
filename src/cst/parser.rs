@@ -1695,7 +1695,7 @@ mod tests {
 
     fn sources() -> Vec<String> {
         let root = FilePath::new(env!("CARGO_MANIFEST_DIR"));
-        let mut folders = ["src", "tests", "Examples"].map(|f| root.join(f)).to_vec();
+        let mut folders = ["src", "tests", "examples"].map(|f| root.join(f)).to_vec();
         let mut files = Vec::new();
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).unwrap() {
