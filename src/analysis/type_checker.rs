@@ -7,12 +7,12 @@
 //! Error codes: E02xx for names and types, E0301 for features that parse but
 //! cannot be compiled yet.
 
+use crate::analysis::typed;
+use crate::analysis::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
+use crate::analysis::{borrows, mono, moves};
 use crate::ast;
 use crate::ast::{AssignOp, BindingKind, DeclKind, ExprKind, ParamMode, StmtKind, TypeKind};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::analysis::{borrows, mono, moves};
-use crate::analysis::typed;
-use crate::analysis::typed::{BinaryOp, CompareOp, FnId, LocalId, PrintPart, Type};
 use std::collections::{HashMap, HashSet};
 
 /// The prelude's functions are named this, then the method they provide.
@@ -28,7 +28,10 @@ const PRELUDE_TEXT: &str = "cobblr_str_";
 /// `syntax_errors` are where type errors may only follow from them, which are
 /// not reported. Nor are moves and borrows checked, which needs a program
 /// without errors. `syntax_errors` is empty only if there were none.
-pub fn type_check(root: &ast::Program, syntax_errors: &[Span]) -> Result<typed::Program, Vec<Diagnostic>> {
+pub fn type_check(
+    root: &ast::Program,
+    syntax_errors: &[Span],
+) -> Result<typed::Program, Vec<Diagnostic>> {
     let mut env = TcEnv {
         syntax_errors: syntax_errors.to_vec(),
         ..TcEnv::default()
@@ -36,7 +39,10 @@ pub fn type_check(root: &ast::Program, syntax_errors: &[Span]) -> Result<typed::
     let declared = env.declare(root);
     // Messages name the prelude's functions as the methods they provide.
     for (name, id) in &env.functions {
-        let shown = match (name.strip_prefix(PRELUDE_VEC), name.strip_prefix(PRELUDE_TEXT)) {
+        let shown = match (
+            name.strip_prefix(PRELUDE_VEC),
+            name.strip_prefix(PRELUDE_TEXT),
+        ) {
             (Some(method), _) => format!("Vec::{}", method),
             (_, Some(method)) => format!("String::{}", method),
             _ => continue,
@@ -313,13 +319,22 @@ impl TcEnv {
         let mut hidden = path.to_string();
         for part in path.split("::") {
             prefix = in_module(&prefix, part);
-            if matches!(self.visibility.get(&prefix), Some((owner, false)) if !within(&self.module, owner)) {
+            if matches!(self.visibility.get(&prefix), Some((owner, false)) if !within(&self.module, owner))
+            {
                 hidden = prefix.clone();
                 break;
             }
         }
-        let owner = self.visibility.get(&hidden).map(|(o, _)| o.clone()).unwrap_or_default();
-        let place = if owner.is_empty() { "the top level".to_string() } else { format!("module `{}`", owner) };
+        let owner = self
+            .visibility
+            .get(&hidden)
+            .map(|(o, _)| o.clone())
+            .unwrap_or_default();
+        let place = if owner.is_empty() {
+            "the top level".to_string()
+        } else {
+            format!("module `{}`", owner)
+        };
         self.error(
             Diagnostic::error("E0252", format!("`{}` is private", hidden))
                 .primary(span.clone(), "used outside its module")
@@ -332,15 +347,21 @@ impl TcEnv {
     /// The function a name or path stands for: `Some(None)` if it exists but
     /// could not be declared.
     fn function_named(&self, name: &str) -> Option<Option<FnId>> {
-        self.candidates(name).iter().find_map(|path| self.functions.get(path).copied())
+        self.candidates(name)
+            .iter()
+            .find_map(|path| self.functions.get(path).copied())
     }
 
     fn global_named(&self, name: &str) -> Option<usize> {
-        self.candidates(name).iter().find_map(|path| self.global_names.get(path).copied())
+        self.candidates(name)
+            .iter()
+            .find_map(|path| self.global_names.get(path).copied())
     }
 
     fn trait_named(&self, name: &str) -> Option<usize> {
-        self.candidates(name).iter().find_map(|path| self.trait_names.get(path).copied())
+        self.candidates(name)
+            .iter()
+            .find_map(|path| self.trait_names.get(path).copied())
     }
 
     /// Record the modules and `use` declarations in `decls`, in the module
@@ -355,7 +376,8 @@ impl TcEnv {
                 DeclKind::Module(name, body) => {
                     let path = in_module(module, &name.kind);
                     self.modules.insert(path.clone(), module.to_string());
-                    self.visibility.insert(path.clone(), (module.to_string(), public));
+                    self.visibility
+                        .insert(path.clone(), (module.to_string(), public));
                     self.flatten(body.as_deref().unwrap_or(&[]), &path, items);
                 }
                 DeclKind::Import(path, names) => {
@@ -368,7 +390,8 @@ impl TcEnv {
                         }
                         Some(names) => {
                             for name in names {
-                                imports.insert(name.kind.clone(), format!("{}::{}", path, name.kind));
+                                imports
+                                    .insert(name.kind.clone(), format!("{}::{}", path, name.kind));
                             }
                         }
                     }
@@ -422,7 +445,10 @@ impl TcEnv {
     /// Report an error, unless it is at a syntax error: the `Error` that took
     /// the place of what was missing may well be its cause.
     fn error(&mut self, diagnostic: Diagnostic) {
-        if !diagnostic.primary_span().is_some_and(|at| self.at_syntax_error(&at)) {
+        if !diagnostic
+            .primary_span()
+            .is_some_and(|at| self.at_syntax_error(&at))
+        {
             self.errors.push(diagnostic);
         }
     }
@@ -431,7 +457,9 @@ impl TcEnv {
     /// errors. An empty syntax error, such as a missing `,`, counts as the
     /// character after it, so it is not part of what comes before.
     fn at_syntax_error(&self, span: &Span) -> bool {
-        self.syntax_errors.iter().any(|e| e.start < span.end && span.start < e.end.max(e.start + 1))
+        self.syntax_errors
+            .iter()
+            .any(|e| e.start < span.end && span.start < e.end.max(e.start + 1))
     }
 
     /// `what` is a plural noun: "closures".
@@ -507,7 +535,11 @@ impl TcEnv {
     }
 
     /// The name of a function, unless it is taken; reports it if it is.
-    fn declare_name(&mut self, decl: &ast::Decl, seen: &mut HashMap<String, Span>) -> Option<String> {
+    fn declare_name(
+        &mut self,
+        decl: &ast::Decl,
+        seen: &mut HashMap<String, Span>,
+    ) -> Option<String> {
         let (DeclKind::Function(name, ..) | DeclKind::AsyncFunction(name, ..)) = &decl.kind else {
             return None;
         };
@@ -559,7 +591,11 @@ impl TcEnv {
 
     /// Declare a function, or a method of `self_type`, adding its signature.
     /// `None` if it cannot be compiled, which has been reported.
-    fn declare_fn<'a>(&mut self, decl: &'a ast::Decl, self_type: Option<&Type>) -> Option<FnDecl<'a>> {
+    fn declare_fn<'a>(
+        &mut self,
+        decl: &'a ast::Decl,
+        self_type: Option<&Type>,
+    ) -> Option<FnDecl<'a>> {
         let (name, generics, groups, ret, body, is_async) = match &decl.kind {
             DeclKind::Function(n, g, p, r, b) => (n, g, p, r, b, false),
             DeclKind::AsyncFunction(n, g, p, r, b) => (n, g, p, r, b, true),
@@ -630,8 +666,11 @@ impl TcEnv {
                 }
                 _ => {
                     self.error(
-                        Diagnostic::error("E0204", "`self` can only be the first parameter of a method")
-                            .primary(param.name.span.clone(), "not allowed here"),
+                        Diagnostic::error(
+                            "E0204",
+                            "`self` can only be the first parameter of a method",
+                        )
+                        .primary(param.name.span.clone(), "not allowed here"),
                     );
                     param_types.push(Type::Error);
                 }
@@ -689,8 +728,11 @@ impl TcEnv {
     ) -> Option<FnDecl<'a>> {
         if self.module != "std" && !self.module.starts_with("std::") {
             self.error(
-                Diagnostic::error("E0254", "only the standard library can declare `extern` functions")
-                    .primary(name.span.clone(), "not in `std`"),
+                Diagnostic::error(
+                    "E0254",
+                    "only the standard library can declare `extern` functions",
+                )
+                .primary(name.span.clone(), "not in `std`"),
             );
             return None;
         }
@@ -704,22 +746,40 @@ impl TcEnv {
             return None;
         }
         // Nothing reads it: an external function's body is not checked.
-        let body: &'a ast::Block = Box::leak(Box::new(ast::Block::new(ast::BlockKind::new(Vec::new(), None), name.span.clone())));
+        let body: &'a ast::Block = Box::leak(Box::new(ast::Block::new(
+            ast::BlockKind::new(Vec::new(), None),
+            name.span.clone(),
+        )));
         let mut decl = self.declare_fn_in_scope(name, params, ret, body, None, None);
         decl.external = true;
         let crosses = |ty: &Type| {
-            matches!(ty, Type::Int32 | Type::Int64 | Type::Float32 | Type::Float64 | Type::Char | Type::Ref(..))
+            matches!(
+                ty,
+                Type::Int32
+                    | Type::Int64
+                    | Type::Float32
+                    | Type::Float64
+                    | Type::Char
+                    | Type::Ref(..)
+            )
         };
         let sig = decl.sig.clone();
-        if let Some(bad) = sig.params.iter().chain([&sig.ret]).find(|t| !crosses(t) && **t != Type::Unit) {
+        if let Some(bad) = sig
+            .params
+            .iter()
+            .chain([&sig.ret])
+            .find(|t| !crosses(t) && **t != Type::Unit)
+        {
             self.error(
                 Diagnostic::error("E0254", format!("`{}` cannot be passed to or from C", bad))
                     .primary(name.span.clone(), "in this `extern` function")
                     .note("only numbers and references can"),
             );
         }
-        self.visibility.insert(path.clone(), (self.module.clone(), public));
-        self.functions.insert(path, Some(FnId(self.signatures.len() - 1)));
+        self.visibility
+            .insert(path.clone(), (self.module.clone(), public));
+        self.functions
+            .insert(path, Some(FnId(self.signatures.len() - 1)));
         Some(decl)
     }
 
@@ -766,12 +826,16 @@ impl TcEnv {
             let Some(name) = name else {
                 continue;
             };
-            self.visibility.insert(format!("{}::{}", ty, name), (self.module.clone(), public));
+            self.visibility
+                .insert(format!("{}::{}", ty, name), (self.module.clone(), public));
             let methods = self.methods.entry(key.clone()).or_default();
             methods.insert(name.clone(), None);
             if let Some(f) = self.declare_fn(decl, Some(&ty)) {
                 let id = FnId(self.signatures.len() - 1);
-                self.methods.entry(key.clone()).or_default().insert(name, Some(id));
+                self.methods
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(name, Some(id));
                 declared.push(f);
             }
         }
@@ -786,14 +850,19 @@ impl TcEnv {
     }
 
     fn type_path(&self, name: &str) -> Option<String> {
-        self.candidates(name).into_iter().find(|path| self.type_names.contains_key(path))
+        self.candidates(name)
+            .into_iter()
+            .find(|path| self.type_names.contains_key(path))
     }
 
     /// The struct or enum a name refers to, including `Self` in an `impl`.
     fn type_by_name(&self, name: &str) -> Option<Type> {
         match name {
             "Self" => self.self_type.clone(),
-            _ => self.candidates(name).iter().find_map(|path| self.type_names.get(path).cloned()),
+            _ => self
+                .candidates(name)
+                .iter()
+                .find_map(|path| self.type_names.get(path).cloned()),
         }
     }
 
@@ -820,14 +889,18 @@ impl TcEnv {
                     // Bounds belong where values are used: functions and impls.
                     if let Some(bounded) = generics.iter().find(|g| !g.bounds.is_empty()) {
                         self.error(
-                            Diagnostic::error("E0236", "a struct or enum cannot bound its type parameters")
-                                .primary(bounded.bounds[0].span.clone(), "remove this")
-                                .help("put the bound on the functions and `impl` blocks that need it"),
+                            Diagnostic::error(
+                                "E0236",
+                                "a struct or enum cannot bound its type parameters",
+                            )
+                            .primary(bounded.bounds[0].span.clone(), "remove this")
+                            .help("put the bound on the functions and `impl` blocks that need it"),
                         );
                     }
                     // Known, and shown, by its path within all the modules.
                     let path = self.qualify(&name.kind);
-                    self.visibility.insert(path.clone(), (item.module.clone(), item.public));
+                    self.visibility
+                        .insert(path.clone(), (item.module.clone(), item.public));
                     let ty = match &inner.kind {
                         DeclKind::Struct(..) => {
                             let named = named(self.types.structs.len(), &path);
@@ -857,8 +930,10 @@ impl TcEnv {
                 DeclKind::Trait(name, _) => {
                     if self.define_type_name(name) {
                         let path = self.qualify(&name.kind);
-                        self.visibility.insert(path.clone(), (item.module.clone(), item.public));
-                        self.trait_names.insert(path.clone(), self.types.traits.len());
+                        self.visibility
+                            .insert(path.clone(), (item.module.clone(), item.public));
+                        self.trait_names
+                            .insert(path.clone(), self.types.traits.len());
                         self.types.traits.push(typed::TraitDef {
                             name: path,
                             methods: Vec::new(),
@@ -918,9 +993,12 @@ impl TcEnv {
             let ty = Type::param(offset + i, &name.kind);
             if let Some(first) = seen.insert(&name.kind, name.span.clone()) {
                 self.error(
-                    Diagnostic::error("E0202", format!("type parameter `{}` is defined twice", name.kind))
-                        .primary(name.span.clone(), "defined again here")
-                        .secondary(first, "first defined here"),
+                    Diagnostic::error(
+                        "E0202",
+                        format!("type parameter `{}` is defined twice", name.kind),
+                    )
+                    .primary(name.span.clone(), "defined again here")
+                    .secondary(first, "first defined here"),
                 );
             }
             let bounds = self.resolve_bounds(&param.bounds);
@@ -997,15 +1075,19 @@ impl TcEnv {
                     });
                 } else {
                     self.error(
-                        Diagnostic::error("E0204", "`self` can only be the first parameter, without a type")
-                            .primary(param.name.span.clone(), "not allowed here"),
+                        Diagnostic::error(
+                            "E0204",
+                            "`self` can only be the first parameter, without a type",
+                        )
+                        .primary(param.name.span.clone(), "not allowed here"),
                     );
                     params.push(Type::Error);
                 }
             }
-            let ret = method.ret.as_ref().map_or(Type::Unit, |t| {
-                self.resolve_type(t)
-            });
+            let ret = method
+                .ret
+                .as_ref()
+                .map_or(Type::Unit, |t| self.resolve_type(t));
             self.types.traits[id].methods.push(typed::TraitMethodDef {
                 name: method.name.kind.clone(),
                 params,
@@ -1033,9 +1115,15 @@ impl TcEnv {
                 Some(id) => Some(id),
                 None if name == "Copy" || name == "PartialEq" => {
                     self.error(
-                        Diagnostic::error("E0236", format!("`{}` is derived, not implemented", name))
-                            .primary(trait_ty.span.clone(), "not a trait to implement")
-                            .help(format!("write `#derive({})` before the type's declaration", name)),
+                        Diagnostic::error(
+                            "E0236",
+                            format!("`{}` is derived, not implemented", name),
+                        )
+                        .primary(trait_ty.span.clone(), "not a trait to implement")
+                        .help(format!(
+                            "write `#derive({})` before the type's declaration",
+                            name
+                        )),
                     );
                     None
                 }
@@ -1061,11 +1149,19 @@ impl TcEnv {
             return;
         };
         let def = self.types.traits[trait_id].clone();
-        if self.types.impls.iter().any(|i| i.trait_id == trait_id && could_overlap(&i.target, &target_ty)) {
+        if self
+            .types
+            .impls
+            .iter()
+            .any(|i| i.trait_id == trait_id && could_overlap(&i.target, &target_ty))
+        {
             self.error(
-                Diagnostic::error("E0238", format!("`{}` is implemented twice for `{}`", def.name, target_ty))
-                    .primary(target.span.clone(), "already implemented for this type")
-                    .note("an earlier impl covers it, perhaps through a type parameter"),
+                Diagnostic::error(
+                    "E0238",
+                    format!("`{}` is implemented twice for `{}`", def.name, target_ty),
+                )
+                .primary(target.span.clone(), "already implemented for this type")
+                .note("an earlier impl covers it, perhaps through a type parameter"),
             );
             self.type_params = outer;
             return;
@@ -1091,11 +1187,18 @@ impl TcEnv {
                 _ => decl.span.clone(),
             };
             let Some(index) = def.methods.iter().position(|m| m.name == name) else {
-                let names: Vec<String> = def.methods.iter().map(|m| format!("`{}`", m.name)).collect();
+                let names: Vec<String> = def
+                    .methods
+                    .iter()
+                    .map(|m| format!("`{}`", m.name))
+                    .collect();
                 self.error(
-                    Diagnostic::error("E0237", format!("`{}` is not a method of `{}`", name, def.name))
-                        .primary(name_span, "not in the trait")
-                        .note(format!("its methods are {}", names.join(", "))),
+                    Diagnostic::error(
+                        "E0237",
+                        format!("`{}` is not a method of `{}`", name, def.name),
+                    )
+                    .primary(name_span, "not in the trait")
+                    .note(format!("its methods are {}", names.join(", "))),
                 );
                 ok = false;
                 continue;
@@ -1109,15 +1212,26 @@ impl TcEnv {
             let params: Vec<Type> = wanted.params.iter().map(|t| t.substitute(&this)).collect();
             let ret = wanted.ret.substitute(&this);
             let sig = &self.signatures[id.0];
-            if sig.params != params || sig.ret != ret || sig.generics.len() != self.type_params.len() {
+            if sig.params != params
+                || sig.ret != ret
+                || sig.generics.len() != self.type_params.len()
+            {
                 let shown: Vec<String> = wanted.params.iter().map(|t| t.to_string()).collect();
                 self.error(
                     Diagnostic::error(
                         "E0237",
-                        format!("`{}` does not match its declaration in `{}`", name, def.name),
+                        format!(
+                            "`{}` does not match its declaration in `{}`",
+                            name, def.name
+                        ),
                     )
                     .primary(name_span, "different parameters or return type")
-                    .note(format!("expected `fn({}) -> {}`, with `Self` as `{}`", shown.join(", "), wanted.ret, target_ty)),
+                    .note(format!(
+                        "expected `fn({}) -> {}`, with `Self` as `{}`",
+                        shown.join(", "),
+                        wanted.ret,
+                        target_ty
+                    )),
                 );
                 ok = false;
             }
@@ -1135,7 +1249,12 @@ impl TcEnv {
             self.error(
                 Diagnostic::error(
                     "E0237",
-                    format!("`impl {} for {}` is missing {}", def.name, target_ty, missing.join(", ")),
+                    format!(
+                        "`impl {} for {}` is missing {}",
+                        def.name,
+                        target_ty,
+                        missing.join(", ")
+                    ),
                 )
                 .primary(target.span.clone(), "not every method is here")
                 .help("add the missing methods, with the signatures the trait declares"),
@@ -1160,7 +1279,10 @@ impl TcEnv {
             return true;
         }
         if let Type::Param(param) = ty {
-            return self.type_params.get(param.id).is_some_and(|(_, _, b)| b.traits.contains(&trait_id));
+            return self
+                .type_params
+                .get(param.id)
+                .is_some_and(|(_, _, b)| b.traits.contains(&trait_id));
         }
         self.find_impl(trait_id, ty).is_some()
     }
@@ -1175,7 +1297,10 @@ impl TcEnv {
             if !imp.target.matches(ty, &mut solved) {
                 return None;
             }
-            let args: Vec<Type> = solved.into_iter().map(|t| t.unwrap_or(Type::Error)).collect();
+            let args: Vec<Type> = solved
+                .into_iter()
+                .map(|t| t.unwrap_or(Type::Error))
+                .collect();
             let holds = imp
                 .generics
                 .iter()
@@ -1206,8 +1331,9 @@ impl TcEnv {
     /// Whether the name is free; reports it if not.
     fn define_type_name(&mut self, name: &ast::Ident) -> bool {
         let builtin = ["Option", "Result", "String", "BStr"];
-        let mut error = Diagnostic::error("E0202", format!("type `{}` is defined twice", name.kind))
-            .primary(name.span.clone(), "defined again here");
+        let mut error =
+            Diagnostic::error("E0202", format!("type `{}` is defined twice", name.kind))
+                .primary(name.span.clone(), "defined again here");
         let path = self.qualify(&name.kind);
         if builtin.contains(&name.kind.as_str()) {
             error = error.note("it is a built-in type");
@@ -1226,9 +1352,12 @@ impl TcEnv {
         for member in members {
             if let Some(first) = seen.insert(&member.name.kind, member.name.span.clone()) {
                 self.error(
-                    Diagnostic::error("E0202", format!("field `{}` is defined twice", member.name.kind))
-                        .primary(member.name.span.clone(), "defined again here")
-                        .secondary(first, "first defined here"),
+                    Diagnostic::error(
+                        "E0202",
+                        format!("field `{}` is defined twice", member.name.kind),
+                    )
+                    .primary(member.name.span.clone(), "defined again here")
+                    .secondary(first, "first defined here"),
                 );
                 continue;
             }
@@ -1238,11 +1367,18 @@ impl TcEnv {
                 ty,
             });
             self.defaults[id].push(member.init.clone());
-            self.public_fields.entry(id).or_default().push(member.public);
+            self.public_fields
+                .entry(id)
+                .or_default()
+                .push(member.public);
         }
     }
 
-    fn declare_variants(&mut self, id: usize, variants: &[(ast::Ident, Option<Vec<ast::TypeExpr>>)]) {
+    fn declare_variants(
+        &mut self,
+        id: usize,
+        variants: &[(ast::Ident, Option<Vec<ast::TypeExpr>>)],
+    ) {
         let mut seen: HashMap<&str, Span> = HashMap::new();
         for (name, fields) in variants {
             if let Some(first) = seen.insert(&name.kind, name.span.clone()) {
@@ -1256,9 +1392,7 @@ impl TcEnv {
             let fields = fields
                 .iter()
                 .flatten()
-                .map(|t| {
-                    self.resolve_type(t)
-                })
+                .map(|t| self.resolve_type(t))
                 .collect();
             self.types.enums[id].variants.push(typed::VariantDef {
                 name: name.kind.clone(),
@@ -1291,7 +1425,13 @@ impl TcEnv {
         let (derives, fields) = match ty {
             Type::Struct(named, _) => {
                 let def = &self.types.structs[named.id];
-                (def.derives, def.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect::<Vec<_>>())
+                (
+                    def.derives,
+                    def.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect::<Vec<_>>(),
+                )
             }
             Type::Enum(named, _) => {
                 let def = &self.types.enums[named.id];
@@ -1305,7 +1445,11 @@ impl TcEnv {
             _ => return,
         };
         let checks = [
-            (derives.copy, "Copy", typed::Types::is_copy_where as fn(&typed::Types, &Type, &[typed::Bounds]) -> bool),
+            (
+                derives.copy,
+                "Copy",
+                typed::Types::is_copy_where as fn(&typed::Types, &Type, &[typed::Bounds]) -> bool,
+            ),
             (derives.eq, "PartialEq", typed::Types::is_eq_where),
             (derives.clone, "Clone", typed::Types::is_clone_where),
         ];
@@ -1315,17 +1459,30 @@ impl TcEnv {
             }
             // A generic type's derive holds when its type arguments meet it too,
             // so its parameters count as meeting it here.
-            let all = typed::Bounds { copy: true, eq: true, clone: true, traits: Vec::new() };
+            let all = typed::Bounds {
+                copy: true,
+                eq: true,
+                clone: true,
+                traits: Vec::new(),
+            };
             let params = match ty {
                 Type::Struct(_, args) | Type::Enum(_, args) => args.len(),
                 _ => 0,
             };
             let assume = vec![all; params];
-            if let Some((field, field_ty)) = fields.iter().find(|(_, t)| !has(&self.types, t, &assume)) {
+            if let Some((field, field_ty)) =
+                fields.iter().find(|(_, t)| !has(&self.types, t, &assume))
+            {
                 self.error(
-                    Diagnostic::error("E0225", format!("`{}` cannot derive `{}`", name.kind, trait_name))
-                        .primary(name.span.clone(), format!("`{}` holds a `{}`", field, field_ty))
-                        .note(format!("every field must be `{}` too", trait_name)),
+                    Diagnostic::error(
+                        "E0225",
+                        format!("`{}` cannot derive `{}`", name.kind, trait_name),
+                    )
+                    .primary(
+                        name.span.clone(),
+                        format!("`{}` holds a `{}`", field, field_ty),
+                    )
+                    .note(format!("every field must be `{}` too", trait_name)),
                 );
             }
         }
@@ -1370,13 +1527,23 @@ impl TcEnv {
             other => return other.clone(),
         };
         if args.len() != params.len() {
-            let wanted = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+            let wanted = params
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             let error = match params.len() {
                 0 => Diagnostic::error("E0203", format!("`{}` takes no type arguments", name))
                     .primary(span, "remove the `<...>`"),
-                n => Diagnostic::error("E0203", format!("`{}` takes {}", name, count(n, "type argument")))
-                    .primary(span, format!("{} given", args.len()))
-                    .help(format!("write `{}<{}>`, with types for {}", name, wanted, wanted)),
+                n => Diagnostic::error(
+                    "E0203",
+                    format!("`{}` takes {}", name, count(n, "type argument")),
+                )
+                .primary(span, format!("{} given", args.len()))
+                .help(format!(
+                    "write `{}<{}>`, with types for {}",
+                    name, wanted, wanted
+                )),
             };
             self.error(error);
             return Type::Error;
@@ -1384,14 +1551,20 @@ impl TcEnv {
         generic.substitute(&args)
     }
 
-
     fn param_type(&mut self, param: &ast::Param) -> Type {
         if param.mode != ParamMode::Value {
-            let amp = if param.mode == ParamMode::MutRef { "&mut " } else { "&" };
+            let amp = if param.mode == ParamMode::MutRef {
+                "&mut "
+            } else {
+                "&"
+            };
             self.error(
-                Diagnostic::error("E0204", format!("`{}{}` is only for `self`", amp, param.name.kind))
-                    .primary(param.name.span.clone(), "the reference goes in the type")
-                    .help(format!("write `{}: {}T`", param.name.kind, amp)),
+                Diagnostic::error(
+                    "E0204",
+                    format!("`{}{}` is only for `self`", amp, param.name.kind),
+                )
+                .primary(param.name.span.clone(), "the reference goes in the type")
+                .help(format!("write `{}: {}T`", param.name.kind, amp)),
             );
             return Type::Error;
         }
@@ -1423,21 +1596,24 @@ impl TcEnv {
             TypeKind::Tuple(items) => {
                 Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect())
             }
-            TypeKind::Custom(name) if name == "Self" => {
-                match self.self_type.clone() {
-                    Some(ty) => ty,
-                    None => {
-                        self.error(
-                            Diagnostic::error("E0203", "`Self` is only meaningful in an `impl`")
-                                .primary(ty.span.clone(), "not in an `impl`"),
-                        );
-                        Type::Error
-                    }
+            TypeKind::Custom(name) if name == "Self" => match self.self_type.clone() {
+                Some(ty) => ty,
+                None => {
+                    self.error(
+                        Diagnostic::error("E0203", "`Self` is only meaningful in an `impl`")
+                            .primary(ty.span.clone(), "not in an `impl`"),
+                    );
+                    Type::Error
                 }
-            }
+            },
             // A type parameter in scope hides a type of the same name.
             TypeKind::Custom(name) if self.type_params.iter().any(|(n, ..)| n == name) => {
-                let (_, param, _) = self.type_params.iter().rev().find(|(n, ..)| n == name).expect("found above");
+                let (_, param, _) = self
+                    .type_params
+                    .iter()
+                    .rev()
+                    .find(|(n, ..)| n == name)
+                    .expect("found above");
                 param.clone()
             }
             TypeKind::Custom(name) if self.type_path(name).is_some() => {
@@ -1464,7 +1640,11 @@ impl TcEnv {
                             format!("`{}` takes {}", name.kind, count(wanted, "type argument")),
                         )
                         .primary(ty.span.clone(), format!("{} given", args.len()))
-                        .help(if wanted == 1 { "write `Option<int>`, for example" } else { "write `Result<int, bool>`, for example" }),
+                        .help(if wanted == 1 {
+                            "write `Option<int>`, for example"
+                        } else {
+                            "write `Result<int, bool>`, for example"
+                        }),
                     );
                     return Type::Error;
                 }
@@ -1487,7 +1667,11 @@ impl TcEnv {
                 self.error(
                     Diagnostic::error("E0203", format!("`{}` needs type arguments", name))
                         .primary(ty.span.clone(), "missing `<...>`")
-                        .help(if name == "Option" { "write `Option<int>`, for example" } else { "write `Result<int, bool>`, for example" }),
+                        .help(if name == "Option" {
+                            "write `Option<int>`, for example"
+                        } else {
+                            "write `Result<int, bool>`, for example"
+                        }),
                 );
                 Type::Error
             }
@@ -1510,15 +1694,24 @@ impl TcEnv {
                 let args: Vec<Type> = args.iter().map(|t| self.resolve_type(t)).collect();
                 self.instantiate_type(generic, args, &name.kind, ty.span.clone())
             }
-            TypeKind::Generic(name, args) if (name.kind == "Future" || name.kind == "JoinHandle") && args.len() == 1 => {
+            TypeKind::Generic(name, args)
+                if (name.kind == "Future" || name.kind == "JoinHandle") && args.len() == 1 =>
+            {
                 let inner = Box::new(self.resolve_type(&args[0]));
-                if name.kind == "Future" { Type::Future(inner) } else { Type::Task(inner) }
+                if name.kind == "Future" {
+                    Type::Future(inner)
+                } else {
+                    Type::Task(inner)
+                }
             }
             TypeKind::Generic(name, args) if name.kind == "Vec" => {
                 if args.len() != 1 {
                     self.error(
-                        Diagnostic::error("E0203", format!("`Vec` takes 1 type argument, but {} given", args.len()))
-                            .primary(ty.span.clone(), "write `Vec<int>`, for example"),
+                        Diagnostic::error(
+                            "E0203",
+                            format!("`Vec` takes 1 type argument, but {} given", args.len()),
+                        )
+                        .primary(ty.span.clone(), "write `Vec<int>`, for example"),
                     );
                     return Type::Error;
                 }
@@ -1526,7 +1719,8 @@ impl TcEnv {
                 Type::Vec(Box::new(item))
             }
             TypeKind::Generic(name, _) => {
-                let known = ["int", "i32", "i64", "f32", "f64", "bool", "char"].contains(&name.kind.as_str());
+                let known = ["int", "i32", "i64", "f32", "f64", "bool", "char"]
+                    .contains(&name.kind.as_str());
                 let error = if known {
                     Diagnostic::error("E0203", format!("`{}` takes no type arguments", name.kind))
                         .primary(ty.span.clone(), "remove the `<...>`")
@@ -1646,10 +1840,14 @@ fn fold_const(env: &mut TcEnv, e: &typed::Expr) -> Option<typed::Expr> {
         K::Error => None,
         K::Global(id) => {
             let value = env.globals[*id].as_ref()?.value.clone();
-            Some(typed::Expr { span: e.span.clone(), ..value })
+            Some(typed::Expr {
+                span: e.span.clone(),
+                ..value
+            })
         }
         K::Tuple(items) | K::Struct(items) | K::Variant(_, items) => {
-            let folded: Option<Vec<typed::Expr>> = items.iter().map(|i| fold_const(env, i)).collect();
+            let folded: Option<Vec<typed::Expr>> =
+                items.iter().map(|i| fold_const(env, i)).collect();
             let folded = folded?;
             match &e.kind {
                 K::Tuple(_) => with(K::Tuple(folded)),
@@ -1669,10 +1867,15 @@ fn fold_const(env: &mut TcEnv, e: &typed::Expr) -> Option<typed::Expr> {
             _ => not_constant(env, e),
         },
         K::And(l, r) | K::Or(l, r) => {
-            let (K::Bool(a), K::Bool(b)) = (fold_const(env, l)?.kind, fold_const(env, r)?.kind) else {
+            let (K::Bool(a), K::Bool(b)) = (fold_const(env, l)?.kind, fold_const(env, r)?.kind)
+            else {
                 return not_constant(env, e);
             };
-            with(K::Bool(if matches!(e.kind, K::And(..)) { a && b } else { a || b }))
+            with(K::Bool(if matches!(e.kind, K::And(..)) {
+                a && b
+            } else {
+                a || b
+            }))
         }
         K::Binary(op, l, r) => {
             let (a, b) = (fold_const(env, l)?.kind, fold_const(env, r)?.kind);
@@ -1762,11 +1965,19 @@ fn fit_int(env: &mut TcEnv, e: &typed::Expr, value: Option<i64>) -> Option<typed
     })
 }
 
-fn fold_int_op(env: &mut TcEnv, e: &typed::Expr, op: BinaryOp, a: i64, b: i64) -> Option<typed::Expr> {
+fn fold_int_op(
+    env: &mut TcEnv,
+    e: &typed::Expr,
+    op: BinaryOp,
+    a: i64,
+    b: i64,
+) -> Option<typed::Expr> {
     let bits = if e.ty == Type::Int32 { 32 } else { 64 };
     let problem = match op {
         BinaryOp::Div | BinaryOp::Mod if b == 0 => Some("division by zero"),
-        BinaryOp::Shl | BinaryOp::Shr if !(0..bits).contains(&b) => Some("shift amount out of range"),
+        BinaryOp::Shl | BinaryOp::Shr if !(0..bits).contains(&b) => {
+            Some("shift amount out of range")
+        }
         _ => None,
     };
     if let Some(problem) = problem {
@@ -1856,7 +2067,11 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     for (param, ty) in decl.params.iter().zip(&decl.sig.params) {
         let name = &param.name;
         // An empty name is one that a syntax error left out.
-        let again = if name.kind.is_empty() { None } else { seen.insert(&name.kind, name.span.clone()) };
+        let again = if name.kind.is_empty() {
+            None
+        } else {
+            seen.insert(&name.kind, name.span.clone())
+        };
         if let Some(first) = again {
             env.error(
                 Diagnostic::error("E0202", format!("`{}` is defined twice", name.kind))
@@ -1876,7 +2091,14 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
         },
         // The closure taking the second group, which owns the first.
         Some(second) => {
-            let closure = check_closure(env, second, decl.body, true, Some(&decl.sig.ret), decl.body.span.clone());
+            let closure = check_closure(
+                env,
+                second,
+                decl.body,
+                true,
+                Some(&decl.sig.ret),
+                decl.body.span.clone(),
+            );
             typed::Block {
                 stmts: Vec::new(),
                 ty: closure.ty.clone(),
@@ -1889,9 +2111,12 @@ fn check_fn(env: &mut TcEnv, decl: &FnDecl) -> typed::Function {
     let self_by_ref = matches!(decl.sig.receiver, Some(ParamMode::Ref | ParamMode::MutRef));
     // A future keeps everything its `async fn` was given, `self` or not.
     let ret_borrows = if decl.is_async {
-        (0..decl.sig.params.len()).filter(|&i| env.types.may_borrow(&decl.sig.params[i], true)).collect()
+        (0..decl.sig.params.len())
+            .filter(|&i| env.types.may_borrow(&decl.sig.params[i], true))
+            .collect()
     } else {
-        env.types.returned_borrows(&decl.sig.params, &decl.sig.ret, self_by_ref)
+        env.types
+            .returned_borrows(&decl.sig.params, &decl.sig.ret, self_by_ref)
     };
     env.in_async = false;
     typed::Function {
@@ -1987,7 +2212,9 @@ fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt) -> (Option<typed::Stmt>, bool) 
             let diverges = e.ty == Type::Never;
             (Some(typed::Stmt::Expr(e)), diverges)
         }
-        StmtKind::Assign { target, op, value } => (check_assign(env, target, *op, value, span), false),
+        StmtKind::Assign { target, op, value } => {
+            (check_assign(env, target, *op, value, span), false)
+        }
         StmtKind::Return(value) if env.ret.is_none() && env.closure_returns.is_some() => {
             let value = value.as_ref().map(|e| infer_expr(env, e));
             let ty = value.as_ref().map_or(Type::Unit, |v| v.ty.clone());
@@ -2040,7 +2267,9 @@ fn check_stmt(env: &mut TcEnv, stmt: &ast::Stmt) -> (Option<typed::Stmt>, bool) 
         // A `match` used as a statement, so its arms have no value.
         StmtKind::Match(e) => {
             let e = match &e.kind {
-                ExprKind::Match { value, arms } => check_match(env, value, arms, Some(&Type::Unit), span),
+                ExprKind::Match { value, arms } => {
+                    check_match(env, value, arms, Some(&Type::Unit), span)
+                }
                 _ => infer_expr(env, e),
             };
             let diverges = e.ty == Type::Never;
@@ -2117,7 +2346,14 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
             found
         });
         let ty = join(&start.ty, &end.ty);
-        return Some((ForSource::Range { start, end, inclusive }, ty));
+        return Some((
+            ForSource::Range {
+                start,
+                end,
+                inclusive,
+            },
+            ty,
+        ));
     }
     // `s.chars()` and `s.bytes()` only look at the text.
     if let ExprKind::Call(callee, args) = &iter.kind {
@@ -2134,8 +2370,11 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
                 }
                 if !value.ty.is_text() {
                     env.error(
-                        Diagnostic::error("E0222", format!("`{}` has no method `{}`", value.ty, method.kind))
-                            .primary(method.span.clone(), "only text has it"),
+                        Diagnostic::error(
+                            "E0222",
+                            format!("`{}` has no method `{}`", value.ty, method.kind),
+                        )
+                        .primary(method.span.clone(), "only text has it"),
                     );
                     return None;
                 }
@@ -2156,7 +2395,10 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
             Some((ForSource::SliceItems(value), Type::Ref(item, mutable)))
         }
         Type::Ref(inner, mutable) => match *inner {
-            Type::Vec(item) => Some((ForSource::ItemRefs(value, mutable), Type::Ref(item, mutable))),
+            Type::Vec(item) => Some((
+                ForSource::ItemRefs(value, mutable),
+                Type::Ref(item, mutable),
+            )),
             ty => {
                 cannot_loop(env, &ty, iter.span.clone());
                 None
@@ -2173,7 +2415,9 @@ fn for_source(env: &mut TcEnv, iter: &ast::Expr) -> Option<(typed::ForSource, Ty
 fn cannot_loop(env: &mut TcEnv, ty: &Type, span: Span) {
     let mut error = Diagnostic::error("E0212", format!("cannot loop over `{}`", ty))
         .primary(span, format!("this is `{}`", ty))
-        .note("a `for` loop goes through a range, a `Vec`, a slice, or text's `chars()` or `bytes()`");
+        .note(
+            "a `for` loop goes through a range, a `Vec`, a slice, or text's `chars()` or `bytes()`",
+        );
     if ty.is_text() {
         error = error.help("write `for c in s.chars()`");
     }
@@ -2211,7 +2455,10 @@ fn check_assign(
     let current = infer_operand(env, target, &format!("{}=", op));
     let value = check_operand(env, value, &current.ty, &format!("{}=", op));
     let ty = join(&current.ty, &value.ty);
-    Some(typed::Stmt::Assign(target_expr, binary(op, current, value, ty, span)))
+    Some(typed::Stmt::Assign(
+        target_expr,
+        binary(op, current, value, ty, span),
+    ))
 }
 
 /// A place that can be assigned to or borrowed: a variable, a field of one
@@ -2234,9 +2481,7 @@ fn is_place(expr: &ast::Expr) -> bool {
         ExprKind::Identifier(_) | ExprKind::Deref(_) => true,
         ExprKind::DotAccess(base, _) | ExprKind::TupleIndex(base, _) => is_place(base),
         // A slice, `s[a..b]`, is a new `BStr` rather than a place.
-        ExprKind::Index(base, index) => {
-            range_parts(index).is_none() && is_place(base)
-        }
+        ExprKind::Index(base, index) => range_parts(index).is_none() && is_place(base),
         _ => false,
     }
 }
@@ -2327,14 +2572,22 @@ fn check_place(env: &mut TcEnv, target: &ast::Expr) -> Option<Place> {
         }
         ExprKind::Index(base, index) => check_index_place(env, base, index, span),
         _ => {
-            env.unsupported("assignments to anything but a variable, field, item or `*reference`", span);
+            env.unsupported(
+                "assignments to anything but a variable, field, item or `*reference`",
+                span,
+            );
             None
         }
     }
 }
 
 /// `v[i]` where `v` is a place, following references to the `Vec`.
-fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span: Span) -> Option<Place> {
+fn check_index_place(
+    env: &mut TcEnv,
+    base: &ast::Expr,
+    index: &ast::Expr,
+    span: Span,
+) -> Option<Place> {
     let mut place = check_place(env, base)?;
     while let Type::Ref(pointee, mutable) = place.ty.clone() {
         place.expr = deref(place.expr, (*pointee).clone());
@@ -2372,34 +2625,60 @@ fn check_index_place(env: &mut TcEnv, base: &ast::Expr, index: &ast::Expr, span:
 /// Report a place that cannot be changed: a variable without `mut`, or one
 /// reached through a `&` reference. `action` is "assign to" or "borrow".
 fn require_writable(env: &mut TcEnv, place: &Place, target: &ast::Expr, action: &str) {
-    if let Some(name) = place.global.as_ref().filter(|n| env.global_named(n).is_none()) {
-        let what = if action == "borrow" { "borrow the function `{}` as mutable" } else { "assign to the function `{}`" };
+    if let Some(name) = place
+        .global
+        .as_ref()
+        .filter(|n| env.global_named(n).is_none())
+    {
+        let what = if action == "borrow" {
+            "borrow the function `{}` as mutable"
+        } else {
+            "assign to the function `{}`"
+        };
         env.error(
             Diagnostic::error("E0216", format!("cannot {}", what.replace("{}", name)))
                 .primary(target.span.clone(), "functions cannot change")
-                .help(format!("store it in a variable that can, as in `let mut f = {};`", name)),
+                .help(format!(
+                    "store it in a variable that can, as in `let mut f = {};`",
+                    name
+                )),
         );
         return;
     }
     if let Some(name) = &place.global {
-        let what = if action == "borrow" { "borrow the global `{}` as mutable" } else { "assign to the global `{}`" };
+        let what = if action == "borrow" {
+            "borrow the global `{}` as mutable"
+        } else {
+            "assign to the global `{}`"
+        };
         env.error(
             Diagnostic::error("E0216", format!("cannot {}", what.replace("{}", name)))
                 .primary(target.span.clone(), "globals cannot change")
-                .help(format!("make a local copy with `let mut {} = {};`", name.to_lowercase(), name)),
+                .help(format!(
+                    "make a local copy with `let mut {} = {};`",
+                    name.to_lowercase(),
+                    name
+                )),
         );
         return;
     }
     match (&place.through, &place.root) {
         (Some((true, _)), _) => {}
         (Some((false, reference)), _) => env.error(
-            Diagnostic::error("E0216", format!("cannot {} what a `&` reference points to", action))
-                .primary(target.span.clone(), "only readable")
-                .secondary(reference.clone(), "this is a `&` reference")
-                .help("make it a `&mut` reference"),
+            Diagnostic::error(
+                "E0216",
+                format!("cannot {} what a `&` reference points to", action),
+            )
+            .primary(target.span.clone(), "only readable")
+            .secondary(reference.clone(), "this is a `&` reference")
+            .help("make it a `&mut` reference"),
         ),
         (None, Some((name, local))) if !local.mutable && local.ty != Type::Error => {
-            let what = if action == "borrow" { "borrow `{}` as mutable" } else { "assign to `{}`" };
+            let what = if action == "borrow" {
+                "borrow `{}` as mutable"
+            } else {
+                "assign to `{}`"
+            };
             env.error(
                 Diagnostic::error("E0216", format!("cannot {}", what.replace("{}", name)))
                     .primary(target.span.clone(), "is not mutable")
@@ -2434,7 +2713,13 @@ fn deref_all(mut expr: typed::Expr) -> typed::Expr {
 
 /// `&e` or `&mut e`. A place is borrowed where it is; anything else is put
 /// in a temporary first.
-fn check_borrow(env: &mut TcEnv, inner: &ast::Expr, mutable: bool, expected: Option<&Type>, span: Span) -> typed::Expr {
+fn check_borrow(
+    env: &mut TcEnv,
+    inner: &ast::Expr,
+    mutable: bool,
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
     // `&v[a..b]` is the slice itself, as `v[a..b]` is; `&mut v[a..b]` lets
     // its items change.
     if let ExprKind::Index(base, index) = &inner.kind {
@@ -2499,7 +2784,10 @@ fn check_view(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
         deref_all(infer_expr(env, inner))
     };
     match value.ty {
-        Type::String => typed::Expr { span, ..view(value) },
+        Type::String => typed::Expr {
+            span,
+            ..view(value)
+        },
         Type::BStr => value,
         ref ty if ty.is_unknown() => base_or_error(value, span),
         ref ty => {
@@ -2530,8 +2818,14 @@ fn check_slice_view(
         if range_parts(index).is_some() {
             let value = check_borrow(env, inner, borrowed_mut, None, span.clone());
             return match &value.ty {
-                Type::Slice(found, mutable) if compatible(found, item) && (*mutable || !wanted_mut) => {
-                    if *mutable == wanted_mut { value } else { reslice(value, false) }
+                Type::Slice(found, mutable)
+                    if compatible(found, item) && (*mutable || !wanted_mut) =>
+                {
+                    if *mutable == wanted_mut {
+                        value
+                    } else {
+                        reslice(value, false)
+                    }
                 }
                 ty if ty.is_unknown() => value,
                 ty => {
@@ -2563,7 +2857,10 @@ fn check_slice_view(
             env.error(mismatch(&wanted, &shown(&value.ty), span.clone()));
             error_expr(span)
         }
-        Type::Vec(found) if compatible(found, item) => typed::Expr { span, ..slice_of(value, wanted_mut) },
+        Type::Vec(found) if compatible(found, item) => typed::Expr {
+            span,
+            ..slice_of(value, wanted_mut)
+        },
         Type::Slice(found, mutable) if compatible(found, item) => {
             if wanted_mut && !mutable {
                 env.error(mismatch(&wanted, &value.ty, span.clone()));
@@ -2639,7 +2936,12 @@ fn infer_concat(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
 /// `[a, b, c]`: a new `Vec`. Without an expected item type, the first item
 /// that is not only literals tells it, so `[1, x]` with an `i32` x is all
 /// `i32`. An empty one needs a type from around it, like `None`.
-fn vec_literal(env: &mut TcEnv, items: &[ast::Expr], expected: Option<&Type>, span: Span) -> typed::Expr {
+fn vec_literal(
+    env: &mut TcEnv,
+    items: &[ast::Expr],
+    expected: Option<&Type>,
+    span: Span,
+) -> typed::Expr {
     let mut values: Vec<Option<typed::Expr>> = vec![None; items.len()];
     let item_ty = match expected {
         Some(ty) => ty.clone(),
@@ -2679,7 +2981,9 @@ fn range_parts(index: &ast::Expr) -> Option<(Option<&ast::Expr>, Option<&ast::Ex
     match &index.kind {
         ExprKind::Range(start, end) => Some((Some(start), Some(end), false)),
         ExprKind::RangeInclusive(start, end) => Some((Some(start), Some(end), true)),
-        ExprKind::OpenRange(start, end, inclusive) => Some((start.as_deref(), end.as_deref(), *inclusive)),
+        ExprKind::OpenRange(start, end, inclusive) => {
+            Some((start.as_deref(), end.as_deref(), *inclusive))
+        }
         _ => None,
     }
 }
@@ -2768,7 +3072,12 @@ fn infer_slice(
     };
     let end = end.map(|end| Box::new(check_expr(env, end, &Type::Int64)));
     let slice = |ty| typed::Expr {
-        kind: typed::ExprKind::Slice(Box::new(text.clone()), Box::new(start.clone()), end.clone(), inclusive),
+        kind: typed::ExprKind::Slice(
+            Box::new(text.clone()),
+            Box::new(start.clone()),
+            end.clone(),
+            inclusive,
+        ),
         ty,
         span: span.clone(),
     };
@@ -2909,7 +3218,12 @@ fn check_let(env: &mut TcEnv, decl: &ast::Decl) -> (Option<typed::Stmt>, bool) {
 }
 
 /// The pattern of `let (a, (b, _)) = ...`, which declares its names.
-fn bind_pattern(env: &mut TcEnv, binding: &ast::Binding, ty: &Type, mutable: bool) -> typed::Pattern {
+fn bind_pattern(
+    env: &mut TcEnv,
+    binding: &ast::Binding,
+    ty: &Type,
+    mutable: bool,
+) -> typed::Pattern {
     match &binding.kind {
         BindingKind::Name(name) | BindingKind::MutName(name) => {
             let mutable = mutable || matches!(binding.kind, BindingKind::MutName(_));
@@ -2933,7 +3247,11 @@ fn bind_pattern(env: &mut TcEnv, binding: &ast::Binding, ty: &Type, mutable: boo
                     env.error(
                         Diagnostic::error(
                             "E0214",
-                            format!("expected a tuple of {}, found `{}`", count(items.len(), "item"), ty),
+                            format!(
+                                "expected a tuple of {}, found `{}`",
+                                count(items.len(), "item"),
+                                ty
+                            ),
                         )
                         .primary(binding.span.clone(), "this pattern")
                         .note(format!("the value is `{}`", ty)),
@@ -2972,7 +3290,14 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
     }
     // A closure takes its parameters' types from the function type expected.
     if let ExprKind::Closure(params, body, is_move) = &expr.kind {
-        let closure = check_closure(env, params, body, *is_move, Some(expected), expr.span.clone());
+        let closure = check_closure(
+            env,
+            params,
+            body,
+            *is_move,
+            Some(expected),
+            expr.span.clone(),
+        );
         if !compatible(&closure.ty, expected) {
             env.error(mismatch(expected, &closure.ty, expr.span.clone()));
             return error_expr(expr.span.clone());
@@ -2988,10 +3313,20 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
     // `None`, `Ok(..)` and `Err(..)` need the expected type for the rest of
     // theirs; `Some(1)` uses it for the literal.
     if let ExprKind::Variant(name, payload) = &expr.kind {
-        let wanted = if name == "Some" || name == "None" { typed::OPTION } else { typed::RESULT };
+        let wanted = if name == "Some" || name == "None" {
+            typed::OPTION
+        } else {
+            typed::RESULT
+        };
         match expected {
             Type::Enum(named, _) if named.id == wanted => {
-                return builtin_variant(env, name, payload.as_deref(), Some(expected), expr.span.clone());
+                return builtin_variant(
+                    env,
+                    name,
+                    payload.as_deref(),
+                    Some(expected),
+                    expr.span.clone(),
+                );
             }
             // The expected type is already an error: say nothing more.
             Type::Error => {
@@ -3003,10 +3338,17 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
             ty if ty.is_unknown() => {}
             _ if name == "Some" => {}
             _ => {
-                let found = if wanted == typed::OPTION { "Option<_>" } else { "Result<_, _>" };
+                let found = if wanted == typed::OPTION {
+                    "Option<_>"
+                } else {
+                    "Result<_, _>"
+                };
                 env.error(
-                    Diagnostic::error("E0214", format!("expected `{}`, found `{}`", expected, found))
-                        .primary(expr.span.clone(), format!("this is `{}`", found)),
+                    Diagnostic::error(
+                        "E0214",
+                        format!("expected `{}`, found `{}`", expected, found),
+                    )
+                    .primary(expr.span.clone(), format!("this is `{}`", found)),
                 );
                 if let Some(payload) = payload {
                     infer_expr(env, payload);
@@ -3020,14 +3362,25 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         return check_view(env, inner, expr.span.clone());
     }
     // `&v` where a slice is wanted is a slice of all of the `Vec`.
-    if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Slice(item, wanted_mut)) =
-        (&expr.kind, expected)
+    if let (
+        ExprKind::Reference(inner) | ExprKind::MutReference(inner),
+        Type::Slice(item, wanted_mut),
+    ) = (&expr.kind, expected)
     {
         let borrowed_mut = matches!(expr.kind, ExprKind::MutReference(_));
-        return check_slice_view(env, inner, item, borrowed_mut, *wanted_mut, expr.span.clone());
+        return check_slice_view(
+            env,
+            inner,
+            item,
+            borrowed_mut,
+            *wanted_mut,
+            expr.span.clone(),
+        );
     }
     // `let r: &i32 = &5;` makes the 5 an i32.
-    if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Ref(pointee, _)) = (&expr.kind, expected) {
+    if let (ExprKind::Reference(inner) | ExprKind::MutReference(inner), Type::Ref(pointee, _)) =
+        (&expr.kind, expected)
+    {
         let mutable = matches!(expr.kind, ExprKind::MutReference(_));
         return check_borrow(env, inner, mutable, Some(pointee), expr.span.clone());
     }
@@ -3089,13 +3442,17 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
     let span = expr.span.clone();
     let found = match &expr.kind {
         ExprKind::Call(callee, args) => infer_call(env, callee, args, Some(expected), span),
-        ExprKind::StructLit(name, fields) => infer_struct_literal(env, name, fields, Some(expected), span),
+        ExprKind::StructLit(name, fields) => {
+            infer_struct_literal(env, name, fields, Some(expected), span)
+        }
         ExprKind::FieldAccess(base, variant) if path_of(base).is_some() => {
             path_value(env, expr, base, variant, Some(expected), span)
         }
         // A function named where a function type is expected, which tells a
         // generic one's type arguments.
-        ExprKind::Identifier(name) if env.lookup(name).is_none() && env.global_named(name).is_none() => {
+        ExprKind::Identifier(name)
+            if env.lookup(name).is_none() && env.global_named(name).is_none() =>
+        {
             match env.function_named(name) {
                 Some(Some(id)) => fn_value(env, id, Some(expected), span),
                 _ => infer_expr(env, expr),
@@ -3109,7 +3466,9 @@ fn check_expr(env: &mut TcEnv, expr: &ast::Expr, expected: &Type) -> typed::Expr
         let target = deref_all(found.clone());
         if let Type::Vec(_) = target.ty {
             let item = vec_item(&target.ty);
-            if (*mutable || !wanted_mut) && compatible(&Type::Slice(Box::new(item), *wanted_mut), expected) {
+            if (*mutable || !wanted_mut)
+                && compatible(&Type::Slice(Box::new(item), *wanted_mut), expected)
+            {
                 return slice_of(target, *wanted_mut);
             }
         }
@@ -3248,7 +3607,9 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Tuple(items) => return tuple_expr(env, items, None, span),
         ExprKind::TupleIndex(base, index) => return infer_tuple_index(env, base, *index, span),
         ExprKind::DotAccess(base, field) => return infer_field(env, base, field, span),
-        ExprKind::StructLit(name, fields) => return infer_struct_literal(env, name, fields, None, span),
+        ExprKind::StructLit(name, fields) => {
+            return infer_struct_literal(env, name, fields, None, span)
+        }
         ExprKind::FieldAccess(base, variant) if path_of(base).is_some() => {
             return path_value(env, expr, base, variant, None, span);
         }
@@ -3281,7 +3642,9 @@ fn infer_expr(env: &mut TcEnv, expr: &ast::Expr) -> typed::Expr {
         ExprKind::Range(..) | ExprKind::RangeInclusive(..) => "ranges",
         ExprKind::FieldAccess(..) | ExprKind::AssocCall(..) => "paths with more than one `::`",
         ExprKind::MethodCall(..) => "methods",
-        ExprKind::Closure(params, body, is_move) => return check_closure(env, params, body, *is_move, None, span),
+        ExprKind::Closure(params, body, is_move) => {
+            return check_closure(env, params, body, *is_move, None, span)
+        }
         _ => "this operator",
     };
     env.unsupported(what, span.clone());
@@ -3296,7 +3659,11 @@ fn tuple_expr(
     span: Span,
 ) -> typed::Expr {
     let items: Vec<typed::Expr> = match expected {
-        Some(types) => items.iter().zip(types).map(|(e, t)| check_expr(env, e, t)).collect(),
+        Some(types) => items
+            .iter()
+            .zip(types)
+            .map(|(e, t)| check_expr(env, e, t))
+            .collect(),
         None => items.iter().map(|e| infer_expr(env, e)).collect(),
     };
     let ty = Type::Tuple(items.iter().map(|e| e.ty.clone()).collect());
@@ -3367,7 +3734,11 @@ fn variant_expr(
         .primary(span.clone(), "in this value");
         env.error(match fields.len() {
             0 => error.help(format!("write `{}` alone", full_name)),
-            _ => error.help(format!("write `{}({})`", full_name, vec!["..."; fields.len()].join(", "))),
+            _ => error.help(format!(
+                "write `{}({})`",
+                full_name,
+                vec!["..."; fields.len()].join(", ")
+            )),
         });
         args.iter().for_each(|a| {
             infer_expr(env, a);
@@ -3483,7 +3854,10 @@ fn infer_try(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
         let message = if is_option {
             "`?` on an `Option` needs a function that returns an `Option`".to_string()
         } else {
-            format!("`?` would return `Err` of `{}`, which the function cannot", args[1])
+            format!(
+                "`?` would return `Err` of `{}`, which the function cannot",
+                args[1]
+            )
         };
         let mut error = Diagnostic::error("E0227", message).primary(span.clone(), "here");
         if let Some(ret_span) = env.ret_span.clone() {
@@ -3523,12 +3897,21 @@ fn infer_try(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
         pattern: typed::Pattern::Variant(bad, bad_pattern),
         guard: None,
         body: typed::Block {
-            stmts: vec![typed::Stmt::Return(Some(variant_value(bad, returned, ret, span.clone())))],
+            stmts: vec![typed::Stmt::Return(Some(variant_value(
+                bad,
+                returned,
+                ret,
+                span.clone(),
+            )))],
             value: None,
             ty: Type::Never,
         },
     };
-    let ty = if value.ty == Type::Never { Type::Never } else { inner_ty };
+    let ty = if value.ty == Type::Never {
+        Type::Never
+    } else {
+        inner_ty
+    };
     typed::Expr {
         kind: typed::ExprKind::Match(Box::new(typed::Match {
             value,
@@ -3555,10 +3938,13 @@ fn tuple_index_of(env: &mut TcEnv, base: typed::Expr, index: usize, span: Span) 
         }
         ty if ty.is_unknown() => base_or_error(base, span),
         ty => {
-            let mut error = Diagnostic::error("E0222", format!("`{}` has no field `{}`", ty, index))
-                .primary(span.clone(), "no such field");
+            let mut error =
+                Diagnostic::error("E0222", format!("`{}` has no field `{}`", ty, index))
+                    .primary(span.clone(), "no such field");
             error = match ty {
-                Type::Tuple(items) => error.note(format!("its fields are numbered 0 to {}", items.len() - 1)),
+                Type::Tuple(items) => {
+                    error.note(format!("its fields are numbered 0 to {}", items.len() - 1))
+                }
                 Type::Struct(..) => error.help("a struct's fields have names: write `p.x`"),
                 _ => error,
             };
@@ -3570,16 +3956,31 @@ fn tuple_index_of(env: &mut TcEnv, base: typed::Expr, index: usize, span: Span) 
 
 /// Report the use of a field that is not `pub` outside its struct's module.
 fn report_private_field(env: &mut TcEnv, named: &typed::Named, index: usize, span: &Span) {
-    let public = env.public_fields.get(&named.id).and_then(|p| p.get(index)).copied().unwrap_or(true);
-    let owner = env.visibility.get(&*named.name).map(|(o, _)| o.clone()).unwrap_or_default();
+    let public = env
+        .public_fields
+        .get(&named.id)
+        .and_then(|p| p.get(index))
+        .copied()
+        .unwrap_or(true);
+    let owner = env
+        .visibility
+        .get(&*named.name)
+        .map(|(o, _)| o.clone())
+        .unwrap_or_default();
     if public || within(&env.module, &owner) {
         return;
     }
     let field = env.types.structs[named.id].fields[index].name.clone();
     env.error(
-        Diagnostic::error("E0253", format!("field `{}` of `{}` is private", field, named.name))
-            .primary(span.clone(), "used outside its module")
-            .help(format!("add `pub` before `{}` in the struct's declaration", field)),
+        Diagnostic::error(
+            "E0253",
+            format!("field `{}` of `{}` is private", field, named.name),
+        )
+        .primary(span.clone(), "used outside its module")
+        .help(format!(
+            "add `pub` before `{}` in the struct's declaration",
+            field
+        )),
     );
 }
 
@@ -3610,8 +4011,9 @@ fn field_of(env: &mut TcEnv, base: typed::Expr, field: &ast::Ident, span: Span) 
         }
         ty if ty.is_unknown() => base_or_error(base, span),
         ty => {
-            let mut error = Diagnostic::error("E0222", format!("`{}` has no field `{}`", ty, field.kind))
-                .primary(field.span.clone(), "no such field");
+            let mut error =
+                Diagnostic::error("E0222", format!("`{}` has no field `{}`", ty, field.kind))
+                    .primary(field.span.clone(), "no such field");
             if let Type::Tuple(_) = ty {
                 error = error.help("a tuple's fields are numbered: write `t.0`");
             }
@@ -3632,8 +4034,11 @@ fn base_or_error(base: typed::Expr, span: Span) -> typed::Expr {
 
 fn unknown_field(owner: &str, fields: &[typed::FieldDef], field: &ast::Ident) -> Diagnostic {
     let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name)).collect();
-    let error = Diagnostic::error("E0222", format!("`{}` has no field `{}`", owner, field.kind))
-        .primary(field.span.clone(), "no such field");
+    let error = Diagnostic::error(
+        "E0222",
+        format!("`{}` has no field `{}`", owner, field.kind),
+    )
+    .primary(field.span.clone(), "no such field");
     match names.len() {
         0 => error.note(format!("`{}` has no fields", owner)),
         _ => error.note(format!("its fields are {}", names.join(", "))),
@@ -3704,7 +4109,10 @@ fn infer_struct_literal(
             }
         }
     }
-    let to_check: Vec<(&ast::Expr, &Type)> = written.iter().map(|(i, v)| (*v, &def.fields[*i].ty)).collect();
+    let to_check: Vec<(&ast::Expr, &Type)> = written
+        .iter()
+        .map(|(i, v)| (*v, &def.fields[*i].ty))
+        .collect();
     let checked = solve_args(env, &mut solver, &to_check);
     let mut values: Vec<Option<typed::Expr>> = vec![None; def.fields.len()];
     for ((i, _), value) in written.iter().zip(checked) {
@@ -3733,21 +4141,39 @@ fn infer_struct_literal(
         }
     }
     if !missing.is_empty() {
-        let fields = if missing.len() == 1 { "field" } else { "fields" };
+        let fields = if missing.len() == 1 {
+            "field"
+        } else {
+            "fields"
+        };
         env.error(
             Diagnostic::error(
                 "E0223",
-                format!("missing {} {} in `{}`", fields, missing.join(", "), def.name),
+                format!(
+                    "missing {} {} in `{}`",
+                    fields,
+                    missing.join(", "),
+                    def.name
+                ),
             )
             .primary(span.clone(), "not given")
-            .help(format!("give {} a value: `{}: ...`", if missing.len() == 1 { "it" } else { "them" }, missing[0].trim_matches('`'))),
+            .help(format!(
+                "give {} a value: `{}: ...`",
+                if missing.len() == 1 { "it" } else { "them" },
+                missing[0].trim_matches('`')
+            )),
         );
         return error_expr(span);
     }
     if !ok {
         return error_expr(span);
     }
-    let Some(type_args) = solver.finish(env, &generic_names(&env.type_names, &def.name), &def.name, &span) else {
+    let Some(type_args) = solver.finish(
+        env,
+        &generic_names(&env.type_names, &def.name),
+        &def.name,
+        &span,
+    ) else {
         return error_expr(span);
     };
     let ty = Type::Struct(named, type_args);
@@ -3814,7 +4240,11 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
         };
     }
     if let Some(id) = env.global_named(name) {
-        let path = env.candidates(name).into_iter().find(|p| env.global_names.contains_key(p)).unwrap_or_default();
+        let path = env
+            .candidates(name)
+            .into_iter()
+            .find(|p| env.global_names.contains_key(p))
+            .unwrap_or_default();
         env.report_private(&path, &span);
         let ty = check_global(env, id);
         if ty.is_unknown() {
@@ -3836,7 +4266,10 @@ fn infer_name(env: &mut TcEnv, name: &str, span: Span) -> typed::Expr {
         env.error(
             Diagnostic::error("E0205", format!("`{}` cannot be used as a value", name))
                 .primary(span.clone(), "only called")
-                .help(format!("wrap it in a closure, as in `|s: BStr| {}(\"{{}}\", s) end`", name)),
+                .help(format!(
+                    "wrap it in a closure, as in `|s: BStr| {}(\"{{}}\", s) end`",
+                    name
+                )),
         );
     } else {
         env.error(
@@ -3861,14 +4294,19 @@ fn check_closure(
 ) -> typed::Expr {
     let known = |t: &Type| !has_placeholder(t) && !t.is_unknown();
     let (expected_params, expected_ret) = match expected {
-        Some(Type::Fn(ps, ret)) if ps.len() == params.len() => {
-            (ps.iter().map(|t| Some(t.clone()).filter(known)).collect(), Some((**ret).clone()).filter(known))
-        }
+        Some(Type::Fn(ps, ret)) if ps.len() == params.len() => (
+            ps.iter().map(|t| Some(t.clone()).filter(known)).collect(),
+            Some((**ret).clone()).filter(known),
+        ),
         Some(Type::Fn(ps, _)) => {
             env.error(
                 Diagnostic::error(
                     "E0206",
-                    format!("this closure takes {}, but {} expected", count(params.len(), "parameter"), ps.len()),
+                    format!(
+                        "this closure takes {}, but {} expected",
+                        count(params.len(), "parameter"),
+                        ps.len()
+                    ),
                 )
                 .primary(span.clone(), format!("`{}` is expected", expected.unwrap())),
             );
@@ -3883,7 +4321,10 @@ fn check_closure(
     let mut ok = true;
     for (param, wanted) in params.iter().zip(expected_params) {
         if param.mode != ParamMode::Value {
-            env.unsupported("`&` and `&mut` before closure parameters", param.name.span.clone());
+            env.unsupported(
+                "`&` and `&mut` before closure parameters",
+                param.name.span.clone(),
+            );
             ok = false;
         }
         let ty = match (&param.ty, wanted) {
@@ -3893,9 +4334,12 @@ fn check_closure(
             (None, Some(wanted)) => wanted,
             (None, None) => {
                 env.error(
-                    Diagnostic::error("E0234", format!("cannot tell the type of `{}`", param.name.kind))
-                        .primary(param.name.span.clone(), "nothing here says")
-                        .help(format!("write it, as in `|{}: int|`", param.name.kind)),
+                    Diagnostic::error(
+                        "E0234",
+                        format!("cannot tell the type of `{}`", param.name.kind),
+                    )
+                    .primary(param.name.span.clone(), "nothing here says")
+                    .help(format!("write it, as in `|{}: int|`", param.name.kind)),
                 );
                 ok = false;
                 Type::Error
@@ -3910,7 +4354,10 @@ fn check_closure(
     let outer_ret = std::mem::replace(&mut env.ret, expected_ret.clone());
     let outer_ret_span = env.ret_span.take();
     let outer_loops = std::mem::take(&mut env.loops);
-    let outer_returns = std::mem::replace(&mut env.closure_returns, expected_ret.is_none().then(Vec::new));
+    let outer_returns = std::mem::replace(
+        &mut env.closure_returns,
+        expected_ret.is_none().then(Vec::new),
+    );
     let outer_async = std::mem::replace(&mut env.in_async, false);
     let mut body = match &expected_ret {
         Some(ret) => check_branch(env, body, ret),
@@ -3927,11 +4374,17 @@ fn check_closure(
     let ret = match expected_ret {
         Some(ret) => ret,
         None => {
-            let mut ret = if body.ty == Type::Never { None } else { Some(body.ty.clone()) };
+            let mut ret = if body.ty == Type::Never {
+                None
+            } else {
+                Some(body.ty.clone())
+            };
             for (ty, at) in &returns {
                 match &ret {
                     None => ret = Some(ty.clone()),
-                    Some(found) if !compatible(ty, found) => env.error(mismatch(found, ty, at.clone())),
+                    Some(found) if !compatible(ty, found) => {
+                        env.error(mismatch(found, ty, at.clone()))
+                    }
                     Some(_) => {}
                 }
             }
@@ -3942,12 +4395,17 @@ fn check_closure(
         return error_expr(span);
     }
 
-    let captures = crate::analysis::captures::capture(&mut body, first_inner, is_move, &mut |_| env.fresh_local());
+    let captures = crate::analysis::captures::capture(&mut body, first_inner, is_move, &mut |_| {
+        env.fresh_local()
+    });
     for capture in &captures {
         let name = place_name(&env.names, &env.types, &capture.place);
         env.names.insert(capture.local, name);
     }
-    let ty = Type::Fn(typed_params.iter().map(|(_, t)| t.clone()).collect(), Box::new(ret.clone()));
+    let ty = Type::Fn(
+        typed_params.iter().map(|(_, t)| t.clone()).collect(),
+        Box::new(ret.clone()),
+    );
     typed::Expr {
         kind: typed::ExprKind::Closure(Box::new(typed::Closure {
             params: typed_params,
@@ -3972,7 +4430,9 @@ fn has_placeholder(ty: &Type) -> bool {
 fn placeholder_names(ty: &Type) -> bool {
     match ty {
         Type::Param(param) => &*param.name == "_",
-        Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => items.iter().any(placeholder_names),
+        Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
+            items.iter().any(placeholder_names)
+        }
         Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => placeholder_names(inner),
         Type::Fn(params, ret) => params.iter().any(placeholder_names) || placeholder_names(ret),
         _ => false,
@@ -3980,9 +4440,16 @@ fn placeholder_names(ty: &Type) -> bool {
 }
 
 /// How a place of fields is written: `p.pos.x` or `t.0`.
-fn place_name(names: &HashMap<typed::LocalId, String>, types: &typed::Types, place: &typed::Expr) -> String {
+fn place_name(
+    names: &HashMap<typed::LocalId, String>,
+    types: &typed::Types,
+    place: &typed::Expr,
+) -> String {
     match &place.kind {
-        typed::ExprKind::Local(id) => names.get(id).cloned().unwrap_or_else(|| "value".to_string()),
+        typed::ExprKind::Local(id) => names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| "value".to_string()),
         typed::ExprKind::Field(base, index) => {
             let field = match &base.ty {
                 Type::Struct(named, _) => types.structs[named.id].fields[*index].name.clone(),
@@ -4027,8 +4494,11 @@ fn infer_await(env: &mut TcEnv, inner: &ast::Expr, span: Span) -> typed::Expr {
 fn infer_spawn(env: &mut TcEnv, args: &[ast::Expr], span: Span) -> typed::Expr {
     let [future] = args else {
         env.error(
-            Diagnostic::error("E0206", format!("`spawn` takes 1 argument, but {} given", args.len()))
-                .primary(span.clone(), "in this call"),
+            Diagnostic::error(
+                "E0206",
+                format!("`spawn` takes 1 argument, but {} given", args.len()),
+            )
+            .primary(span.clone(), "in this call"),
         );
         args.iter().for_each(|a| {
             infer_expr(env, a);
@@ -4073,9 +4543,19 @@ fn fn_value(env: &mut TcEnv, id: FnId, expected: Option<&Type>, span: Span) -> t
     }
     if let Some(i) = solver.solved.iter().position(|t| t.is_none()) {
         env.error(
-            Diagnostic::error("E0234", format!("cannot tell what `{}` is in `{}`", sig.generics[i], sig.full_name))
-                .primary(span.clone(), "nothing here says")
-                .help(format!("give the value a type, as in `let f: {} = {};`", example_fn_type(&ty), sig.full_name)),
+            Diagnostic::error(
+                "E0234",
+                format!(
+                    "cannot tell what `{}` is in `{}`",
+                    sig.generics[i], sig.full_name
+                ),
+            )
+            .primary(span.clone(), "nothing here says")
+            .help(format!(
+                "give the value a type, as in `let f: {} = {};`",
+                example_fn_type(&ty),
+                sig.full_name
+            )),
         );
         return error_expr(span);
     }
@@ -4106,8 +4586,10 @@ fn call_value(env: &mut TcEnv, callee: typed::Expr, args: &[ast::Expr], span: Sp
     let Type::Fn(params, ret) = callee.ty.clone() else {
         if !callee.ty.is_unknown() {
             env.error(
-                Diagnostic::error("E0205", format!("cannot call `{}`", callee.ty))
-                    .primary(callee.span.clone(), format!("this is `{}`, not a function", callee.ty)),
+                Diagnostic::error("E0205", format!("cannot call `{}`", callee.ty)).primary(
+                    callee.span.clone(),
+                    format!("this is `{}`, not a function", callee.ty),
+                ),
             );
         }
         args.iter().for_each(|a| {
@@ -4136,7 +4618,11 @@ fn call_value(env: &mut TcEnv, callee: typed::Expr, args: &[ast::Expr], span: Sp
         });
         return error_expr(span);
     }
-    let checked: Vec<typed::Expr> = args.iter().zip(&params).map(|(a, ty)| check_expr(env, a, ty)).collect();
+    let checked: Vec<typed::Expr> = args
+        .iter()
+        .zip(&params)
+        .map(|(a, ty)| check_expr(env, a, ty))
+        .collect();
     let checked = reborrow_args(checked, &params);
     typed::Expr {
         kind: typed::ExprKind::CallValue(Box::new(callee), checked),
@@ -4185,7 +4671,10 @@ fn path_expr(
 ) -> typed::Expr {
     let ty = env.type_by_name(&type_name.kind);
     let is_variant = match &ty {
-        Some(Type::Enum(named, _)) => env.types.enums[named.id].variants.iter().any(|v| v.name == item.kind),
+        Some(Type::Enum(named, _)) => env.types.enums[named.id]
+            .variants
+            .iter()
+            .any(|v| v.name == item.kind),
         _ => false,
     };
     if !is_variant {
@@ -4202,20 +4691,18 @@ fn field_index(env: &TcEnv, ty: &Type, name: &str) -> Option<(usize, Type)> {
     let Type::Struct(named, _) = ty else {
         return None;
     };
-    let index = env.types.structs[named.id].fields.iter().position(|f| f.name == name)?;
+    let index = env.types.structs[named.id]
+        .fields
+        .iter()
+        .position(|f| f.name == name)?;
     Some((index, env.types.fields(ty)[index].clone()))
 }
 
 /// Whether a value of the type contains a function, which cannot be shown.
 fn contains_fn(env: &TcEnv, ty: &Type) -> bool {
-    match ty {
-        Type::Fn(..) | Type::Future(_) | Type::Task(_) => true,
-        Type::Tuple(_) | Type::Struct(..) => env.types.fields(ty).iter().any(|t| contains_fn(env, t)),
-        Type::Enum(named, args) => (0..env.types.enums[named.id].variants.len())
-            .any(|v| env.types.variant_fields(named, args, v).iter().any(|t| contains_fn(env, t))),
-        Type::Vec(item) | Type::Slice(item, _) | Type::Ref(item, _) => contains_fn(env, item),
-        _ => false,
-    }
+    env.types.any_part(ty, |t| {
+        matches!(t, Type::Fn(..) | Type::Future(_) | Type::Task(_))
+    })
 }
 
 /// Report a value that cannot be turned into text, as it holds a function.
@@ -4225,19 +4712,16 @@ fn reject_fn_text(env: &mut TcEnv, value: &typed::Expr, what: &str) -> bool {
         return false;
     }
     env.error(
-        Diagnostic::error("E0212", what.replace("{}", &format!("`{}`", value.ty)))
-            .primary(value.span.clone(), "a function or future cannot be shown as text"),
+        Diagnostic::error("E0212", what.replace("{}", &format!("`{}`", value.ty))).primary(
+            value.span.clone(),
+            "a function or future cannot be shown as text",
+        ),
     );
     true
 }
 
 /// Check an `if`, with each branch against `expected` if there is one.
-fn check_if(
-    env: &mut TcEnv,
-    s: &ast::IfStmt,
-    expected: Option<&Type>,
-    span: Span,
-) -> typed::Expr {
+fn check_if(env: &mut TcEnv, s: &ast::IfStmt, expected: Option<&Type>, span: Span) -> typed::Expr {
     let cond = check_expr(env, &s.cond, &Type::Bool);
 
     let (then_block, else_block) = match (&s.else_branch, expected) {
@@ -4299,7 +4783,10 @@ fn check_match(
     // only literals: the same rule as for `if`. Check that arm first.
     let first = match expected {
         Some(_) => 0,
-        None => arms.iter().position(|a| !literal_block(&a.body)).unwrap_or(0),
+        None => arms
+            .iter()
+            .position(|a| !literal_block(&a.body))
+            .unwrap_or(0),
     };
     let order = (first..arms.len()).chain(0..first);
     let mut reference: Option<Type> = expected.cloned();
@@ -4321,7 +4808,14 @@ fn check_match(
         }
         let ok = pattern.is_some();
         let pattern = pattern.unwrap_or(typed::Pattern::Wildcard);
-        checked[i] = Some((typed::Arm { pattern, guard, body }, ok));
+        checked[i] = Some((
+            typed::Arm {
+                pattern,
+                guard,
+                body,
+            },
+            ok,
+        ));
     }
     let checked: Vec<(typed::Arm, bool)> = checked.into_iter().flatten().collect();
 
@@ -4334,7 +4828,9 @@ fn check_match(
         check_coverage(env, ast_arms, &arms, &scrutinee, &value.span);
     }
 
-    let ty = arms.iter().fold(Type::Never, |ty, arm| join(&ty, &arm.body.ty));
+    let ty = arms
+        .iter()
+        .fold(Type::Never, |ty, arm| join(&ty, &arm.body.ty));
     // An error in an arm has been reported; a statement has no value anyway.
     let ty = match expected {
         Some(expected) if ty != Type::Never => expected.clone(),
@@ -4419,15 +4915,26 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                     env.error(
                         Diagnostic::error(
                             "E0214",
-                            format!("expected `{}`, found a tuple of {}", ty, count(items.len(), "item")),
+                            format!(
+                                "expected `{}`, found a tuple of {}",
+                                ty,
+                                count(items.len(), "item")
+                            ),
                         )
                         .primary(span, "this pattern"),
                     );
                     return None;
                 }
             };
-            let checked: Vec<_> = items.iter().zip(&types).map(|(p, t)| check_pattern(env, p, t)).collect();
-            checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Tuple)
+            let checked: Vec<_> = items
+                .iter()
+                .zip(&types)
+                .map(|(p, t)| check_pattern(env, p, t))
+                .collect();
+            checked
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .map(typed::Pattern::Tuple)
         }
         P::Or(alternatives) => {
             if let Some(name) = alternatives
@@ -4437,16 +4944,20 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
                 env.unsupported("names in `|` patterns", name.span.clone());
                 return None;
             }
-            let checked: Vec<_> = alternatives.iter().map(|a| check_pattern(env, a, ty)).collect();
-            checked.into_iter().collect::<Option<Vec<_>>>().map(typed::Pattern::Or)
+            let checked: Vec<_> = alternatives
+                .iter()
+                .map(|a| check_pattern(env, a, ty))
+                .collect();
+            checked
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .map(typed::Pattern::Or)
         }
         P::None => check_variant_pattern(env, ty, None, &[], span),
         P::Some(inner) => {
             check_variant_pattern(env, ty, None, std::slice::from_ref(&**inner), span)
         }
-        P::Variant(path, items) => {
-            check_variant_pattern(env, ty, Some(path), items, span)
-        }
+        P::Variant(path, items) => check_variant_pattern(env, ty, Some(path), items, span),
         P::Path(path) => check_variant_pattern(env, ty, Some(path), &[], span),
         P::String(text) => {
             if !(ty.is_text() || unknown) {
@@ -4457,7 +4968,11 @@ fn check_pattern(env: &mut TcEnv, pattern: &ast::Pattern, ty: &Type) -> Option<t
         }
         // Given the value if it is `Copy`, and a reference to it otherwise.
         P::Expr(test) => {
-            let given = if env.is_copy(ty) { ty.clone() } else { Type::Ref(Box::new(ty.clone()), false) };
+            let given = if env.is_copy(ty) {
+                ty.clone()
+            } else {
+                Type::Ref(Box::new(ty.clone()), false)
+            };
             let wanted = Type::Fn(vec![given], Box::new(Type::Bool));
             if !matches!(test.kind, ExprKind::Closure(..)) {
                 env.error(
@@ -4497,7 +5012,10 @@ fn check_variant_pattern(
                 env.error(
                     Diagnostic::error("E0203", format!("unknown variant `{}`", other))
                         .primary(name.span.clone(), "not `Some`, `Ok` or `Err`")
-                        .help(format!("write an enum's variant with its enum: `Enum::{}(...)`", other)),
+                        .help(format!(
+                            "write an enum's variant with its enum: `Enum::{}(...)`",
+                            other
+                        )),
                 );
                 None
             }
@@ -4552,20 +5070,33 @@ fn check_variant_pattern(
         env.error(
             Diagnostic::error(
                 "E0206",
-                format!("`{}` has {}, but the pattern has {}", name, count(fields.len(), "field"), items.len()),
+                format!(
+                    "`{}` has {}, but the pattern has {}",
+                    name,
+                    count(fields.len(), "field"),
+                    items.len()
+                ),
             )
             .primary(span, "this pattern"),
         );
         return None;
     }
-    let checked: Vec<_> = items.iter().zip(&fields).map(|(p, t)| check_pattern(env, p, t)).collect();
+    let checked: Vec<_> = items
+        .iter()
+        .zip(&fields)
+        .map(|(p, t)| check_pattern(env, p, t))
+        .collect();
     let items = checked.into_iter().collect::<Option<Vec<_>>>()?;
     Some(typed::Pattern::Variant(variant, items))
 }
 
 /// The enum type and variant index of `Enum::Variant`. Reports what is wrong
 /// if there is no such variant.
-fn resolve_variant(env: &mut TcEnv, enum_name: &ast::Ident, variant: &ast::Ident) -> Option<(Type, usize)> {
+fn resolve_variant(
+    env: &mut TcEnv,
+    enum_name: &ast::Ident,
+    variant: &ast::Ident,
+) -> Option<(Type, usize)> {
     let named = match env.type_by_name(&enum_name.kind).as_ref() {
         Some(Type::Enum(named, _)) => named.clone(),
         found => {
@@ -4589,7 +5120,11 @@ fn resolve_variant(env: &mut TcEnv, enum_name: &ast::Ident, variant: &ast::Ident
         // The generic form: `Maybe<T>`.
         Some(index) => Some((Type::Enum(named, type_params_of(def.params)), index)),
         None => {
-            let names: Vec<String> = def.variants.iter().map(|v| format!("`{}`", v.name)).collect();
+            let names: Vec<String> = def
+                .variants
+                .iter()
+                .map(|v| format!("`{}`", v.name))
+                .collect();
             let error = Diagnostic::error(
                 "E0222",
                 format!("`{}` has no variant `{}`", def.name, variant.kind),
@@ -4661,7 +5196,9 @@ impl Coverage<'_> {
         let rows = expand_or(rows);
         match first {
             Pat::Or(items) => items.iter().find_map(|item| {
-                let v: Vec<Pat> = std::iter::once(item.clone()).chain(rest.iter().cloned()).collect();
+                let v: Vec<Pat> = std::iter::once(item.clone())
+                    .chain(rest.iter().cloned())
+                    .collect();
                 self.useful(&rows, &v, tys)
             }),
             Pat::Ctor(ctor, items) => self.useful_ctor(&rows, ctor, items.clone(), rest, tys),
@@ -4674,7 +5211,10 @@ impl Coverage<'_> {
                     })
                     .collect();
                 let all = self.ctors(&tys[0]);
-                if let Some(all) = all.as_ref().filter(|all| all.iter().all(|c| used.contains(c))) {
+                if let Some(all) = all
+                    .as_ref()
+                    .filter(|all| all.iter().all(|c| used.contains(c)))
+                {
                     // Every constructor appears, so try each.
                     return all.iter().find_map(|ctor| {
                         let wild = vec![Pat::Wild; self.fields(&tys[0], ctor).len()];
@@ -4690,7 +5230,10 @@ impl Coverage<'_> {
                 let mut witness = self.useful(&defaults, rest, &tys[1..])?;
                 let missing = match all {
                     Some(all) => {
-                        let ctor = all.into_iter().find(|c| !used.contains(c)).unwrap_or(Ctor::Tuple);
+                        let ctor = all
+                            .into_iter()
+                            .find(|c| !used.contains(c))
+                            .unwrap_or(Ctor::Tuple);
                         let wild = vec!["_".to_string(); self.fields(&tys[0], &ctor).len()];
                         self.show(&tys[0], &ctor, wild)
                     }
@@ -4719,7 +5262,11 @@ impl Coverage<'_> {
         let fields = self.fields(ty, ctor);
         let rows = specialize(rows, ctor, fields.len());
         let v: Vec<Pat> = items.into_iter().chain(rest.iter().cloned()).collect();
-        let inner_tys: Vec<Type> = fields.iter().cloned().chain(tys[1..].iter().cloned()).collect();
+        let inner_tys: Vec<Type> = fields
+            .iter()
+            .cloned()
+            .chain(tys[1..].iter().cloned())
+            .collect();
         let mut witness = self.useful(&rows, &v, &inner_tys)?;
         let inner: Vec<String> = witness.drain(..fields.len()).collect();
         witness.insert(0, self.show(ty, ctor, inner));
@@ -4743,7 +5290,9 @@ impl Coverage<'_> {
     fn fields(&self, ty: &Type, ctor: &Ctor) -> Vec<Type> {
         match (ty, ctor) {
             (Type::Tuple(items), Ctor::Tuple) => items.clone(),
-            (Type::Enum(named, args), Ctor::Variant(v)) => self.types.variant_fields(named, args, *v),
+            (Type::Enum(named, args), Ctor::Variant(v)) => {
+                self.types.variant_fields(named, args, *v)
+            }
             _ => Vec::new(),
         }
     }
@@ -4751,7 +5300,9 @@ impl Coverage<'_> {
     /// A value built with `ctor`, as Cobblr writes it.
     fn show(&self, ty: &Type, ctor: &Ctor, fields: Vec<String>) -> String {
         match ctor {
-            Ctor::Int(n) if *ty == Type::Char => format!("{:?}", char::from_u32(*n as u32).unwrap_or('?')),
+            Ctor::Int(n) if *ty == Type::Char => {
+                format!("{:?}", char::from_u32(*n as u32).unwrap_or('?'))
+            }
             Ctor::Int(n) => n.to_string(),
             Ctor::Bool(b) => b.to_string(),
             Ctor::Str(s) => format!("{:?}", s),
@@ -4786,7 +5337,11 @@ fn expand_or(rows: &[Vec<Pat>]) -> Vec<Vec<Pat>> {
             Some(Pat::Or(items)) => {
                 let split: Vec<Vec<Pat>> = items
                     .iter()
-                    .map(|item| std::iter::once(item.clone()).chain(row[1..].iter().cloned()).collect())
+                    .map(|item| {
+                        std::iter::once(item.clone())
+                            .chain(row[1..].iter().cloned())
+                            .collect()
+                    })
                     .collect();
                 out.extend(expand_or(&split));
             }
@@ -4835,7 +5390,10 @@ fn check_coverage(
         };
         let mut seen = rows.clone();
         for (pat, span) in &alternatives {
-            if coverage.useful(&seen, std::slice::from_ref(pat), std::slice::from_ref(ty)).is_none() {
+            if coverage
+                .useful(&seen, std::slice::from_ref(pat), std::slice::from_ref(ty))
+                .is_none()
+            {
                 errors.push(
                     Diagnostic::error("E0220", "unreachable pattern")
                         .primary(span.clone(), "earlier patterns match everything this does")
@@ -4936,13 +5494,19 @@ fn infer_comparison(
         // so that, say, an `if` of literals takes the other side's type.
         let named = matches!(
             e.kind,
-            ExprKind::Identifier(_) | ExprKind::DotAccess(..) | ExprKind::TupleIndex(..) | ExprKind::Deref(_)
+            ExprKind::Identifier(_)
+                | ExprKind::DotAccess(..)
+                | ExprKind::TupleIndex(..)
+                | ExprKind::Deref(_)
         );
         // Text compares with text, `String` or `BStr`.
         if other.is_text() {
             let found = infer(env, e);
             if !(found.ty.is_text() || found.ty.is_unknown()) {
-                env.error(mismatch(other, &found.ty, e.span.clone()).note("text can only be compared with text"));
+                env.error(
+                    mismatch(other, &found.ty, e.span.clone())
+                        .note("text can only be compared with text"),
+                );
                 return error_expr(e.span.clone());
             }
             return found;
@@ -4971,22 +5535,30 @@ fn infer_comparison(
     };
     // Tuples, structs and enums are checked once, for the two together.
     // Text may be a `String` on one side and a `BStr` on the other.
-    let ty = if l.ty.is_text() && r.ty.is_text() { l.ty.clone() } else { join(&l.ty, &r.ty) };
+    let ty = if l.ty.is_text() && r.ty.is_text() {
+        l.ty.clone()
+    } else {
+        join(&l.ty, &r.ty)
+    };
     let generic = matches!(ty, Type::Param(_));
     let function = contains_fn(env, &ty);
     if (ty.is_aggregate() || generic || function) && !(op.is_equality() && env.is_eq(&ty)) {
-        let mut error = Diagnostic::error("E0224", format!("cannot compare `{}` with `{}`", ty, op))
-            .primary(l.span.clone(), format!("this is `{}`", ty));
+        let mut error =
+            Diagnostic::error("E0224", format!("cannot compare `{}` with `{}`", ty, op))
+                .primary(l.span.clone(), format!("this is `{}`", ty));
         error = match &ty {
             _ if function => error.note("functions cannot be compared"),
-            _ if !op.is_equality() => {
-                error.note("only `==` and `!=` work on tuples, structs, enums, `Vec`s and type parameters")
-            }
+            _ if !op.is_equality() => error.note(
+                "only `==` and `!=` work on tuples, structs, enums, `Vec`s and type parameters",
+            ),
             Type::Struct(named, _) | Type::Enum(named, _) => error.help(format!(
                 "add `#derive(PartialEq)` before `{}`'s declaration",
                 named.name
             )),
-            Type::Param(param) => error.note(format!("`{}` could be any type, and not all can be compared", param.name)),
+            Type::Param(param) => error.note(format!(
+                "`{}` could be any type, and not all can be compared",
+                param.name
+            )),
             _ => error.note("every part must be comparable"),
         };
         env.error(error);
@@ -5141,7 +5713,10 @@ fn infer_call(
         None if is_print(name) => return infer_print(env, name, args, span),
         None if name == "spawn" => return infer_spawn(env, args, span),
         // The standard library's own way to wait for the runtime.
-        None if name == "suspend" && env.in_async && (env.module == "std" || env.module.starts_with("std::")) => {
+        None if name == "suspend"
+            && env.in_async
+            && (env.module == "std" || env.module.starts_with("std::")) =>
+        {
             return typed::Expr {
                 kind: typed::ExprKind::Suspend,
                 ty: Type::Unit,
@@ -5197,7 +5772,10 @@ fn call_fn(
             error = error.secondary(sig.name.span.clone(), "defined here");
         }
         if sig.curried {
-            error = error.help(format!("`{}` is curried: give its groups one at a time, as in `f(a)(b)`", sig.name.kind));
+            error = error.help(format!(
+                "`{}` is curried: give its groups one at a time, as in `f(a)(b)`",
+                sig.name.kind
+            ));
         }
         env.error(error);
         args.iter().for_each(|a| {
@@ -5236,11 +5814,19 @@ fn call_fn(
     }
     // A channel's values may go to another task, which may outlive any
     // borrow.
-    if sig.full_name == "std::sync::channel" && type_args.iter().any(|t| env.types.may_borrow(t, true)) {
+    if sig.full_name == "std::sync::channel"
+        && type_args.iter().any(|t| env.types.may_borrow(t, true))
+    {
         env.error(
-            Diagnostic::error("E0257", format!("a channel cannot carry `{}`, which may hold a borrow", type_args[0]))
-                .primary(span.clone(), "in this channel")
-                .help("send owned values, such as `String` rather than `BStr`"),
+            Diagnostic::error(
+                "E0257",
+                format!(
+                    "a channel cannot carry `{}`, which may hold a borrow",
+                    type_args[0]
+                ),
+            )
+            .primary(span.clone(), "in this channel")
+            .help("send owned values, such as `String` rather than `BStr`"),
         );
         return error_expr(span);
     }
@@ -5260,13 +5846,26 @@ fn meets_bounds(env: &mut TcEnv, sig: &Signature, type_args: &[Type], span: &Spa
             continue;
         };
         let derived = missing == "Copy" || missing == "PartialEq" || missing == "Clone";
-        let mut error = Diagnostic::error("E0236", format!("`{}` does not implement `{}`", arg, missing))
-            .primary(span.clone(), format!("needed for `{}` in `{}`", name, sig.full_name));
+        let mut error = Diagnostic::error(
+            "E0236",
+            format!("`{}` does not implement `{}`", arg, missing),
+        )
+        .primary(
+            span.clone(),
+            format!("needed for `{}` in `{}`", name, sig.full_name),
+        );
         error = match arg {
-            Type::Struct(named, _) | Type::Enum(named, _) if derived && named.id >= 2 || matches!(arg, Type::Struct(..)) && derived => {
-                error.help(format!("add `#derive({})` before `{}`'s declaration", missing, named.name))
+            Type::Struct(named, _) | Type::Enum(named, _)
+                if derived && named.id >= 2 || matches!(arg, Type::Struct(..)) && derived =>
+            {
+                error.help(format!(
+                    "add `#derive({})` before `{}`'s declaration",
+                    missing, named.name
+                ))
             }
-            Type::Param(param) => error.help(format!("add the bound `{}: {}`", param.name, missing)),
+            Type::Param(param) => {
+                error.help(format!("add the bound `{}: {}`", param.name, missing))
+            }
             _ if !derived => error.help(format!("add `impl {} for {} {{ ... }}`", missing, arg)),
             _ => error,
         };
@@ -5284,10 +5883,14 @@ fn reborrow_args(args: Vec<typed::Expr>, params: &[Type]) -> Vec<typed::Expr> {
     args.into_iter()
         .enumerate()
         .map(|(i, arg)| match params.get(i) {
-            Some(Type::Ref(_, true)) if matches!(arg.ty, Type::Ref(_, true)) && is_typed_place(&arg) => {
+            Some(Type::Ref(_, true))
+                if matches!(arg.ty, Type::Ref(_, true)) && is_typed_place(&arg) =>
+            {
                 let span = arg.span.clone();
                 let ty = arg.ty.clone();
-                let Type::Ref(pointee, _) = &ty else { unreachable!() };
+                let Type::Ref(pointee, _) = &ty else {
+                    unreachable!()
+                };
                 let target = deref(arg, (**pointee).clone());
                 typed::Expr {
                     kind: typed::ExprKind::AddressOf(Box::new(target), true),
@@ -5296,7 +5899,9 @@ fn reborrow_args(args: Vec<typed::Expr>, params: &[Type]) -> Vec<typed::Expr> {
                 }
             }
             // A `&mut` slice too, as `&mut *s`.
-            Some(Type::Slice(_, true)) if matches!(arg.ty, Type::Slice(_, true)) && is_typed_place(&arg) => {
+            Some(Type::Slice(_, true))
+                if matches!(arg.ty, Type::Slice(_, true)) && is_typed_place(&arg) =>
+            {
                 reslice(arg, true)
             }
             _ => arg,
@@ -5309,9 +5914,9 @@ fn reborrow_args(args: Vec<typed::Expr>, params: &[Type]) -> Vec<typed::Expr> {
 fn is_typed_place(e: &typed::Expr) -> bool {
     match &e.kind {
         typed::ExprKind::Local(_) => true,
-        typed::ExprKind::Field(base, _) | typed::ExprKind::Index(base, _) | typed::ExprKind::Deref(base) => {
-            is_typed_place(base)
-        }
+        typed::ExprKind::Field(base, _)
+        | typed::ExprKind::Index(base, _)
+        | typed::ExprKind::Deref(base) => is_typed_place(base),
         _ => false,
     }
 }
@@ -5321,7 +5926,11 @@ fn is_typed_place(e: &typed::Expr) -> bool {
 /// their own types; then the literals, against what is solved, so that
 /// `max(1, x)` with an `i32` x makes the 1 an `i32`. The values are returned
 /// in their own order.
-fn solve_args(env: &mut TcEnv, solver: &mut Solver, args: &[(&ast::Expr, &Type)]) -> Vec<typed::Expr> {
+fn solve_args(
+    env: &mut TcEnv,
+    solver: &mut Solver,
+    args: &[(&ast::Expr, &Type)],
+) -> Vec<typed::Expr> {
     let mut values: Vec<Option<typed::Expr>> = vec![None; args.len()];
     // Three rounds: values that tell their own types, then literals, then
     // values whose type only comes from around them, like `None`.
@@ -5342,9 +5951,18 @@ fn solve_args(env: &mut TcEnv, solver: &mut Solver, args: &[(&ast::Expr, &Type)]
                 // A closure takes what is solved of its type, and its result
                 // may solve the rest: `apply(|x| x * 2 end, 3)`.
                 None if matches!(arg.kind, ExprKind::Closure(..)) => {
-                    let ExprKind::Closure(params, body, is_move) = &arg.kind else { unreachable!() };
+                    let ExprKind::Closure(params, body, is_move) = &arg.kind else {
+                        unreachable!()
+                    };
                     let partial = solver.partial(param);
-                    let value = check_closure(env, params, body, *is_move, Some(&partial), arg.span.clone());
+                    let value = check_closure(
+                        env,
+                        params,
+                        body,
+                        *is_move,
+                        Some(&partial),
+                        arg.span.clone(),
+                    );
                     if !solver.unify(param, &value.ty) {
                         env.error(mismatch(&partial, &value.ty, arg.span.clone()));
                     }
@@ -5355,8 +5973,11 @@ fn solve_args(env: &mut TcEnv, solver: &mut Solver, args: &[(&ast::Expr, &Type)]
                     if !solver.unify(param, &value.ty) {
                         let shown = solver.show(param);
                         env.error(
-                            Diagnostic::error("E0214", format!("expected `{}`, found `{}`", shown, value.ty))
-                                .primary(arg.span.clone(), format!("this is `{}`", value.ty)),
+                            Diagnostic::error(
+                                "E0214",
+                                format!("expected `{}`, found `{}`", shown, value.ty),
+                            )
+                            .primary(arg.span.clone(), format!("this is `{}`", value.ty)),
                         );
                     }
                     value
@@ -5403,7 +6024,9 @@ impl Solver {
             (Type::Vec(a), Type::Vec(b)) => self.unify(a, b),
             (Type::Slice(a, m), Type::Slice(b, n)) => m == n && self.unify(a, b),
             (Type::Fn(a, x), Type::Fn(b, y)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.unify(a, b)) && self.unify(x, y)
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| self.unify(a, b))
+                    && self.unify(x, y)
             }
             (pattern, actual) => compatible(actual, pattern),
         }
@@ -5417,7 +6040,11 @@ impl Solver {
             None if !mentions_params(pattern) => Some(pattern.clone()),
             None => {
                 // Fill in what is solved, if that is all it needs.
-                let partial: Vec<Type> = self.solved.iter().map(|t| t.clone().unwrap_or(Type::Error)).collect();
+                let partial: Vec<Type> = self
+                    .solved
+                    .iter()
+                    .map(|t| t.clone().unwrap_or(Type::Error))
+                    .collect();
                 let applied = pattern.substitute(&partial);
                 (!applied.has_error()).then_some(applied)
             }
@@ -5448,12 +6075,21 @@ impl Solver {
 
     /// The type arguments, or `None` if one could not be worked out, which
     /// is reported.
-    fn finish(self, env: &mut TcEnv, names: &[String], what: &str, span: &Span) -> Option<Vec<Type>> {
+    fn finish(
+        self,
+        env: &mut TcEnv,
+        names: &[String],
+        what: &str,
+        span: &Span,
+    ) -> Option<Vec<Type>> {
         if let Some(i) = self.solved.iter().position(|t| t.is_none()) {
             env.error(
-                Diagnostic::error("E0234", format!("cannot tell what `{}` is in `{}`", names[i], what))
-                    .primary(span.clone(), "nothing here says")
-                    .help("give the value a type, as in `let x: Pair<int> = ...`"),
+                Diagnostic::error(
+                    "E0234",
+                    format!("cannot tell what `{}` is in `{}`", names[i], what),
+                )
+                .primary(span.clone(), "nothing here says")
+                .help("give the value a type, as in `let x: Pair<int> = ...`"),
             );
             return None;
         }
@@ -5465,7 +6101,9 @@ impl Solver {
 fn mentions_params(ty: &Type) -> bool {
     match ty {
         Type::Param(_) => true,
-        Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => items.iter().any(mentions_params),
+        Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
+            items.iter().any(mentions_params)
+        }
         Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => mentions_params(inner),
         Type::Fn(params, ret) => params.iter().any(mentions_params) || mentions_params(ret),
         _ => false,
@@ -5486,8 +6124,11 @@ fn infer_path_call(
     if type_name.kind == "Vec" && item.kind == "new" && env.type_by_name("Vec").is_none() {
         if !args.is_empty() {
             env.error(
-                Diagnostic::error("E0206", format!("`Vec::new` takes no arguments, but {} given", args.len()))
-                    .primary(span.clone(), "in this call"),
+                Diagnostic::error(
+                    "E0206",
+                    format!("`Vec::new` takes no arguments, but {} given", args.len()),
+                )
+                .primary(span.clone(), "in this call"),
             );
             return error_expr(span);
         }
@@ -5511,8 +6152,11 @@ fn infer_path_call(
     if type_name.kind == "String" && item.kind == "new" {
         if !args.is_empty() {
             env.error(
-                Diagnostic::error("E0206", format!("`String::new` takes no arguments, but {} given", args.len()))
-                    .primary(span.clone(), "in this call"),
+                Diagnostic::error(
+                    "E0206",
+                    format!("`String::new` takes no arguments, but {} given", args.len()),
+                )
+                .primary(span.clone(), "in this call"),
             );
             return error_expr(span);
         }
@@ -5524,12 +6168,17 @@ fn infer_path_call(
     }
     let ty = env.type_by_name(&type_name.kind);
     let is_variant = match &ty {
-        Some(Type::Enum(named, _)) => env.types.enums[named.id].variants.iter().any(|v| v.name == item.kind),
+        Some(Type::Enum(named, _)) => env.types.enums[named.id]
+            .variants
+            .iter()
+            .any(|v| v.name == item.kind),
         _ => false,
     };
     let method = ty.as_ref().and_then(|t| env.method(t, &item.kind));
     match (ty, method) {
-        (Some(_), Some(Some(id))) if !is_variant => call_fn(env, id, Vec::new(), args, expected, span),
+        (Some(_), Some(Some(id))) if !is_variant => {
+            call_fn(env, id, Vec::new(), args, expected, span)
+        }
         // Declared with an error, which has been reported.
         (Some(_), Some(None)) if !is_variant => {
             args.iter().for_each(|a| {
@@ -5539,9 +6188,15 @@ fn infer_path_call(
         }
         (Some(Type::Struct(..)), None) => {
             env.error(
-                Diagnostic::error("E0222", format!("`{}` has no function `{}`", type_name.kind, item.kind))
-                    .primary(item.span.clone(), "not found")
-                    .help(format!("add it in an `impl {} {{ ... }}` block", type_name.kind)),
+                Diagnostic::error(
+                    "E0222",
+                    format!("`{}` has no function `{}`", type_name.kind, item.kind),
+                )
+                .primary(item.span.clone(), "not found")
+                .help(format!(
+                    "add it in an `impl {} {{ ... }}` block",
+                    type_name.kind
+                )),
             );
             args.iter().for_each(|a| {
                 infer_expr(env, a);
@@ -5597,7 +6252,16 @@ fn infer_method_call(
         None => find_trait_method(env, &target_ty, &method.kind),
     };
     if matches!(found, Method::Missing) {
-        if let Some(result) = builtin_method(env, receiver, place.as_ref(), &value, &target_ty, method, args, span.clone()) {
+        if let Some(result) = builtin_method(
+            env,
+            receiver,
+            place.as_ref(),
+            &value,
+            &target_ty,
+            method,
+            args,
+            span.clone(),
+        ) {
             return result;
         }
     }
@@ -5618,14 +6282,24 @@ fn infer_method_call(
         }
         Method::Ambiguous(traits) => {
             env.error(
-                Diagnostic::error("E0222", format!("`{}` is a method of more than one trait", method.kind))
-                    .primary(method.span.clone(), "which one is meant is not clear")
-                    .note(format!("`{}` implements {}, which all have it", target_ty, traits.join(", "))),
+                Diagnostic::error(
+                    "E0222",
+                    format!("`{}` is a method of more than one trait", method.kind),
+                )
+                .primary(method.span.clone(), "which one is meant is not clear")
+                .note(format!(
+                    "`{}` implements {}, which all have it",
+                    target_ty,
+                    traits.join(", ")
+                )),
             );
             return give_up(env, span);
         }
         // A field holding a function, with no method of its name, is called.
-        Method::Missing if field_index(env, &target_ty, &method.kind).is_some_and(|(_, t)| matches!(t, Type::Fn(..))) => {
+        Method::Missing
+            if field_index(env, &target_ty, &method.kind)
+                .is_some_and(|(_, t)| matches!(t, Type::Fn(..))) =>
+        {
             let (index, ty) = field_index(env, &target_ty, &method.kind).expect("checked above");
             let field = typed::Expr {
                 kind: typed::ExprKind::Field(Box::new(deref_all(value)), index),
@@ -5635,14 +6309,20 @@ fn infer_method_call(
             return call_value(env, field, args, span);
         }
         Method::Missing => {
-            let mut error = Diagnostic::error("E0222", format!("`{}` has no method `{}`", target_ty, method.kind))
-                .primary(method.span.clone(), "not found");
+            let mut error = Diagnostic::error(
+                "E0222",
+                format!("`{}` has no method `{}`", target_ty, method.kind),
+            )
+            .primary(method.span.clone(), "not found");
             let is_field = matches!(&target_ty, Type::Struct(named, _)
                 if env.types.structs[named.id].fields.iter().any(|f| f.name == method.kind));
             if is_field {
                 error = error.note(format!("`{}` is a field, not a method", method.kind));
             } else if let Type::Param(param) = &target_ty {
-                error = error.help(format!("a bound such as `{}: SomeTrait` gives it the trait's methods", param.name));
+                error = error.help(format!(
+                    "a bound such as `{}: SomeTrait` gives it the trait's methods",
+                    param.name
+                ));
             }
             env.error(error);
             return give_up(env, span);
@@ -5694,12 +6374,20 @@ fn infer_method_call(
     // parameter. Monomorphization picks the impl once the type is known.
     let wanted = env.types.traits[trait_id].methods[index].clone();
     let this = [target_ty.clone()];
-    let params: Vec<Type> = wanted.params[1..].iter().map(|t| t.substitute(&this)).collect();
+    let params: Vec<Type> = wanted.params[1..]
+        .iter()
+        .map(|t| t.substitute(&this))
+        .collect();
     if args.len() != params.len() {
         env.error(
             Diagnostic::error(
                 "E0206",
-                format!("`{}` takes {}, but {} given", sig_name, count(params.len(), "argument"), args.len()),
+                format!(
+                    "`{}` takes {}, but {} given",
+                    sig_name,
+                    count(params.len(), "argument"),
+                    args.len()
+                ),
             )
             .primary(span.clone(), "in this call"),
         );
@@ -5732,23 +6420,43 @@ fn builtin_method(
 ) -> Option<typed::Expr> {
     let name = method.kind.as_str();
     if let Type::Vec(item) | Type::Slice(item, _) = ty {
-        if let Some(result) = vec_method(env, receiver, place, value, item, method, args, span.clone()) {
+        if let Some(result) = vec_method(
+            env,
+            receiver,
+            place,
+            value,
+            item,
+            method,
+            args,
+            span.clone(),
+        ) {
             return Some(result);
         }
     }
     // The methods of text in the prelude, given the text as a `BStr`.
     if ty.is_text() {
-        if let Some(Some(id)) = env.functions.get(&format!("{}{}", PRELUDE_TEXT, name)).copied() {
+        if let Some(Some(id)) = env
+            .functions
+            .get(&format!("{}{}", PRELUDE_TEXT, name))
+            .copied()
+        {
             let text = deref_all(value.clone());
-            let text = if text.ty == Type::String { view(text) } else { text };
+            let text = if text.ty == Type::String {
+                view(text)
+            } else {
+                text
+            };
             return Some(call_fn(env, id, vec![text], args, None, span));
         }
     }
     if matches!(name, "chars" | "bytes") && ty.is_text() {
         env.error(
-            Diagnostic::error("E0301", format!("`{}()` can only be used in a `for` loop, for now", name))
-                .primary(span.clone(), "not what a `for` loop goes through")
-                .help(format!("write `for c in s.{}() {{ ... }}`", name)),
+            Diagnostic::error(
+                "E0301",
+                format!("`{}()` can only be used in a `for` loop, for now", name),
+            )
+            .primary(span.clone(), "not what a `for` loop goes through")
+            .help(format!("write `for c in s.{}() {{ ... }}`", name)),
         );
         return Some(error_expr(span));
     }
@@ -5761,7 +6469,12 @@ fn builtin_method(
         env.error(
             Diagnostic::error(
                 "E0206",
-                format!("`{}` takes {}, but {} given", name, count(wanted, "argument"), args.len()),
+                format!(
+                    "`{}` takes {}, but {} given",
+                    name,
+                    count(wanted, "argument"),
+                    args.len()
+                ),
             )
             .primary(span.clone(), "in this call"),
         );
@@ -5772,18 +6485,25 @@ fn builtin_method(
     }
     // The receiver is only looked at, through any references.
     let value = deref_all(value.clone());
-    let expr = |kind, ty| typed::Expr { kind, ty, span: span.clone() };
+    let expr = |kind, ty| typed::Expr {
+        kind,
+        ty,
+        span: span.clone(),
+    };
     Some(match name {
         "clone" => {
             if !env.is_clone(ty) {
-                let mut error = Diagnostic::error("E0236", format!("`{}` does not implement `Clone`", ty))
-                    .primary(method.span.clone(), "cannot be cloned");
+                let mut error =
+                    Diagnostic::error("E0236", format!("`{}` does not implement `Clone`", ty))
+                        .primary(method.span.clone(), "cannot be cloned");
                 error = match ty {
                     Type::Struct(named, _) | Type::Enum(named, _) => error.help(format!(
                         "add `#derive(Clone)` before `{}`'s declaration",
                         named.name
                     )),
-                    Type::Param(param) => error.help(format!("add the bound `{}: Clone`", param.name)),
+                    Type::Param(param) => {
+                        error.help(format!("add the bound `{}: Clone`", param.name))
+                    }
                     _ => error,
                 };
                 env.error(error);
@@ -5796,7 +6516,10 @@ fn builtin_method(
                 return Some(error_expr(span));
             }
             if *ty == Type::Unit {
-                env.error(Diagnostic::error("E0212", "cannot convert `()` to text").primary(span.clone(), "has no value"));
+                env.error(
+                    Diagnostic::error("E0212", "cannot convert `()` to text")
+                        .primary(span.clone(), "has no value"),
+                );
                 return Some(error_expr(span));
             }
             expr(typed::ExprKind::Concat(vec![value]), Type::String)
@@ -5823,7 +6546,10 @@ fn builtin_method(
             if matches!(text.kind, typed::ExprKind::Error) {
                 return Some(error_expr(span));
             }
-            expr(typed::ExprKind::Append(Box::new(value), Box::new(text)), Type::Unit)
+            expr(
+                typed::ExprKind::Append(Box::new(value), Box::new(text)),
+                Type::Unit,
+            )
         }
     })
 }
@@ -5843,7 +6569,11 @@ fn vec_method(
     use typed::VecOp;
     // The methods taking closures are the prelude's functions, given the
     // items as a slice.
-    if let Some(Some(id)) = env.functions.get(&format!("{}{}", PRELUDE_VEC, method.kind)).copied() {
+    if let Some(Some(id)) = env
+        .functions
+        .get(&format!("{}{}", PRELUDE_VEC, method.kind))
+        .copied()
+    {
         let value = deref_all(value.clone());
         let items = match &value.ty {
             Type::Vec(_) => slice_of(value, false),
@@ -5860,12 +6590,24 @@ fn vec_method(
         "remove" => (VecOp::Remove, vec![Type::Int64], item.clone()),
         "contains" => (VecOp::Contains, vec![item.clone()], Type::Bool),
         "clear" => (VecOp::Clear, vec![], Type::Unit),
-        "first" => (VecOp::First, vec![], Type::option(Type::Ref(Box::new(item.clone()), false))),
-        "last" => (VecOp::Last, vec![], Type::option(Type::Ref(Box::new(item.clone()), false))),
+        "first" => (
+            VecOp::First,
+            vec![],
+            Type::option(Type::Ref(Box::new(item.clone()), false)),
+        ),
+        "last" => (
+            VecOp::Last,
+            vec![],
+            Type::option(Type::Ref(Box::new(item.clone()), false)),
+        ),
         "reverse" => (VecOp::Reverse, vec![], Type::Unit),
         "split_at_mut" => {
             let half = Type::Slice(Box::new(item.clone()), true);
-            (VecOp::SplitAtMut, vec![Type::Int64], Type::Tuple(vec![half.clone(), half]))
+            (
+                VecOp::SplitAtMut,
+                vec![Type::Int64],
+                Type::Tuple(vec![half.clone(), half]),
+            )
         }
         _ => return None,
     };
@@ -5874,7 +6616,12 @@ fn vec_method(
         env.error(
             Diagnostic::error(
                 "E0206",
-                format!("`{}` takes {}, but {} given", name, count(params.len(), "argument"), args.len()),
+                format!(
+                    "`{}` takes {}, but {} given",
+                    name,
+                    count(params.len(), "argument"),
+                    args.len()
+                ),
             )
             .primary(span.clone(), "in this call"),
         );
@@ -5963,10 +6710,19 @@ enum Method {
 /// A trait method of a type: through a type parameter's bounds, or through
 /// the impls for it.
 fn find_trait_method(env: &TcEnv, ty: &Type, name: &str) -> Method {
-    let index_in = |trait_id: usize| env.types.traits[trait_id].methods.iter().position(|m| m.name == name);
+    let index_in = |trait_id: usize| {
+        env.types.traits[trait_id]
+            .methods
+            .iter()
+            .position(|m| m.name == name)
+    };
     let mut found: Vec<(usize, Method)> = Vec::new();
     if let Type::Param(param) = ty {
-        let bounds = env.type_params.get(param.id).map(|(_, _, b)| b.traits.clone()).unwrap_or_default();
+        let bounds = env
+            .type_params
+            .get(param.id)
+            .map(|(_, _, b)| b.traits.clone())
+            .unwrap_or_default();
         for trait_id in bounds {
             if let Some(index) = index_in(trait_id) {
                 found.push((trait_id, Method::Trait(trait_id, index)));
@@ -5988,7 +6744,12 @@ fn find_trait_method(env: &TcEnv, ty: &Type, name: &str) -> Method {
     match found.len() {
         0 => Method::Missing,
         1 => found.pop().map(|(_, m)| m).unwrap_or(Method::Missing),
-        _ => Method::Ambiguous(found.iter().map(|(t, _)| format!("`{}`", env.types.traits[*t].name)).collect()),
+        _ => Method::Ambiguous(
+            found
+                .iter()
+                .map(|(t, _)| format!("`{}`", env.types.traits[*t].name))
+                .collect(),
+        ),
     }
 }
 
@@ -5998,7 +6759,14 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
     if let ExprKind::Closure(params, body, is_move) = &target.kind {
         let value = infer_expr(env, value);
         let expected = Type::Fn(vec![value.ty.clone()], Box::new(Type::param(0, "_")));
-        let closure = check_closure(env, params, body, *is_move, Some(&expected), target.span.clone());
+        let closure = check_closure(
+            env,
+            params,
+            body,
+            *is_move,
+            Some(&expected),
+            target.span.clone(),
+        );
         let Type::Fn(param_types, ret) = closure.ty.clone() else {
             return error_expr(span);
         };
@@ -6017,7 +6785,11 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
     // a function, as a curried function does: that function is called.
     if let ExprKind::Call(callee, args) = &target.kind {
         if let ExprKind::Identifier(name) = &callee.kind {
-            let named = env.lookup(name).is_none().then(|| env.function_named(name).flatten()).flatten();
+            let named = env
+                .lookup(name)
+                .is_none()
+                .then(|| env.function_named(name).flatten())
+                .flatten();
             if let Some(id) = named {
                 let sig = &env.signatures[id.0];
                 if sig.params.len() == args.len() && matches!(sig.ret, Type::Fn(..)) {
@@ -6034,9 +6806,12 @@ fn infer_pipe(env: &mut TcEnv, value: &ast::Expr, target: &ast::Expr, span: Span
         _ => {
             infer_expr(env, value);
             env.error(
-                Diagnostic::error("E0217", "the right side of `|>` must be a function or a call")
-                    .primary(target.span.clone(), "not a function")
-                    .help("write `x |> f` or `x |> f(a)`, which call `f(x)` and `f(a, x)`"),
+                Diagnostic::error(
+                    "E0217",
+                    "the right side of `|>` must be a function or a call",
+                )
+                .primary(target.span.clone(), "not a function")
+                .help("write `x |> f` or `x |> f(a)`, which call `f(x)` and `f(a, x)`"),
             );
             return error_expr(span);
         }
@@ -6092,7 +6867,11 @@ fn infer_print(env: &mut TcEnv, name: &str, args: &[ast::Expr], span: Span) -> t
     let newline = name.ends_with("ln");
     let Some((format, values)) = args.split_first() else {
         if newline {
-            return print_expr(vec![PrintPart::Text("\n".to_string())], name.starts_with('e'), span);
+            return print_expr(
+                vec![PrintPart::Text("\n".to_string())],
+                name.starts_with('e'),
+                span,
+            );
         }
         env.error(
             Diagnostic::error("E0209", "`print` needs a format string")
@@ -6312,7 +7091,11 @@ fn only_literals(expr: &ast::Expr) -> bool {
 }
 
 fn literal_block(block: &ast::Block) -> bool {
-    block.kind.implicit_return.as_ref().is_some_and(only_literals)
+    block
+        .kind
+        .implicit_return
+        .as_ref()
+        .is_some_and(only_literals)
 }
 
 fn not(inner: typed::Expr, span: Span) -> typed::Expr {
@@ -6410,7 +7193,9 @@ fn method_key(ty: &Type) -> Option<String> {
 /// The names of a generic struct's or enum's type parameters, for messages.
 fn generic_names(type_names: &HashMap<String, Type>, name: &str) -> Vec<String> {
     match type_names.get(name) {
-        Some(Type::Struct(_, args) | Type::Enum(_, args)) => args.iter().map(|t| t.to_string()).collect(),
+        Some(Type::Struct(_, args) | Type::Enum(_, args)) => {
+            args.iter().map(|t| t.to_string()).collect()
+        }
         _ => Vec::new(),
     }
 }

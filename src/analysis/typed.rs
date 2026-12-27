@@ -106,7 +106,9 @@ impl Type {
             Type::Tuple(items) | Type::Struct(_, items) | Type::Enum(_, items) => {
                 items.iter().for_each(|t| t.type_params(found))
             }
-            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => inner.type_params(found),
+            Type::Ref(inner, _) | Type::Vec(inner) | Type::Slice(inner, _) => {
+                inner.type_params(found)
+            }
             Type::Fn(params, ret) => {
                 params.iter().for_each(|t| t.type_params(found));
                 ret.type_params(found);
@@ -127,7 +129,10 @@ impl Type {
     }
 
     pub fn is_aggregate(&self) -> bool {
-        matches!(self, Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(..))
+        matches!(
+            self,
+            Type::Tuple(_) | Type::Struct(..) | Type::Enum(..) | Type::Vec(_) | Type::Slice(..)
+        )
     }
 
     /// `Never` or `Error`, which are compatible with every type.
@@ -190,7 +195,9 @@ impl fmt::Display for Type {
             Type::Bool => f.write_str("bool"),
             Type::Char => f.write_str("char"),
             Type::Vec(item) => write!(f, "Vec<{}>", item),
-            Type::Slice(item, mutable) => write!(f, "&{}[{}]", if *mutable { "mut " } else { "" }, item),
+            Type::Slice(item, mutable) => {
+                write!(f, "&{}[{}]", if *mutable { "mut " } else { "" }, item)
+            }
             Type::Unit => f.write_str("()"),
             Type::String => f.write_str("String"),
             Type::BStr => f.write_str("BStr"),
@@ -221,7 +228,11 @@ impl fmt::Display for Type {
 }
 
 fn join_types(types: &[Type]) -> String {
-    types.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")
+    types
+        .iter()
+        .map(|t| t.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Index of `Option` in `Types::enums`; `None` is variant 0 and `Some` 1.
@@ -332,7 +343,10 @@ impl Default for Types {
                 EnumDef {
                     name: "Option".to_string(),
                     params: 1,
-                    variants: vec![variant("None", vec![]), variant("Some", vec![Type::param(0, "T")])],
+                    variants: vec![
+                        variant("None", vec![]),
+                        variant("Some", vec![Type::param(0, "T")]),
+                    ],
                     derives: both,
                 },
                 EnumDef {
@@ -378,7 +392,9 @@ impl Types {
         let copy = |t: &Type| self.is_copy_where(t, params);
         match ty {
             Type::Tuple(items) => items.iter().all(copy),
-            Type::Struct(named, args) => self.structs[named.id].derives.copy && args.iter().all(copy),
+            Type::Struct(named, args) => {
+                self.structs[named.id].derives.copy && args.iter().all(copy)
+            }
             Type::Enum(named, args) => self.enums[named.id].derives.copy && args.iter().all(copy),
             Type::Param(param) => params.get(param.id).is_some_and(|b| b.copy),
             // A `&mut` is the only way to the value while it lives, so it
@@ -418,8 +434,11 @@ impl Types {
             // last one dropped frees.
             Type::String | Type::Vec(_) | Type::Fn(..) | Type::Future(_) | Type::Task(_) => true,
             Type::Tuple(_) | Type::Struct(..) => self.fields(ty).iter().any(|t| self.needs_drop(t)),
-            Type::Enum(named, args) => (0..self.enums[named.id].variants.len())
-                .any(|v| self.variant_fields(named, args, v).iter().any(|t| self.needs_drop(t))),
+            Type::Enum(named, args) => (0..self.enums[named.id].variants.len()).any(|v| {
+                self.variant_fields(named, args, v)
+                    .iter()
+                    .any(|t| self.needs_drop(t))
+            }),
             _ => false,
         }
     }
@@ -443,19 +462,45 @@ impl Types {
     /// `BStr` in it, however deep, a struct's fields included. A type
     /// parameter could be one when `params_may`.
     pub fn may_borrow(&self, ty: &Type, params_may: bool) -> bool {
-        let may = |t: &Type| self.may_borrow(t, params_may);
-        match ty {
+        self.any_part(ty, |t| match t {
             // A closure may hold borrows of what it captured.
             // A future holds what its `async fn` was given.
-            Type::Ref(..) | Type::BStr | Type::Slice(..) | Type::Fn(..) | Type::Future(_) | Type::Task(_) => true,
+            Type::Ref(..)
+            | Type::BStr
+            | Type::Slice(..)
+            | Type::Fn(..)
+            | Type::Future(_)
+            | Type::Task(_) => true,
             Type::Param(_) => params_may,
-            Type::Tuple(items) => items.iter().any(may),
-            Type::Vec(item) => may(item),
-            Type::Struct(..) => self.fields(ty).iter().any(may),
-            Type::Enum(named, args) => (0..self.enums[named.id].variants.len())
-                .any(|v| self.variant_fields(named, args, v).iter().any(may)),
             _ => false,
+        })
+    }
+
+    pub fn any_part(&self, ty: &Type, test: impl Fn(&Type) -> bool) -> bool {
+        let mut stack = vec![ty.clone()];
+        let mut seen: std::collections::HashSet<Type> = std::collections::HashSet::new();
+        while let Some(t) = stack.pop() {
+            if test(&t) {
+                return true;
+            }
+            if seen.contains(&t) {
+                continue;
+            }
+            match &t {
+                Type::Tuple(_) | Type::Struct(..) => stack.extend(self.fields(&t)),
+                Type::Enum(named, args) => {
+                    for variant in 0..self.enums[named.id].variants.len() {
+                        stack.extend(self.variant_fields(named, args, variant));
+                    }
+                }
+                Type::Vec(item) | Type::Slice(item, _) | Type::Ref(item, _) => {
+                    stack.push((**item).clone())
+                }
+                _ => {}
+            }
+            seen.insert(t);
         }
+        false
     }
 
     /// Which parameters, by position, a function's result may borrow from,
@@ -478,7 +523,11 @@ impl Types {
         };
         (0..params.len())
             .filter(|&i| {
-                let elided = if self_by_ref { i == 0 } else { self.may_borrow(&params[i], true) };
+                let elided = if self_by_ref {
+                    i == 0
+                } else {
+                    self.may_borrow(&params[i], true)
+                };
                 elided || carries(&params[i])
             })
             .collect()
@@ -588,7 +637,11 @@ pub struct For {
 #[derive(Debug, Clone)]
 pub enum ForSource {
     /// `a..b` or `a..=b`.
-    Range { start: Expr, end: Expr, inclusive: bool },
+    Range {
+        start: Expr,
+        end: Expr,
+        inclusive: bool,
+    },
     /// `for x in v`: the `Vec` is taken, and each item with it.
     Items(Expr),
     /// `for x in &v` or `&mut v`: a reference to the `Vec`, and whether it
@@ -724,7 +777,10 @@ pub enum VecOp {
 impl VecOp {
     /// Whether it changes the length, which only a `Vec` can.
     pub fn resizes(self) -> bool {
-        matches!(self, VecOp::Push | VecOp::Pop | VecOp::Insert | VecOp::Remove | VecOp::Clear)
+        matches!(
+            self,
+            VecOp::Push | VecOp::Pop | VecOp::Insert | VecOp::Remove | VecOp::Clear
+        )
     }
 
     /// Whether it changes the items, or lends them to change: through a
@@ -935,9 +991,13 @@ impl Type {
             }
             (Type::Ref(a, m), Type::Ref(b, n)) => m == n && a.matches(b, solved),
             (Type::Fn(a, x), Type::Fn(b, y)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.matches(b, solved)) && x.matches(y, solved)
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| a.matches(b, solved))
+                    && x.matches(y, solved)
             }
-            (Type::Future(a), Type::Future(b)) | (Type::Task(a), Type::Task(b)) => a.matches(b, solved),
+            (Type::Future(a), Type::Future(b)) | (Type::Task(a), Type::Task(b)) => {
+                a.matches(b, solved)
+            }
             (Type::Vec(a), Type::Vec(b)) => a.matches(b, solved),
             (Type::Slice(a, m), Type::Slice(b, n)) => m == n && a.matches(b, solved),
             (pattern, actual) => pattern == actual,
@@ -1140,7 +1200,9 @@ impl Block {
     pub fn exprs(&self, f: &mut dyn FnMut(&Expr)) {
         for stmt in &self.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Expr(value) => f(value),
+                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Expr(value) => {
+                    f(value)
+                }
                 Stmt::Assign(target, value) => {
                     f(value);
                     f(target);
@@ -1180,7 +1242,9 @@ impl Block {
     pub fn exprs_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for stmt in &mut self.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Expr(value) => f(value),
+                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Expr(value) => {
+                    f(value)
+                }
                 Stmt::Assign(target, value) => {
                     f(value);
                     f(target);
