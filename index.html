@@ -1,248 +1,1218 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Cobblr CLI Tutorial</title>
-    <style>
-      body {
-        font-family: Arial, sans-serif;
-        background-color: #ffffff;
-        color: #1a1a1a;
-        margin: 0;
-        padding: 0;
-        line-height: 1.6;
-      }
-      header {
-        background: #223b2a;
-        padding: 20px;
-        text-align: center;
-        font-size: 2rem;
-        font-weight: bold;
-        color: #b6ffb0;
-        border-bottom: 3px solid #3c5f47;
-      }
-      main {
-        padding: 20px 15%;
-      }
-      h2 {
-        color: #2d4a35;
-        margin-top: 40px;
-      }
-      code,
-      pre {
-        background: transparent;
-        padding: 0;
-        margin: 0;
-        border: none;
-      }
-      .section {
-        margin-bottom: 40px;
-      }
-    </style>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    <link
-      rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"
-    />
-    <script>
-      hljs.highlightAll();
-    </script>
-  </head>
-  <body>
-    <header>Make a simple CLI Program In Cobblr</header>
-    <main>
-      <div class="section">
-        <p>
-          Prerequisites: Basic knowledge in programming (functions variables,
-          data types, etc.) This tutorial does not assume that you know Cobblr
-          Syntax.
-        </p>
-      </div>
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Learn Cobblr in Y Minutes</title>
+<style>
+  :root {
+    --bg: #0b100d;
+    --bg-2: #0f1612;
+    --panel: #111a15;
+    --code: #0a0f0c;
+    --line: #1d2a22;
+    --text: #d5e2d9;
+    --muted: #8a9e91;
+    --dim: #5d7064;
+    --green: #5ee08f;
+    --green-2: #3cb86c;
+    --green-soft: rgba(94, 224, 143, 0.1);
+    --mint: #a7f3c7;
+    --teal: #6fd6c6;
+    --amber: #e8c87a;
+    --rose: #f08f8f;
+    --violet: #b9a3f5;
+    --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 500px at 15% -10%, rgba(60, 184, 108, 0.14), transparent 60%),
+      radial-gradient(900px 400px at 100% 0%, rgba(111, 214, 198, 0.06), transparent 60%),
+      var(--bg);
+    background-attachment: fixed;
+    color: var(--text);
+    font: 16px/1.65 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection { background: rgba(94, 224, 143, 0.28); }
+  a { color: var(--green); text-decoration: none; }
+  a:hover { text-decoration: underline; }
 
-      <div class="section">
-        <h2>Step 1: Creating a Project!</h2>
-        <p>
-          Cobblr uses a simple project structure with an optional config.Toml
-          file. So, to start, create a folder named CLI-WC-Cobblr/. Next, you
-          need to move inside of the folder (using cd ‘CLI-WC-Cobblr’) then
-          create your main.cblr file.
-        </p>
-      </div>
+  .layout {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 56px;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 32px;
+  }
+  nav {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    max-height: 100vh;
+    overflow-y: auto;
+    padding: 40px 0 32px;
+  }
+  .brand {
+    font: 700 20px/1 var(--mono);
+    color: var(--green);
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+  }
+  .brand::before { content: "▍"; color: var(--green-2); margin-right: 2px; }
+  .version { font: 12px var(--mono); color: var(--dim); margin-bottom: 28px; }
+  nav ol { list-style: none; margin: 0; padding: 0; }
+  nav li a {
+    display: flex;
+    gap: 10px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 14px;
+    border-left: 2px solid transparent;
+  }
+  nav li a span { font: 12px/22px var(--mono); color: var(--dim); min-width: 18px; }
+  nav li a:hover { color: var(--text); background: var(--green-soft); text-decoration: none; }
+  nav li a.active { color: var(--green); border-left-color: var(--green); background: var(--green-soft); }
+  nav li a.active span { color: var(--green-2); }
 
-      <div class="section">
-        <h2>Step 2: Hello World!</h2>
-        <p>
-          Following the age-old standard of creating a project, let's start with
-          printing “Hello World!”. In your main.cblr file add the following
-          code:
-        </p>
-        <pre><code class="language-rust">fn main() -> () {
-	std::io::println("Hello World!")
+  main { padding: 56px 0 120px; min-width: 0; }
+  header.hero { margin-bottom: 56px; }
+  .eyebrow {
+    font: 12px var(--mono);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--green-2);
+    margin-bottom: 10px;
+  }
+  h1 {
+    font-size: clamp(34px, 5vw, 50px);
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    margin: 0 0 18px;
+    font-weight: 750;
+  }
+  h1 em { font-style: normal; color: var(--green); font-family: var(--mono); font-weight: 700; letter-spacing: -0.04em; }
+  .intro { color: var(--muted); max-width: 680px; margin: 0 0 10px; }
+  .intro code, .lead code, li code, td code {
+    font: 0.88em var(--mono);
+    color: var(--mint);
+    background: var(--green-soft);
+    padding: 1px 6px;
+    white-space: nowrap;
+    font-variant-ligatures: none;
+    border-radius: 4px;
+  }
+  .tagline {
+    display: inline-block;
+    margin-top: 14px;
+    font: 13px var(--mono);
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 5px 14px;
+    background: var(--bg-2);
+  }
+
+  section { margin: 0 0 64px; }
+  h2 {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    font-size: 25px;
+    letter-spacing: -0.02em;
+    margin: 0 0 8px;
+    padding-top: 8px;
+    font-weight: 700;
+  }
+  h2 .num { font: 600 14px var(--mono); color: var(--green); opacity: 0.85; }
+  .lead { color: var(--muted); margin: 0 0 16px; max-width: 720px; }
+
+  pre {
+    position: relative;
+    margin: 0 0 16px;
+    background: var(--code);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.8);
+  }
+  pre::before {
+    content: attr(data-label);
+    display: block;
+    padding: 9px 16px;
+    font: 12px var(--mono);
+    color: var(--dim);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-2);
+  }
+  pre code {
+    display: block;
+    padding: 18px 20px;
+    overflow-x: auto;
+    font: 13.5px/1.7 var(--mono);
+    color: var(--text);
+    tab-size: 4;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+  }
+  .copy {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    font: 12px var(--mono);
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 2px 10px;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .copy:hover { color: var(--green); border-color: var(--green-2); }
+
+  /* Syntax colors */
+  .c-com { color: var(--dim); font-style: italic; }
+  .c-out { color: var(--green-2); font-style: normal; }
+  .c-str { color: var(--amber); }
+  .c-num { color: var(--rose); }
+  .c-kw { color: var(--green); font-weight: 600; }
+  .c-ty { color: var(--teal); }
+  .c-fn { color: var(--mint); }
+  .c-op { color: var(--violet); }
+  .c-attr { color: var(--violet); font-style: italic; }
+  .c-prompt { color: var(--green-2); user-select: none; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; margin: 0 0 16px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
+  td:first-child { white-space: nowrap; }
+  ul.plain { color: var(--muted); padding-left: 20px; margin: 0 0 16px; }
+  ul.plain li { margin: 4px 0; }
+  ul.plain li::marker { color: var(--green-2); }
+
+  footer { color: var(--dim); font-size: 14px; border-top: 1px solid var(--line); padding-top: 24px; }
+
+  @media (max-width: 960px) {
+    .layout { grid-template-columns: 1fr; gap: 0; padding: 0 20px; }
+    nav { position: static; max-height: none; padding: 28px 0 0; }
+    nav ol { display: flex; flex-wrap: wrap; gap: 4px; }
+    nav li a { border-left: 0; padding: 3px 10px; background: var(--bg-2); }
+    main { padding-top: 32px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="brand">cobblr</div>
+  <div class="version">v1.1.0 · tutorial</div>
+  <ol>
+<li><a href="#start"><span>00</span>Getting started</a></li>
+<li><a href="#basics"><span>01</span>Basics</a></li>
+<li><a href="#values"><span>02</span>Values &amp; types</a></li>
+<li><a href="#text"><span>03</span>Text</a></li>
+<li><a href="#control"><span>04</span>Control flow</a></li>
+<li><a href="#functions"><span>05</span>Functions</a></li>
+<li><a href="#tuples"><span>06</span>Tuples</a></li>
+<li><a href="#structs"><span>07</span>Structs &amp; methods</a></li>
+<li><a href="#enums"><span>08</span>Enums &amp; match</a></li>
+<li><a href="#option"><span>09</span>Option, Result, ?</a></li>
+<li><a href="#vecs"><span>10</span>Vec &amp; slices</a></li>
+<li><a href="#ownership"><span>11</span>Ownership</a></li>
+<li><a href="#closures"><span>12</span>Closures &amp; pipes</a></li>
+<li><a href="#traits"><span>13</span>Traits &amp; generics</a></li>
+<li><a href="#modules"><span>14</span>Globals &amp; modules</a></li>
+<li><a href="#std"><span>15</span>Standard library</a></li>
+<li><a href="#async"><span>16</span>Async</a></li>
+<li><a href="#together"><span>17</span>All together</a></li>
+<li><a href="#notyet"><span>18</span>Not yet</a></li>
+  </ol>
+</nav>
+<main>
+<header class="hero">
+  <div class="eyebrow">Learn X in Y minutes · where X = Cobblr</div>
+  <h1>Learn <em>Cobblr</em> in Y minutes</h1>
+  <p class="intro">
+    Cobblr is a compiled, multi-paradigm systems language: ownership and borrowing
+    like Rust, closures, currying and pipes like Haskell, and familiar syntax like C#.
+    It compiles to native code through LLVM.
+  </p>
+  <p class="intro">
+    Every snippet below is a complete program that runs on Cobblr 1.1.0.
+    Lines ending in <code>// =&gt; ...</code> show what they print.
+  </p>
+  <span class="tagline">Safe like Rust · expressive like Haskell · familiar like C#</span>
+</header>
+
+<section id="start">
+<h2><span class="num">00</span>Getting started</h2>
+<p class="lead">Install from the <a href="https://github.com/SaffronG/Cobblr/releases/latest">latest release</a>. Building programs needs clang 15 or later. Source files end in <code>.cblr</code>.</p>
+<pre><code class="sh" data-label="terminal">$ cobblr new hello                  # hello/main.cblr + hello/config.toml
+$ cobblr run hello/main.cblr        # compile and run
+$ cobblr run wc.cblr -- "a b c"     # arguments after --
+$ cobblr check main.cblr            # type and borrow check only
+$ cobblr build main.cblr -o app     # write an executable
+$ cobblr build main.cblr --emit-llvm # write LLVM IR instead
+$ cobblr main.cblr                  # print the syntax tree
+$ cobblr new gitignore              # write a .gitignore here
+$ NO_COLOR=1 cobblr check x.cblr    # errors without color</code></pre>
+<pre><code class="toml" data-label="config.toml (beside the file being built)">[project]
+name = "hello"
+version = "0.1.0"
+
+[build]
+type = "exe"   # "exe" (or "bin") for an executable, "llvm" for LLVM IR</code></pre>
+</section>
+
+<section id="basics">
+<h2><span class="num">01</span>Basics</h2>
+<p class="lead">Comments, <code>main</code>, and printing. <code>print</code>, <code>println</code>, <code>eprint</code> and <code>eprintln</code> are built in; each <code>{}</code> takes the next argument.</p>
+<pre><code class="cblr">// Line comments start with two slashes.
+# A lone hash starts a comment too.
+
+// Every program starts at `main`.
+fn main() {
+    println("Hello, world!");         // =&gt; Hello, world!
+    print("no newline, ");            // print does not add one
+    println();                        // ... println() alone ends the line
+
+    // `{}` in the format string is replaced by the next argument.
+    println("{} + {} = {}", 1, 2, 1 + 2);   // =&gt; 1 + 2 = 3
+
+    // Anything printable works: tuples, Options, Vecs, structs...
+    println("{} {}", (1, true), [1, 2, 3]); // =&gt; (1, true) [1, 2, 3]
+
+    // A piped value becomes the last argument, even to println.
+    20 |&gt; println("{} {}", 10);       // =&gt; 10 20
+
+    // eprint / eprintln write to stderr.
+    eprintln("warning: {}", "careful");
+}
+</code></pre>
+</section>
+
+<section id="values">
+<h2><span class="num">02</span>Values &amp; types</h2>
+<p class="lead">Immutable by default. <code>int</code> is 64-bit and the default for integer literals; <code>f64</code> is the default for floats. Integer overflow panics instead of wrapping.</p>
+<pre><code class="cblr">fn main() {
+    // `let` binds a name. Bindings are immutable by default.
+    let x = 5;                 // type inferred: int (64-bit)
+    let y: i32 = 7;            // or annotated
+    let mut count = 0;         // `mut` allows reassignment
+    count += 1;                // also -= *= /= %=
+
+    // Shadowing: a new `let` with the same name replaces the old one.
+    let x = x * 2;
+    println("{} {} {}", x, y, count);       // =&gt; 10 7 1
+
+    // Number types: int (= 64-bit), i32, i64, f32, f64.
+    let big: i64 = 9223372036854775807;
+    let pi: f64 = 3.14159;
+    let half: f32 = 0.5;
+    let sci = 1.5e3;                        // floats are f64 by default
+    println("{} {} {} {}", big, pi, half, sci); // =&gt; 9223372036854775807 3.14159 0.5 1500
+
+    // bool and char
+    let ok: bool = true &amp;&amp; !false || false;
+    let c: char = 'é';
+    println("{} {} {}", ok, c, 'a' &lt; 'b');  // =&gt; true é true
+
+    // Unit `()` is the empty value; functions with no result return it.
+    let nothing: () = ();
+
+    // Arithmetic. Integer division truncates toward zero.
+    println("{} {} {}", 1 + 2 * 3, -7 / 4, 7 % 3);   // =&gt; 7 -1 1
+
+    // Comparison: == != &lt; &gt; &lt;= &gt;=
+    println("{} {}", 3 &lt;= 3, 2 != 2);       // =&gt; true false
+
+    // Bitwise: &amp; | ^ &lt;&lt; &gt;&gt; and ! (not) on integers.
+    println("{} {} {}", 12 &amp; 10, 12 | 10, 12 ^ 10);   // =&gt; 8 14 6
+    println("{} {}", 1 &lt;&lt; 10, !0);                    // =&gt; 1024 -1
+
+    // Casts with `as`.
+    println("{} {} {}", 4294967297 as i32, 'x' as int, 7 as f64 / 2.0); // =&gt; 1 120 3.5
+
+    // Overflow, division by zero and out-of-bounds indexing panic at runtime:
+    //   let n: i32 = 2147483647 + 1;   // panic: integer overflow
+}
+</code></pre>
+</section>
+
+<section id="text">
+<h2><span class="num">03</span>Text</h2>
+<p class="lead">Two text types: <code>BStr</code> is borrowed text (every literal is one), <code>String</code> is owned. <code>++</code> builds a new <code>String</code> from text and any printable value.</p>
+<pre><code class="cblr">fn main() {
+    // String literals are `BStr`: borrowed, static, freely copyable text.
+    let hi: BStr = "hi there";
+    println("{} {}", hi, hi.len());              // =&gt; hi there 8
+
+    // `String` is owned, growable text.
+    let mut name: String = "Bob".to_string();    // or "Bob".into()
+    name.push_str(" Smith");
+    let empty = String::new();
+    println("[{}] [{}]", name, empty);           // =&gt; [Bob Smith] []
+
+    // `++` joins text with ANY printable value into a new String.
+    let s = "n = " ++ 42 ++ ", ok = " ++ true ++ ", " ++ 'c';
+    println("{}", s);                            // =&gt; n = 42, ok = true, c
+
+    // `&amp;s` lends a String where a BStr is wanted.
+    let view: BStr = &amp;name;
+
+    // Escapes: \n \t \\ \" \'
+    println("tab\tand \"quotes\"");
+
+    // Comparison is by bytes.
+    println("{} {}", name == "Bob Smith", "apple" &lt; "banana"); // =&gt; true true
+
+    // Slicing by byte range gives a BStr (panics off a char boundary).
+    let text = "hello world".to_string();
+    println("{} {} {}", text[0..5], text[6..], "abc"[1..=2]); // =&gt; hello world bc
+
+    // Methods (on String and BStr):
+    println("[{}]", "  padded  ".trim());                 // =&gt; [padded]
+    println("{}", "a,b,,c".split(","));                   // =&gt; ["a", "b", "", "c"]
+    println("{}", "one\ntwo\r\nthree".lines());           // =&gt; ["one", "two", "three"]
+    println("{} {}", "abc".starts_with("ab"), "abc".ends_with("bc")); // =&gt; true true
+    println("{} {}", "abc".contains("b"), "abc".find("c"));           // =&gt; true Some(2)
+    println("{}", "a-b-c".replace("-", "+"));             // =&gt; a+b+c
+    println("{} {}", "MiXed".to_upper(), "MiXed".to_lower()); // =&gt; MIXED mixed
+    println("{} {}", "42".parse_int(), "2.5".parse_float()); // =&gt; Ok(42) Ok(2.5)
+    println("{}", "4x".parse_int());     // =&gt; Err("not an integer: \"4x\"")
+
+    // Characters and bytes, one at a time.
+    for c in "héllo".chars() { print("{} ", c); }  // =&gt; h é l l o
+    println();
+    for b in "hé".bytes() { print("{} ", b); }     // =&gt; 104 195 169
+    println();
+
+    // Anything printable converts with .to_string()
+    println("{}", 12.to_string() ++ (1, 2).to_string()); // =&gt; 12(1, 2)
+}
+</code></pre>
+</section>
+
+<section id="control">
+<h2><span class="num">04</span>Control flow</h2>
+<p class="lead"><code>if</code>, <code>while</code>, <code>loop</code> and <code>for</code>. Conditions take no parentheses; bodies always take braces.</p>
+<pre><code class="cblr">fn main() {
+    let n = 7;
+
+    // `if` is an expression: no parentheses, braces required.
+    let size = if n &lt; 5 { "small" } else if n &lt; 10 { "medium" } else { "big" };
+    println("{}", size);                     // =&gt; medium
+
+    // while
+    let mut i = 0;
+    while i &lt; 3 { i += 1; }
+
+    // loop runs until `break` (or `return`).
+    loop {
+        i += 1;
+        if i &lt; 5 { continue; }
+        break;
+    }
+    println("{}", i);                        // =&gt; 5
+
+    // for over ranges: a..b excludes b, a..=b includes it.
+    let mut sum = 0;
+    for k in 0..10 { sum += k; }             // 0 to 9
+    for k in 1..=10 { sum += k; }            // 1 to 10
+    for _ in 0..3 { sum -= 1; }              // `_` ignores the value
+    println("{}", sum);                      // =&gt; 97
+
+    // for over a Vec (see the Vec section for borrowing forms).
+    for word in ["a", "b"] { print("{} ", word); }
+    println();                               // =&gt; a b
+
+    // A bare block is a statement with its own scope.
+    {
+        let temp = "only lives in this block".to_string();
+        println("{}", temp);
+    }                                        // `temp` is dropped here
+}
+</code></pre>
+</section>
+
+<section id="functions">
+<h2><span class="num">05</span>Functions</h2>
+<p class="lead">The last expression of a function, without a <code>;</code>, is its result. Order of declaration does not matter.</p>
+<pre><code class="cblr">// Parameters are typed; `-&gt; T` gives the result type.
+fn add(a: int, b: int) -&gt; int {
+    a + b              // the last expression (no `;`) is returned
+}
+
+// `return` leaves early.
+fn abs(x: int) -&gt; int {
+    if x &lt; 0 { return -x; }
+    x
+}
+
+// No `-&gt;` means the function returns unit `()`.
+fn greet(name: BStr) {
+    println("hi {}", name);
+}
+
+// Several results: return a tuple.
+fn min_max(a: int, b: int) -&gt; (int, int) {
+    if a &lt; b { (a, b) } else { (b, a) }
+}
+
+// Curried: two parameter groups, given one call at a time.
+fn add_to(a: int)(b: int) -&gt; int { a + b }
+
+// Generic over any type T.
+fn identity&lt;T&gt;(x: T) -&gt; T { x }
+fn swap&lt;A, B&gt;(p: (A, B)) -&gt; (B, A) { (p.1, p.0) }
+
+fn main() {
+    println("{} {}", add(2, 3), abs(-4));    // =&gt; 5 4
+    greet("ann");                            // =&gt; hi ann
+    let (lo, hi) = min_max(9, 4);
+    println("{} {}", lo, hi);                // =&gt; 4 9
+
+    let add10 = add_to(10);                  // fn(int) -&gt; int
+    println("{} {}", add10(5), add_to(1)(2)); // =&gt; 15 3
+
+    println("{} {}", identity("same"), swap((1, true))); // =&gt; same (true, 1)
+
+    // Functions may be declared after they are used.
+    println("{}", later());                  // =&gt; 42
+}
+
+fn later() -&gt; int { 42 }
+</code></pre>
+</section>
+
+<section id="tuples">
+<h2><span class="num">06</span>Tuples</h2>
+<p class="lead">Fixed-size, mixed-type groups, read with <code>.0</code>, <code>.1</code>, … and taken apart with patterns.</p>
+<pre><code class="cblr">fn main() {
+    // Tuples: fixed-size groups of mixed types.
+    let t = (1, true, 2.5);
+    println("{} {} {}", t.0, t.1, t.2);      // =&gt; 1 true 2.5
+    let (a, (b, _)) = (1, (2, 3));           // destructuring, nested, `_` skips
+    let mut p = ((0, 0), 5);
+    p.0.1 = 42;                              // nested field assignment
+    p.1 += 1;
+    println("{} {} {}", a, b, p);            // =&gt; 1 2 ((0, 42), 6)
+    let (mut lo, hi) = (0, 10);              // `mut` on single names
+    println("{}", (5,));                     // =&gt; (5,)   a one-item tuple
+}
+</code></pre>
+</section>
+
+<section id="structs">
+<h2><span class="num">07</span>Structs &amp; methods</h2>
+<p class="lead">Struct literals use <code>Type &lt;- (field: value)</code>. Methods take <code>&amp;self</code>, <code>&amp;mut self</code> or <code>self</code>, or no self at all.</p>
+<pre><code class="cblr">// A struct groups named fields. Fields may have default values.
+struct Rect {
+    w: int,
+    h: int = 1,
+}
+
+// #derive adds Clone, Copy and/or PartialEq (==, !=).
+#derive(Clone, Copy, PartialEq)
+struct Point { x: int, y: int }
+
+struct Empty {}
+
+// Methods go in `impl` blocks.
+impl Rect {
+    // No `self`: an associated function, called as Rect::new(..).
+    // `Self` names the type being implemented.
+    fn new(w: int, h: int) -&gt; Self {
+        Self &lt;- (w: w, h: h)
+    }
+
+    fn area(&amp;self) -&gt; int { self.w * self.h }        // borrows
+    fn grow(&amp;mut self, by: int) { self.w += by; }    // borrows mutably
+    fn into_pair(self) -&gt; (int, int) { (self.w, self.h) } // consumes
+}
+
+// A type can have several impl blocks.
+impl Rect {
+    fn describe(&amp;self) { println("{}x{}", self.w, self.h); }
+}
+
+fn main() {
+    // Build with `Type &lt;- (field: value, ...)`. Omitted fields use defaults.
+    let tall = Rect &lt;- (w: 2, h: 5);
+    let flat = Rect &lt;- (w: 3);               // h = 1
+    let p = Point &lt;- (y: 2, x: 1);           // any order
+    println("{}", p);                        // =&gt; Point { x: 1, y: 2 }
+    println("{}", Empty &lt;- ());              // =&gt; Empty
+
+    let mut r = Rect::new(2, 3);
+    r.grow(1);
+    r.describe();                            // =&gt; 3x3
+    println("{} {}", r.area(), Rect::area(&amp;flat)); // =&gt; 9 3
+    println("{}", tall.into_pair());         // =&gt; (2, 5)   `tall` is moved now
+
+    // Fields are read and assigned with `.`
+    let mut q = p;                           // Point is Copy: `p` stays usable
+    q.x += 10;
+    println("{} {}", q.x, p == q);           // =&gt; 11 false
+}
+</code></pre>
+</section>
+
+<section id="enums">
+<h2><span class="num">08</span>Enums &amp; match</h2>
+<p class="lead">Enums are tagged unions. <code>match</code> checks that every case is covered, and is an expression.</p>
+<pre><code class="cblr">// Enum variants may carry data.
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Dot,
+}
+
+#derive(Copy, PartialEq)
+enum Color { Red, Green, Blue }
+
+// Enums get methods too.
+impl Color {
+    fn next(self) -&gt; Color {
+        match self {
+            Color::Red =&gt; Color::Green,
+            Color::Green =&gt; Color::Blue,
+            Color::Blue =&gt; Color::Red,
+        }
+    }
+}
+
+// `match` must cover every case; it is an expression.
+fn area(s: Shape) -&gt; f64 {
+    match s {
+        Shape::Circle(r) =&gt; 3.0 * r * r,     // bind the payload
+        Shape::Rect(w, h) =&gt; w * h,
+        Shape::Dot =&gt; 0.0,
+    }
+}
+
+fn name(n: int) -&gt; BStr {
+    match n {
+        0 =&gt; "zero",                         // literal
+        1 | 2 | 3 =&gt; "few",                  // or-pattern
+        x if x &lt; 0 =&gt; "negative",            // guard
+        (|x| x &lt; 100 end) =&gt; "some",         // closure test: matches when true
+        _ =&gt; "lots",                         // wildcard
+    }
+}
+
+fn main() {
+    println("{}", area(Shape::Rect(3.0, 4.0)));      // =&gt; 12
+    println("{}", Shape::Circle(1.5));               // =&gt; Shape::Circle(1.5)
+    println("{} {}", Color::Red.next(), Color::Blue == Color::Blue); // =&gt; Color::Green true
+
+    for n in [0, 2, -5, 50, 500] { print("{} ", name(n)); }
+    println();                                       // =&gt; zero few negative some lots
+
+    // Patterns nest through tuples and enums.
+    let pair = (Color::Red, Shape::Circle(1.0));
+    let n = match pair {
+        (Color::Red | Color::Green, Shape::Circle(r)) =&gt; r as int + 10,
+        (_, _) =&gt; 0,
+    };
+    println("{}", n);                                // =&gt; 11
+
+    // Text can be matched too.
+    let cmd = "stop";
+    match cmd {
+        "go" =&gt; println("going"),
+        "stop" =&gt; println("stopping"),               // =&gt; stopping
+        other =&gt; println("unknown {}", other),
+    }
+}
+</code></pre>
+</section>
+
+<section id="option">
+<h2><span class="num">09</span>Option, Result &amp; ?</h2>
+<p class="lead">No null and no exceptions: absence is <code>Option</code>, failure is <code>Result</code>, and <code>?</code> passes either one up.</p>
+<pre><code class="cblr">// Option&lt;T&gt;: Some(value) or None.
+fn half(n: int) -&gt; Option&lt;int&gt; {
+    if n % 2 == 0 { Some(n / 2) } else { None }
+}
+
+// Result&lt;T, E&gt;: Ok(value) or Err(error).
+fn divide(a: int, b: int) -&gt; Result&lt;int, String&gt; {
+    if b == 0 {
+        return Err("cannot divide by zero".to_string());
+    }
+    Ok(a / b)
+}
+
+// `?` unwraps Some/Ok, or returns the None/Err from the function early.
+fn quarter(n: int) -&gt; Option&lt;int&gt; {
+    let h = half(n)?;
+    half(h)
+}
+
+fn ratio_sum(a: int, b: int) -&gt; Result&lt;int, String&gt; {
+    Ok(divide(a, b)? + divide(b, a)?)
+}
+
+fn main() {
+    println("{} {}", half(10), half(7));             // =&gt; Some(5) None
+    println("{} {}", quarter(12), quarter(6));       // =&gt; Some(3) None
+    println("{}", ratio_sum(4, 2));                  // =&gt; Ok(2)
+    println("{}", ratio_sum(4, 0));                  // =&gt; Err("cannot divide by zero")
+
+    match divide(10, 3) {
+        Ok(q) if q &gt; 2 =&gt; println("big {}", q),      // =&gt; big 3
+        Ok(q) =&gt; println("small {}", q),
+        Err(e) =&gt; println("error: {}", e),
+    }
+
+    // Compare with == ; None takes its type from the other side.
+    let x = half(4);
+    println("{} {}", x == None, x == Some(2));       // =&gt; false true
+}
+</code></pre>
+</section>
+
+<section id="vecs">
+<h2><span class="num">10</span>Vec &amp; slices</h2>
+<p class="lead"><code>[a, b, c]</code> is a <code>Vec</code>. A range in brackets gives a slice, <code>&amp;[T]</code> or <code>&amp;mut [T]</code>, a view into it.</p>
+<pre><code class="cblr">fn main() {
+    // `[...]` builds a Vec&lt;T&gt;: a growable list.
+    let mut v = [3, 1, 4];
+    let empty: Vec&lt;int&gt; = [];                // an empty Vec needs a type
+    let also: Vec&lt;String&gt; = Vec::new();
+
+    v.push(1);
+    v[0] = 10;                               // index (panics out of bounds)
+    println("{} {} {}", v, v.len(), v[0]);   // =&gt; [10, 1, 4, 1] 4 10
+
+    println("{} {}", v.pop(), v);            // =&gt; Some(1) [10, 1, 4]
+    v.insert(0, -1);
+    println("{} {}", v.remove(1), v);        // =&gt; 10 [-1, 1, 4]
+    println("{} {}", v.contains(4), v.is_empty()); // =&gt; true false
+    println("{} {}", v.first(), v.last());   // =&gt; Some(-1) Some(4)
+    v.reverse();
+    println("{}", v);                        // =&gt; [4, 1, -1]
+    let copy = v.clone();
+    v.clear();
+    println("{} {}", v, copy == [4, 1, -1]); // =&gt; [] true
+
+    // Slices: a borrowed view of part of a Vec, typed &amp;[T].
+    let n = [1, 2, 3, 4, 5];
+    println("{} {} {}", n[1..3], n[..2], n[3..]);   // =&gt; [2, 3] [1, 2] [4, 5]
+    let middle: &amp;[int] = n[1..=3];
+    println("{} {}", middle, middle.len());  // =&gt; [2, 3, 4] 3
+
+    // &amp;mut slices change the Vec they view.
+    let mut m = [1, 2, 3, 4];
+    let tail = &amp;mut m[2..];
+    tail[0] = 30;
+    let (front, back) = m.split_at_mut(2);   // two non-overlapping halves
+    front[0] = back[1];
+    println("{}", m);                        // =&gt; [4, 2, 30, 4]
+
+    // Three ways to loop:
+    let mut nums = [1, 2, 3];
+    for x in &amp;nums { print("{} ", *x); }     // borrow: x is &amp;int
+    for x in &amp;mut nums { *x *= 10; }         // change in place: x is &amp;mut int
+    for x in nums { print("{} ", x); }       // consume: nums is moved
+    println();                               // =&gt; 1 2 3 10 20 30
+
+    // Methods taking closures (each item is given as a reference):
+    let v = [1, 2, 3, 4, 5];
+    println("{}", v.map(|x| *x * 2 end));            // =&gt; [2, 4, 6, 8, 10]
+    println("{}", v.filter(|x| *x % 2 == 1 end));    // =&gt; [1, 3, 5]
+    println("{}", v.fold(0, |acc, x| acc + *x end)); // =&gt; 15
+    println("{} {}", v.any(|x| *x &gt; 4 end), v.all(|x| *x &gt; 4 end)); // =&gt; true false
+    println("{}", v.find(|x| *x &gt; 2 end));           // =&gt; Some(3)
+    v.for_each(|x| { print("{};", x); });            // =&gt; 1;2;3;4;5;
+    println();
+
+    // Nest freely.
+    let grid: Vec&lt;Vec&lt;int&gt;&gt; = [[1, 2], [3]];
+    println("{}", grid);                     // =&gt; [[1, 2], [3]]
+}
+</code></pre>
+</section>
+
+<section id="ownership">
+<h2><span class="num">11</span>Ownership &amp; borrowing</h2>
+<p class="lead">Each value has one owner and is freed when the owner goes away. There is no garbage collector, and no lifetime syntax: the compiler works lifetimes out.</p>
+<pre><code class="cblr">struct Person { name: String, age: int }
+
+#derive(Clone, Copy, PartialEq)
+struct Size { w: int, h: int }
+
+fn consume(p: Person) -&gt; int { p.age }               // takes ownership
+fn inspect(p: &amp;Person) -&gt; int { p.age }              // borrows
+fn birthday(p: &amp;mut Person) { p.age += 1; }          // borrows mutably
+fn bump(n: &amp;mut int) { *n += 1; }                    // `*` dereferences
+
+// A returned reference borrows from the parameter (no lifetime syntax).
+fn first_word(text: BStr) -&gt; BStr {
+    match text.find(" ") {
+        Some(i) =&gt; text[0..i],
+        None =&gt; text,
+    }
+}
+
+impl Person {
+    fn name(&amp;self) -&gt; BStr { &amp;self.name }            // borrows from self
+}
+
+fn main() {
+    // Every value has one owner; it is freed when the owner goes out of scope.
+    let ann = Person &lt;- (name: "Ann".to_string(), age: 30);
+
+    // Borrowing: any number of `&amp;`, or one `&amp;mut`, at a time.
+    println("{} {}", inspect(&amp;ann), ann.name());     // =&gt; 30 Ann
+    let mut bob = Person &lt;- (name: "Bob".to_string(), age: 40);
+    birthday(&amp;mut bob);
+    let mut n = 1;
+    bump(&amp;mut n);
+    println("{} {}", bob.age, n);                    // =&gt; 41 2
+
+    // Passing by value MOVES: `ann` can't be used after this line.
+    println("{}", consume(ann));                     // =&gt; 30
+    // println("{}", ann.age);   // error: use of moved value
+
+    // .clone() makes an independent copy instead.
+    let s1 = "text".to_string();
+    let s2 = s1.clone();
+    println("{} {}", s1, s2);                        // =&gt; text text
+
+    // Copy types (numbers, bool, char, BStr, #derive(Copy)) are copied, never moved.
+    let a = Size &lt;- (w: 2, h: 3);
+    let b = a;
+    println("{} {}", a == b, a.w);                   // =&gt; true 2
+
+    // Moving one field leaves the others usable.
+    let cy = Person &lt;- (name: "Cy".to_string(), age: 70);
+    let taken = cy.name;
+    println("{} {}", taken, cy.age);                 // =&gt; Cy 70
+
+    // Returned views borrow what they came from.
+    let sentence = "hello big world".to_string();
+    println("[{}]", first_word(&amp;sentence));          // =&gt; [hello]
+
+    // A borrow ends at its last use.
+    let mut v = [1, 2, 3];
+    let first = &amp;v[0];
+    println("{}", *first);
+    v.push(4);                                       // fine: `first` is done
+    println("{}", v);                                // =&gt; [1, 2, 3, 4]
+
+    // References can be stored in Vecs, tuples, Options and struct fields.
+    let words: Vec&lt;BStr&gt; = [&amp;sentence, "literal"];
+    let maybe: Option&lt;&amp;int&gt; = Some(&amp;n);
+    println("{} {}", words, maybe);                  // =&gt; ["hello big world", "literal"] Some(2)
+}
+</code></pre>
+</section>
+
+<section id="closures">
+<h2><span class="num">12</span>Closures, function values &amp; pipes</h2>
+<p class="lead">Functions and closures share one type, <code>fn(A) -&gt; R</code>. A closure with an expression body ends with <code>end</code>.</p>
+<pre><code class="cblr">fn square(n: int) -&gt; int { n * n }
+fn add(a: int, b: int) -&gt; int { a + b }
+
+// Function types are written fn(Args) -&gt; Result.
+fn twice(f: fn(int) -&gt; int, x: int) -&gt; int { f(f(x)) }
+
+// Returning a closure: `move` makes it own what it captures.
+fn adder(n: int) -&gt; fn(int) -&gt; int { move |x| x + n end }
+
+fn counter() -&gt; fn() -&gt; int {
+    let mut count = 0;
+    move || { count += 1; count }            // owned state persists between calls
+}
+
+struct Handler { run: fn(int) -&gt; int }
+
+fn main() {
+    // A closure: |params| expression end
+    let area = |w: int, h: int| w * h end;
+    // ...or |params| { block }
+    let shout = |s: BStr| { let loud = s.to_upper(); loud ++ "!" };
+    println("{} {}", area(6, 7), shout("hey"));   // =&gt; 42 HEY!
+
+    // Closures capture variables from their surroundings.
+    let k = 10;
+    let times_k = |x: int| x * k end;
+    let mut total = 0;
+    let add_to_total = |n: int| { total += n; };  // captures `total` mutably
+    add_to_total(3);
+    add_to_total(4);
+    println("{} {}", times_k(2), total);          // =&gt; 20 7
+
+    // Named functions are values too.
+    let f = square;
+    println("{} {}", twice(f, 3), twice(|x| x + 1 end, 0)); // =&gt; 81 2
+
+    let add5 = adder(5);
+    let next = counter();
+    println("{} {} {}", add5(1), next(), next()); // =&gt; 6 1 2
+
+    // Fields holding functions are called like methods.
+    let h = Handler &lt;- (run: |x| x * 2 end);
+    println("{}", h.run(21));                     // =&gt; 42
+
+    // Pipes: `x |&gt; f` is f(x); `x |&gt; f(a)` is f(a, x).
+    println("{}", 1 |&gt; add(2) |&gt; square);         // =&gt; 9
+    println("{}", 7 |&gt; |n| n * 3 end);            // =&gt; 21
+    println("{}", [1, 2, 3].map(|x| *x + 1 end) |&gt; sum); // =&gt; 9
+}
+
+fn sum(v: Vec&lt;int&gt;) -&gt; int { v.fold(0, |a, x| a + *x end) }
+</code></pre>
+</section>
+
+<section id="traits">
+<h2><span class="num">13</span>Traits &amp; generics</h2>
+<p class="lead">Generics are compiled into a separate copy for each type they are used with. Traits say what a generic type must be able to do.</p>
+<pre><code class="cblr">// A trait lists methods a type promises to have.
+trait Describe {
+    fn describe(&amp;self) -&gt; String;
+}
+
+struct Dog { name: String }
+struct Pair&lt;T&gt; { left: T, right: T }
+
+impl Describe for Dog {
+    fn describe(&amp;self) -&gt; String { "dog " ++ self.name }
+}
+
+// Traits can be implemented for built-in types and tuples...
+impl Describe for int {
+    fn describe(&amp;self) -&gt; String { "number " ++ *self }
+}
+
+// ...and generically, for any Pair whose items implement Describe.
+impl&lt;T: Describe&gt; Describe for Pair&lt;T&gt; {
+    fn describe(&amp;self) -&gt; String {
+        self.left.describe() ++ " &amp; " ++ self.right.describe()
+    }
+}
+
+// Generic structs and their impls.
+impl&lt;T&gt; Pair&lt;T&gt; {
+    fn new(left: T, right: T) -&gt; Self { Pair &lt;- (left: left, right: right) }
+    fn flip(self) -&gt; Pair&lt;T&gt; { Pair::new(self.right, self.left) }
+}
+
+// Bounds restrict a generic: T must implement Describe.
+fn show&lt;T: Describe&gt;(x: &amp;T) { println("{}", x.describe()); }
+
+// Built-in bounds: Copy, Clone, PartialEq, combined with `+`.
+fn same&lt;T: PartialEq&gt;(a: T, b: T) -&gt; bool { a == b }
+fn dup&lt;T: Clone&gt;(x: T) -&gt; (T, T) { (x.clone(), x) }
+fn count_eq&lt;T: PartialEq + Copy&gt;(a: T, b: T, c: T) -&gt; int {
+    let mut n = 0;
+    if a == b { n += 1; }
+    if b == c { n += 1; }
+    n
+}
+
+fn main() {
+    show(&amp;Dog &lt;- (name: "Rex".to_string()));         // =&gt; dog Rex
+    show(&amp;7);                                        // =&gt; number 7
+    show(&amp;Pair::new(1, 2));                          // =&gt; number 1 &amp; number 2
+    println("{}", Pair::new(1, 2).flip());           // =&gt; Pair { left: 2, right: 1 }
+    println("{} {}", same(1.5, 1.5), dup("hi".to_string())); // =&gt; true ("hi", "hi")
+    println("{}", count_eq(true, true, false));      // =&gt; 1
+}
+</code></pre>
+</section>
+
+<section id="modules">
+<h2><span class="num">14</span>Globals &amp; modules</h2>
+<p class="lead">Globals are compile-time constants (no <code>let mut</code> globals). Modules work like Rust's: items are private unless <code>pub</code>, and <code>use</code> and <code>import</code> mean the same thing.</p>
+<pre><code class="cblr">// Globals are constants, computed at compile time, in any order.
+let AREA: int = WIDTH * HEIGHT;
+let WIDTH: int = 4;
+let HEIGHT: int = WIDTH + 2;
+let GREETING: BStr = "hello";
+
+// An inline module. Items are private unless marked `pub`.
+mod util {
+    pub fn twice(n: int) -&gt; int { n * 2 }
+    fn hidden() -&gt; int { 1 }
+    pub fn uses_hidden() -&gt; int { hidden() + super::top() }  // `super` = parent
+
+    pub struct Point { pub x: int, pub y: int }          // pub fields too
+    pub let ORIGIN: int = 0;
+}
+
+// `use` (or its synonym `import`) brings names into scope.
+use util::Point;
+import util::{twice, ORIGIN};
+
+fn top() -&gt; int { 100 }
+
+fn main() {
+    println("{} {}", AREA, GREETING);                // =&gt; 24 hello
+    println("{} {}", twice(21), util::uses_hidden()); // =&gt; 42 101
+    let p = Point &lt;- (x: 3, y: ORIGIN);
+    println("{}", p.x);                              // =&gt; 3
+}
+</code></pre>
+<p class="lead">A module can also live in its own file, and a module's own modules in a folder named after it:</p>
+<pre><code class="cblr" data-label="main.cblr">mod geometry;                  // loads geometry.cblr beside this file
+mod shapes;                    // loads shapes.cblr
+
+use geometry::Point;
+import shapes::circle::{area, Circle};
+
+fn main() {
+    let c = Circle &lt;- (r: 2);  // struct literals need the type in scope: `use` it first
+    println("{}", area(&amp;c));   // =&gt; 12
 }</code></pre>
-        <p>
-          In the above code snippet, we define the entry point to our program,
-          main, that returns an empty value, or void. Within this function we
-          use the println function defined in the standard library std::io and
-          output “Hello World!” to the screen. Now you’ve successfully used
-          Cobblr to create a working “Hello World!” program!
-        </p>
-      </div>
+<pre><code class="cblr" data-label="shapes.cblr">pub mod circle;                // loads shapes/circle.cblr</code></pre>
+<pre><code class="cblr" data-label="shapes/circle.cblr">pub struct Circle { pub r: int }
 
-      <div class="section">
-        <h2>Step 3: Getting and using Command Args</h2>
-        <p>
-          Following the C-like way of handling command-line arguments, in
-          Cobblr, we just use the arguments of the main function as, in order,
-          the length of the parameter vector, and then the vector itself. That
-          looks as follows:
-        </p>
-        <pre><code class="language-rust">fn main(len: int, args: Vec&lt;String&gt;) -> () {
-	std::io::println("Hello World!")
-}</code></pre>
-        <p>
-          Ok, so now that we’ve successfully read input from the command-line,
-          how can we use that input? Well, we simply use the variable name that
-          we defined when collecting the inputs.
-        </p>
-        <p>
-          Lets then change our program to print “Hello &lt;name&gt;!” where
-          &lt;name&gt; is whatever name the user inputs as a program argument.
-          And remember, the first item in a vector of command-line arguments is
-          the name of the executable file! So, we need to get the second item in
-          the vector and print that. Also notice the :s within the {} curly
-          braces, this indicates that we want to cast the value into a String
-        </p>
-        <pre><code class="language-rust">fn main (len: int, args; Vec&lt;String&gt;) -> () {
-	std::io::println("Hello {:s}!", args[1])
-}</code></pre>
-        <p>
-          Perfect! Now, if we run this program using our cobblr run main.cblr
-          “Chase” command, then we will get the output:
-        </p>
-        <p>"Hello Chase!"</p>
-      </div>
+pub fn area(c: &amp;Circle) -&gt; int { 3 * c.r * c.r }</code></pre>
+</section>
 
-      <div class="section">
-        <h2>Step 4: Using Macros for Readability</h2>
-        <p>In our program we are currently using:</p>
-        <p>std::io::println("Hello {:s}!, args[1])</p>
-        <p>
-          But Cobblr allows a very useful tool to increase readability, macros.
-          There is a list of pre-defined macros for the std::lib and these are
-          automatically included in a new Cobblr project; they can be ignored by
-          putting the following in your config.Toml file.
-        </p>
-        <pre><code class="language-rust">[include]
-exclude = ["std::macros::*"]</code></pre>
-        <p>
-          With that aside, let’s look at what the default macro for println
-          looks like.
-        </p>
-        <pre><code class="language-rust">fn main(len: Int, args: Vec&lt;String&gt;) -> () {
-	println!("Hello {:s}", args[1])
-}</code></pre>
-        <p>
-          As you can see, the macro is denoted by using the ! bang, character
-          after the function. It is recommended to use this style of macro
-          definition when creating your own macros.
-        </p>
-      </div>
+<section id="std">
+<h2><span class="num">15</span>Standard library</h2>
+<p class="lead">Text and <code>Vec</code> methods need no import. Everything else lives under <code>std</code>:</p>
+<table>
+<tr><th>Module</th><th>What it has</th></tr>
+<tr><td><code>std::io</code></td><td><code>read_line</code>, <code>read_file</code>, <code>write_file</code>, and the async versions <code>read_line_async</code>, <code>read_file_async</code>, <code>write_file_async</code></td></tr>
+<tr><td><code>std::env</code></td><td><code>args()</code> gives a <code>Vec&lt;String&gt;</code>; <code>var(name)</code> gives an <code>Option&lt;String&gt;</code></td></tr>
+<tr><td><code>std::math</code></td><td><code>PI</code>, <code>E</code>; for <code>int</code>: <code>abs min max ipow</code>; for <code>f64</code>: <code>sqrt pow floor ceil round fabs fmin fmax sin cos tan exp log log10</code></td></tr>
+<tr><td><code>std::time</code></td><td><code>sleep(ms)</code> (async), <code>now_ms()</code></td></tr>
+<tr><td><code>std::sync</code></td><td><code>channel()</code> gives a <code>(Sender&lt;T&gt;, Receiver&lt;T&gt;)</code>, with <code>send</code>, <code>recv</code> (async) and <code>try_recv</code></td></tr>
+</table>
+<pre><code class="cblr">use std::io;
+use std::math;
+use std::env;
+use std::time::now_ms;
 
-      <div class="section">
-        <h2>Step 5: Error Handling</h2>
-        <p>
-          The more experienced programmer may have noticed our lack of error
-          handling and dealing with mishandled inputs, let's see how we can deal
-          with this situation.
-        </p>
-        <p>
-          We can use a match statement here to quickly handle if there is no
-          input vs one input, vs any other adverse possibility.
-        </p>
-        <pre><code class="language-rust">use std::Error;
+fn main() {
+    // std::math
+    println("{} {} {}", math::abs(-3), math::max(2, 9), math::ipow(2, 10)); // =&gt; 3 9 1024
+    println("{} {}", math::sqrt(16.0), math::floor(math::PI));              // =&gt; 4 3
 
-fn main(len: Int, args: Vec&lt;String&gt;) -> Result&lt;(), Error&gt; {
-	match len {
-		(<= 1) => Err(Error::InvalidInput("No input provided1")),
-		2 => (), 
-		_ => Err(Error:InvalidInput("Too many inputs provided!")),
-	}
-	Ok(println!("Hello {:s}", args[1]))
-}</code></pre>
-        <p>
-          As you can see, we included the library struct std::Error, this allows
-          us to use Error as a return value for our verbose error handling.
-        </p>
-        <p>
-          In our match statement, there is something that might be a shock for
-          someone coming from rust, it is automatic function currying! The (<=
-          1) will take the value from len and supply it as the empty value, in
-          this case the left-hand input, and output true or false. A match
-          statement in Cobblr will match on True, and if no function is
-          provided, it will match based on equivalence.
-        </p>
-      </div>
+    // std::env
+    let args = env::args();                          // Vec&lt;String&gt;; args[0] is the program
+    println("{}", args.len());                       // =&gt; 1 (with no arguments)
+    println("{}", env::var("NO_SUCH_VARIABLE"));     // =&gt; None
 
-      <div class="section">
-        <h2>Step 6: Counting words and Outputting the value</h2>
-        <p>
-          Now that we have our verbose error handling, our input, we have all of
-          the key pieces to finally make our word-count program work! Lets do
-          this using a simple closure function and another library function
-          split.
-        </p>
-        <p>Let's start by adding this line just before our print statement:</p>
-        <pre><code class="language-rust">let wc: int = | input: String | input.split(" ").count() end;</code></pre>
-        <p>
-          This line of code will take our input, in this case it will be
-          args[1]. Then return the count of the Vec&lt;String&gt; that is
-          returned by split. Finally, that value will then be stored in the
-          variable wc;
-        </p>
-        <p>We now have a word count for the user input!</p>
-        <p>
-          Now lets format this output in a user-readable way. Replace the
-          previous print statement with this line:
-        </p>
-        <pre><code class="language-rust">Ok(println!("Word count: {wc:d}"))</code></pre>
-        <p>
-          This showcases one more way that the println function deals with
-          formatting, if a value is supplied on the left of the : colon, it will
-          use that as the value instead of the c-like string formatting. This
-          can also be any arbitrary expression that provides a predictable
-          output. The final program looks like this:
-        </p>
-        <pre><code class="language-rust">use std::Error;
+    // std::io: files
+    match io::write_file("note.txt", "line one\nline two") {
+        Ok(()) =&gt; println("written"),                // =&gt; written
+        Err(e) =&gt; eprintln("{}", e),
+    }
+    match io::read_file("note.txt") {
+        Ok(text) =&gt; println("{}", text.lines()),     // =&gt; ["line one", "line two"]
+        Err(e) =&gt; eprintln("{}", e),
+    }
 
-fn main(len: Int, args: Vec&lt;String&gt;) -> Result&lt;(), Error&gt; {
-	match len {
-		(<= 1) => Err(Error::InvalidInput("No input provided1")),
-		2 => (), 
-		_ => Err(Error:InvalidInput("Too many inputs provided!")),
-	}
-	let wc: int = | input: String | input.split(" ").count() end;
-	Ok(println!("Word count: {wc:d}"))
-}</code></pre>
-      </div>
+    // std::io: stdin, one line at a time (None at end of input)
+    match io::read_line() {
+        Some(line) =&gt; println("you said {}", line),
+        None =&gt; println("no input"),
+    }
 
-      <div class="section">
-        <h2>Step 7: Options for Further Improvements</h2>
-        <p>
-          Now that you’ve created your first Cobblr program, do some
-          experimentation! Some suggestions for further learning are:
-        </p>
-        <ul>
-          <li>
-            If multiple inputs are provided, join them, then count the conjoined
-            word-count
-          </li>
-          <li>Print and do the wc logic in one-line</li>
-          <li>Learn more about Cobblr and the language functions</li>
-          <li>Add some documentation to the language</li>
-          <li>Leave a comment, question, or tutorial on the Cobblr Wiki</li>
-        </ul>
-      </div>
-    </main>
-  </body>
+    // std::time
+    let start = now_ms();
+    println("{}", now_ms() - start &lt; 1000);          // =&gt; true
+}
+</code></pre>
+</section>
+
+<section id="async">
+<h2><span class="num">16</span>Async</h2>
+<p class="lead">Tasks take turns on one thread. <code>await</code> comes before the future: <code>await f(x)</code>. <code>await</code> works only inside an <code>async fn</code>, so put async code under <code>async fn main</code>.</p>
+<pre><code class="cblr">use std::time::sleep;
+use std::sync::{channel, Sender, Receiver};
+use std::io::read_file_async;
+
+// An async fn returns a lazy future; `await` runs it (prefix syntax).
+async fn double(n: int) -&gt; int {
+    await sleep(10);                                 // wait without blocking other tasks
+    n * 2
+}
+
+async fn tick(name: BStr, every: int, times: int) -&gt; int {
+    for i in 0..times {
+        await sleep(every);
+        println("{} {}", name, i);
+    }
+    times
+}
+
+async fn producer(tx: Sender&lt;String&gt;, count: int) {
+    for i in 0..count {
+        tx.send("msg " ++ i);
+    }
+}
+
+// `async fn main` starts the task executor.
+async fn main() {
+    println("{}", await double(21));                 // =&gt; 42
+
+    // spawn starts a task now; await collects its result.
+    let a = spawn(tick("a", 100, 2));                // wakes at 100, 200 ms
+    let b = spawn(tick("b", 150, 1));                // wakes at 150 ms
+    let total = await a + await b;                   // =&gt; a 0 / b 0 / a 1
+    println("total {}", total);                      // =&gt; total 3
+
+    // Channels pass values between tasks. Annotate their types.
+    let (tx, rx): (Sender&lt;String&gt;, Receiver&lt;String&gt;) = channel();
+    let p = spawn(producer(tx.clone(), 2));
+    println("{}", await rx.recv());                  // =&gt; msg 0
+    println("{}", await rx.recv());                  // =&gt; msg 1
+    println("{}", rx.try_recv());                    // =&gt; None  (doesn't wait)
+
+    // Async file and stdin IO: read_file_async, write_file_async, read_line_async
+    match await read_file_async("missing.txt") {
+        Ok(text) =&gt; println("{}", text),
+        Err(e) =&gt; println("{}", e.starts_with("cannot read")), // =&gt; true
+    }
+}
+</code></pre>
+</section>
+
+<section id="together">
+<h2><span class="num">17</span>All together</h2>
+<p class="lead">A word counter that reads its argument and reports errors with an enum. From <code>examples/wc.cblr</code>; run it with <code>cobblr run wc.cblr -- "some words to count"</code>.</p>
+<pre><code class="cblr">// Counts the words in its argument:
+//
+//     cobblr run Examples/wc.cblr -- "some words to count"
+
+use std::env;
+
+enum Error {
+    MissingInput,
+    EmptyInput,
+    TooManyArguments(int),
+}
+
+fn message(error: &amp;Error) -&gt; String {
+    match error {
+        Error::MissingInput =&gt; "give the text to count, in quotes".to_string(),
+        Error::EmptyInput =&gt; "the text cannot be empty".to_string(),
+        Error::TooManyArguments(count) =&gt; "expected 1 argument, found " ++ count,
+    }
+}
+
+// The first argument is the program itself.
+fn read_input(args: &amp;[String]) -&gt; Result&lt;String, Error&gt; {
+    match args.len() {
+        (|n| n &lt;= 1 end) =&gt; Err(Error::MissingInput),
+        2 if args[1].trim().len() == 0 =&gt; Err(Error::EmptyInput),
+        2 =&gt; Ok(args[1].clone()),
+        n =&gt; Err(Error::TooManyArguments(n - 1)),
+    }
+}
+
+fn count_words(text: BStr) -&gt; int {
+    text.split(" ").filter(|word| word.len() &gt; 0 end).len()
+}
+
+fn main() {
+    match read_input(&amp;env::args()) {
+        Ok(text) =&gt; println("Word count: {}", count_words(&amp;text)),
+        Err(error) =&gt; eprintln("error: {}", message(&amp;error)),
+    }
+}
+</code></pre>
+</section>
+
+<section id="notyet">
+<h2><span class="num">18</span>Not yet</h2>
+<p class="lead">These don't work in 1.1.0. Some are planned; see <code>PLANNED_CHANGES.md</code>.</p>
+<ul class="plain">
+  <li>Blocks as expressions (<code>let x = { ... };</code>). Use <code>if</code>, <code>match</code> or a function instead.</li>
+  <li>Unsigned integers, <code>u8</code> to <code>u32</code>, and fixed-size arrays.</li>
+  <li><code>main</code> returning a <code>Result</code>, and a standard error type.</li>
+  <li>Struct literals with a path (<code>a::S &lt;- (...)</code>). Bring the struct in with <code>use</code> first.</li>
+  <li>A variant without its enum's name in a pattern (<code>Circle(r)</code>). Write <code>Shape::Circle(r)</code>.</li>
+  <li><code>None</code>, <code>Some</code>, <code>Ok</code> and <code>Err</code> as variant names.</li>
+  <li>Library projects (<code>-t lib</code>), <code>extern</code> functions outside <code>std</code>, and networking. <code>std::net</code> has address types, but no sockets yet.</li>
+</ul>
+</section>
+
+<footer>
+  Cobblr 1.1.0 · <a href="https://github.com/SaffronG/Cobblr">github.com/SaffronG/Cobblr</a> · more programs in <code>examples/</code>
+</footer>
+</main>
+</div>
+
+<script>
+(function () {
+  var KW = "let|mut|fn|struct|enum|impl|trait|for|in|while|loop|if|else|break|continue|return|match|async|await|end|move|mod|pub|use|import|extern|as|super|self|true|false|Some|None|Ok|Err";
+  var TY = "int|i32|i64|f32|f64|bool|char|String|BStr|Vec|Option|Result|Self|Sender|Receiver";
+  var cblr = new RegExp(
+    "(\\/\\/[^\\n]*|#(?!derive\\b)[^\\n]*)" +                // 1 comment
+    "|(#derive)" +                                           // 2 attribute
+    "|(\"(?:[^\"\\\\\\n]|\\\\.)*\")" +                       // 3 string
+    "|('(?:[^'\\\\\\n]|\\\\.)')" +                           // 4 char
+    "|\\b(\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b" +          // 5 number
+    "|\\b(" + KW + ")\\b" +                                  // 6 keyword
+    "|\\b(" + TY + "|[A-Z][A-Za-z0-9_]*)\\b" +               // 7 type
+    "|\\b([a-z_][a-z0-9_]*)(?=\\s*\\()" +                    // 8 call
+    "|(\\|>|<-|\\+\\+|=>|->|\\?|::)", "g");                  // 9 operator
+  var shell = /(#[^\n]*)|^(\$ )|("(?:[^"\\\n]|\\.)*")|(\b(?:true|false)\b)|^(\[[^\]\n]+\])/gm;
+  var cls = [null, "c-com", "c-attr", "c-str", "c-str", "c-num", "c-kw", "c-ty", "c-fn", "c-op"];
+  var shellCls = [null, "c-com", "c-prompt", "c-str", "c-kw", "c-ty"];
+
+  function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+  function paint(text, re, classes) {
+    var out = "", last = 0, m;
+    re.lastIndex = 0;
+    while ((m = re.exec(text))) {
+      if (m[0] === "") { re.lastIndex++; continue; }
+      out += esc(text.slice(last, m.index));
+      var c = null;
+      for (var i = 1; i < m.length; i++) if (m[i] !== undefined) { c = classes[i]; break; }
+      var tok = esc(m[0]);
+      if (c === "c-com" && /^\/\/ =>/.test(m[0])) c = "c-com c-out";
+      out += c ? '<span class="' + c + '">' + tok + "</span>" : tok;
+      last = m.index + m[0].length;
+    }
+    return out + esc(text.slice(last));
+  }
+
+  var labels = { cblr: "cobblr", sh: "terminal", toml: "toml" };
+  document.querySelectorAll("pre > code").forEach(function (code) {
+    var pre = code.parentNode, kind = code.className, text = code.textContent;
+    pre.setAttribute("data-label", code.getAttribute("data-label") || labels[kind] || kind);
+    code.innerHTML = kind === "cblr" ? paint(text, cblr, cls) : paint(text, shell, shellCls);
+    var btn = document.createElement("button");
+    btn.className = "copy";
+    btn.textContent = "copy";
+    btn.onclick = function () {
+      var t = kind === "sh" ? text.replace(/^\$ /gm, "") : text;
+      navigator.clipboard.writeText(t).then(function () {
+        btn.textContent = "copied";
+        setTimeout(function () { btn.textContent = "copy"; }, 1200);
+      });
+    };
+    pre.appendChild(btn);
+  });
+
+  // Highlight the section being read in the sidebar.
+  var links = {};
+  document.querySelectorAll("nav a").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
+  var seen = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      Object.keys(links).forEach(function (k) { links[k].classList.remove("active"); });
+      if (links[e.target.id]) links[e.target.id].classList.add("active");
+    });
+  }, { rootMargin: "-20% 0px -70% 0px" });
+  document.querySelectorAll("main section").forEach(function (s) { seen.observe(s); });
+})();
+</script>
+</body>
 </html>
