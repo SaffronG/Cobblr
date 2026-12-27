@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+none
+some Choice::Some(7)
+Outcome::Ok(5) Outcome::Err("negative")
+true false
+err negative
+Err("zero") Ok(None) Ok(Some(Outcome::Err("negative")))
+plain none
+--- stderr
+

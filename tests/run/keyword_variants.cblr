@@ -1,0 +1,54 @@
+// `Some`, `None`, `Ok` and `Err` as an enum's own variants. Alone they still
+// mean `Option`'s and `Result`'s; `Enum::None` means the enum's.
+
+enum Choice { Some(i32), None }
+
+#derive(Clone, PartialEq)
+enum Outcome { Ok(int), Err(String) }
+
+fn pick(c: Choice) -> BStr {
+    match c {
+        Choice::Some(_) => "some",
+        Choice::None => "none",
+    }
+}
+
+fn check(n: int) -> Outcome {
+    if n >= 0 { Outcome::Ok(n) } else { Outcome::Err("negative".to_string()) }
+}
+
+// Both kinds side by side.
+fn both(n: int) -> Result<Option<Outcome>, String> {
+    if n == 0 {
+        return Err("zero".to_string());
+    }
+    if n > 100 {
+        return Ok(None);
+    }
+    Ok(Some(check(n)))
+}
+
+fn main() {
+    let c = Choice::None;
+    match c {
+        Choice::Some(x) => println("{}", x),
+        Choice::None => println("none"), //= none
+    }
+    println("{} {}", pick(Choice::Some(3)), Choice::Some(7)); //= some Choice::Some(7)
+
+    let good = check(5);
+    let bad = check(-1);
+    println("{} {}", good, bad); //= Outcome::Ok(5) Outcome::Err("negative")
+    println("{} {}", good == Outcome::Ok(5), bad == good); //= true false
+    match bad {
+        Outcome::Ok(n) => println("ok {}", n),
+        Outcome::Err(why) => println("err {}", why), //= err negative
+    }
+
+    println("{} {} {}", both(0), both(500), both(-2)); //= Err("zero") Ok(None) Ok(Some(Outcome::Err("negative")))
+    let maybe: Option<i32> = None;
+    match maybe {
+        Some(n) => println("{}", n),
+        None => println("plain none"), //= plain none
+    }
+}

@@ -291,6 +291,17 @@ impl<'s> Parser<'s> {
         false
     }
 
+    /// A name, or one of `Some`, `None`, `Ok` and `Err`, which may name an
+    /// enum's variant where it cannot mean `Option`'s or `Result`'s: in the
+    /// enum, and after `::`.
+    fn variant_name(&mut self, what: &str) -> bool {
+        if self.current().is_variant_keyword() {
+            self.bump();
+            return true;
+        }
+        self.name(what)
+    }
+
     /// Move the current token to an `Error` node, with all of the group it
     /// opens if that is closed.
     fn skip(&mut self) {
@@ -627,9 +638,9 @@ impl Parser<'_> {
         self.name("an enum name");
         self.generics();
         self.braces(|p, _| {
-            p.list(RBrace, "a variant", |k| k == Identifier, |p| {
+            p.list(RBrace, "a variant", SyntaxKind::is_variant_name, |p| {
                 p.start(EnumVariant);
-                p.bump();
+                p.variant_name("a variant");
                 let open = p.span();
                 if p.eat(LParen) {
                     p.list1(RParen, "a type", starts_type, Self::type_expr);
@@ -759,7 +770,7 @@ impl Parser<'_> {
         self.name(what);
         while self.at(DoubleColon) && self.nth(1) != LBrace {
             self.bump();
-            self.name("a name");
+            self.variant_name("a name");
         }
         self.finish();
     }
@@ -1205,7 +1216,7 @@ impl Parser<'_> {
             let next = match self.current() {
                 DoubleColon => {
                     self.bump();
-                    self.name("a name");
+                    self.variant_name("a name");
                     ScopeExpr
                 }
                 Dot => {

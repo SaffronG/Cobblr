@@ -354,6 +354,17 @@ impl SyntaxKind {
         matches!(self, NamedType | RefType | FnType | SliceType | ParenType | TupleType)
     }
 
+    /// `Some`, `None`, `Ok` or `Err`: keywords, so that alone they mean
+    /// `Option`'s and `Result`'s, but also names of an enum's own variants.
+    pub fn is_variant_keyword(self) -> bool {
+        matches!(self, Some_ | None_ | Ok_ | Err_)
+    }
+
+    /// A token that names something where a variant may be named.
+    pub fn is_variant_name(self) -> bool {
+        self == Identifier || self.is_variant_keyword()
+    }
+
     pub fn is_binding(self) -> bool {
         (NameBinding..=TupleBinding).contains(&self)
     }
