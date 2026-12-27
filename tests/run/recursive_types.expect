@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+Tree::Node([Tree::Leaf(1), Tree::Node([Tree::Leaf(2)])])
+true false
+Folder { name: "repo", folders: [Folder { name: "src", folders: [] }] }
+true
+Entry { id: 1, item: Item::Group([Entry { id: 2, item: Item::Empty }]) }
+Rose::Branch([Rose::Bud(1), Rose::Bud(2)])
+Rose::Bud(true)
+--- stderr
+

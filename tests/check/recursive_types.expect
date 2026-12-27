@@ -1,0 +1,21 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0221]: `S` contains itself
+ --> recursive_types.cblr:4:8
+  |
+4 | struct S { s: S }
+  |        ^ would have infinite size
+  |
+  = note: a type can only hold itself through a reference, which Cobblr does not have yet
+
+error[E0221]: `E` contains itself
+ --> recursive_types.cblr:5:6
+  |
+5 | enum E { A(E), B }
+  |      ^ would have infinite size
+  |
+  = note: a type can only hold itself through a reference, which Cobblr does not have yet
+
+2 errors in recursive_types.cblr

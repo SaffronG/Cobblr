@@ -1,0 +1,17 @@
+// A type that contains itself directly is an error, and checking goes on to
+// the functions that use it, which must not look into it without end.
+
+struct S { s: S }
+enum E { A(E), B }
+
+fn pass(s: S) -> S {
+    s
+}
+
+fn show(s: S) {
+    println("{}", s);
+}
+
+fn main() {
+    println("{}", E::B);
+}

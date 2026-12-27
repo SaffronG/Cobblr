@@ -1,0 +1,44 @@
+// Types that contain themselves through a `Vec`. Looking through their fields
+// must stop at a type already looked into, or the compiler never finishes.
+
+#derive(Clone, PartialEq)
+enum Tree { Node(Vec<Tree>), Leaf(int) }
+
+#derive(Clone, PartialEq)
+struct Folder { name: String, folders: Vec<Folder> }
+
+// Each contains the other.
+enum Item { Group(Vec<Entry>), Empty }
+struct Entry { id: int, item: Item }
+
+enum Rose<T> { Branch(Vec<Rose<T>>), Bud(T) }
+
+// Returned and passed, which asks whether the type can hold a borrow.
+fn tree() -> Tree {
+    Tree::Node([Tree::Leaf(1), Tree::Node([Tree::Leaf(2)])])
+}
+
+fn pass(tree: Tree) -> Tree {
+    tree
+}
+
+fn drop_it(folder: Folder) {
+}
+
+fn main() {
+    let a = pass(tree());
+    let b = a.clone();
+    println("{}", a);
+    println("{} {}", a == b, a == Tree::Leaf(1));
+
+    let inner = Folder <- (name: "src".to_string(), folders: []);
+    let outer = Folder <- (name: "repo".to_string(), folders: [inner]);
+    println("{}", outer);
+    println("{}", outer == outer.clone());
+    drop_it(outer);
+
+    println("{}", Entry <- (id: 1, item: Item::Group([Entry <- (id: 2, item: Item::Empty)])));
+
+    println("{}", Rose::Branch([Rose::Bud(1), Rose::Bud(2)]));
+    println("{}", Rose::Bud(true));
+}
