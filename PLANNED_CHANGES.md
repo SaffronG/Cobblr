@@ -170,6 +170,63 @@ conversion.
   Until then, `map_err(...)?` does the same by hand.
 - Whether `main` may return a `Result`, which is E0208 now.
 
+## Testing: `cobblr test` and `std::testing`
+
+A way to write tests in Cobblr and run them with one command. It needs no
+macros: what a macro would give, finding the tests and quoting the source of a
+failed check, the compiler can do itself, as it does for `println`. Go and Zig
+test this way. `src/std/testing.cblr` is empty so far.
+
+In this order:
+
+1. **`#test` and `cobblr test <file>`.** `#test` marks a function with no
+   parameters that returns `()` or a `Result`. The lexer treats any `#` but
+   `#derive` as a comment (`derive_or_comment` in `src/cst/tokens.rs`), so
+   `#test` is new there. `cobblr test` builds the file with a `main` of its own
+   that runs each marked function and reports which passed.
+2. **Each test in a process of its own**, so that a panic fails one test, not
+   the run. A panic already exits with 101. This also gives "this test should
+   panic" without unwinding.
+3. **`assert(cond)` and `assert_eq(got, want)`**, built in as `println` is. On
+   failure they panic with the place, the text of the expression, and for
+   `assert_eq` both values. A generic `check_eq<T: PartialEq>` that compares and
+   prints its values already works as a plain function; only the source text
+   needs the compiler.
+4. **`std::testing`**: a value given to each test that wants it, with `log`,
+   `fail` and `skip`, and a test that runs one closure over a `Vec` of cases.
+5. **`async fn` tests**, run under an async `main`.
+
+**It must**
+
+- Leave `cobblr run` and `cobblr build` unchanged: `#test` functions are left
+  out of a normal build.
+- Report a `#test` function with parameters, or one that returns something
+  else, as an error at the function.
+- Show a failed test's output and why it failed, and hide a passed test's
+  output.
+- Exit with 0 only when every test passed.
+
+**Tests:** a new `tests/test` folder of files to run with `cobblr test`, each
+with its expected report: tests that pass, fail an `assert`, fail an
+`assert_eq`, panic, return `Err`, skip, and are async. In `tests/check`, a
+`#test` function with a parameter.
+
+**Releases:** all of this adds to the language, so it can come in a 1.x
+release. A program with a function named `assert` of its own must keep
+working, as one named `print` does (`tests/run/own_print.cblr`).
+
+**To decide**
+
+- Whether checks are written `assert(...)` or `assert!(...)`. If macros may
+  come later with `name!(...)`, choosing now keeps a 2.0.0 from breaking every
+  test. Plain calls are suggested, kept as built-ins even if macros come.
+- Where tests live: in the file they test, as in Rust and Zig, or in files of
+  their own, as in Go. In the same file is suggested, since private items can
+  then be tested.
+- Whether to run tests in parallel, and how to pick some by name.
+- Whether `panic` from `std::error`, above, comes first, so that `assert` and
+  `fail` can be written with it.
+
 ## Networking: `std::net`
 
 Internet addresses, and TCP and UDP sockets. The structs are in
