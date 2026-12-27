@@ -278,3 +278,41 @@ to the latest release. The code was tried on Linux only: replacing the running
 
 **Timing:** 1.0.0 has no check, so its users must install the first release with
 this by hand. The sooner it is released, the fewer they are.
+
+## Bare-metal programs: a small operating system
+
+**Priority:** very low. Do everything above first.
+
+A kernel that boots and prints, with its logic in Cobblr, to be expanded from
+there. An existing bootloader, such as Limine or GRUB, starts it.
+
+A program with only integer arithmetic already compiles for bare-metal x86-64,
+from `--emit-llvm` and clang's `--target=x86_64-unknown-none-elf`. It needs only
+`cobblr_set_args` and `cobblr_exit` from the runtime. Nothing has been booted.
+
+**Needs**
+
+- A runtime without an operating system: a cut-down `runtime/cobblr_rt.c` with
+  its own `cobblr_alloc`, `cobblr_free`, `cobblr_panic` and text output.
+- A small C and assembly file for ports, interrupts and memory.
+- A way to call it. Only `std` can declare `extern` functions (E0254), so a
+  `std::kernel` module is the first step.
+- A project type that builds without the normal runtime.
+- Raw memory access. There are no raw pointers or volatile reads and writes, so
+  C functions such as `peek` and `poke` stand in at first.
+- `u8`, `u16`, `u32` and fixed-size arrays, for tables that hardware reads.
+  `std::net` would use these too.
+
+**Steps**
+
+1. Boot in QEMU and print a line over the serial port.
+2. Add an allocator, so that `String` and `Vec` work.
+3. Handle interrupts and the keyboard, in C to begin with.
+4. Write a small shell in Cobblr.
+5. Add paging, then tasks, then a file system.
+
+**Tests:** boot in QEMU with no display, and compare what is written to the
+serial port.
+
+**To decide:** whether programs outside `std` may declare `extern` functions,
+which would let any project use a C library.
