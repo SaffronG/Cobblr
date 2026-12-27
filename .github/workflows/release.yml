@@ -151,5 +151,8 @@ jobs:
           cp install.sh install.ps1 dist/
           (cd dist && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS .)
           # GitHub adds the source code to every release, as .zip and .tar.gz.
+          # The release page is this version's section of the changelog.
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has nothing for $GITHUB_REF_NAME"; exit 1; }
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
-            --title "Cobblr $GITHUB_REF_NAME" --notes-file INSTALL.md --generate-notes
+            --title "Cobblr $GITHUB_REF_NAME" --notes-file notes.md
