@@ -9,6 +9,19 @@ A multi-paradigm systems language
 
 “Safe like Rust, expressive like Haskell, familiar like C#”
 
+## Design philosophy
+
+These guide where Cobblr is going. The second and third are goals, not yet
+fully supported.
+
+1. **Major versions mark breaking changes.** Going from 1.x.x to 2.x.x may break
+   existing programs. Minor and patch releases should not.
+2. **Modular, down to the bare bones.** Pick the modules a program needs and
+   leave out the rest, as far as running with none of them.
+3. **Tools strong enough to build the kitchen sink.** The language and its
+   tooling should let you build whatever you need yourself, even without most of
+   the standard library. A minimal core is always there.
+
 ## Install
 
 Download an installer for Windows or Linux, or the source code, from the

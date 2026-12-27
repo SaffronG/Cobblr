@@ -144,6 +144,11 @@ In this order, since later steps use earlier ones:
    returns. Today the two must be the same (`infer_try` in
    `src/analysis/type_checker.rs`).
 
+**Releases:** changing the errors of `std::io` breaks programs that use them as a
+`String`, so that part of step 4 waits for 2.0.0, by the design philosophy in
+`README.md`. The rest can come in a 1.x release if it breaks no program, such as
+one with a `panic` function of its own.
+
 **It must**
 
 - Keep a `match` on a reference to `Copy` fields working as it does now.
@@ -164,8 +169,6 @@ conversion.
   when exactly one variant of the function's error enum holds only that type.
   Until then, `map_err(...)?` does the same by hand.
 - Whether `main` may return a `Result`, which is E0208 now.
-- Changing the errors of `std::io` breaks programs that use them as a `String`,
-  so which release does it.
 
 ## Networking: `std::net`
 
@@ -279,6 +282,39 @@ to the latest release. The code was tried on Linux only: replacing the running
 **Timing:** 1.0.0 has no check, so its users must install the first release with
 this by hand. The sooner it is released, the fewer they are.
 
+## Choosing modules, and building without the standard library
+
+The second and third design philosophies in `README.md`: a program includes only
+the modules it needs, down to none, and can build what it lacks itself. Today
+every program is parsed and checked with all of `std`, and linked with all of the
+runtime.
+
+**Needs**
+
+- `extern` functions outside `std`, which are E0254 now. This matters most:
+  without it, a program cannot replace what it leaves out, or use a C library.
+- A setting in `config.toml` for the modules to include. `std_module` in
+  `src/cli/driver.rs` adds all of them now.
+- A minimal core that is always there. The prelude calls `std::text`, so that
+  must be part of it, or the prelude must not need it.
+- A build without the normal runtime, for programs that bring their own.
+
+**It must**
+
+- Include everything when `config.toml` does not say, so that programs that work
+  now still do.
+- Say which module is left out when a program uses it, and how to include it.
+
+**Tests:** in `tests/new.rs`, a project with one module, one with none, one that
+uses a module it left out, and one that calls a C function of its own.
+
+**To decide**
+
+- What the minimal core holds.
+- How a project names its C files and libraries, for clang to link.
+- Whether calling an `extern` function must be marked as unsafe, since the
+  compiler cannot check what C does.
+
 ## Bare-metal programs: a small operating system
 
 **Priority:** very low. Do everything above first.
@@ -295,9 +331,9 @@ from `--emit-llvm` and clang's `--target=x86_64-unknown-none-elf`. It needs only
 - A runtime without an operating system: a cut-down `runtime/cobblr_rt.c` with
   its own `cobblr_alloc`, `cobblr_free`, `cobblr_panic` and text output.
 - A small C and assembly file for ports, interrupts and memory.
-- A way to call it. Only `std` can declare `extern` functions (E0254), so a
-  `std::kernel` module is the first step.
-- A project type that builds without the normal runtime.
+- A way to call it, and a build without the normal runtime: see "Choosing
+  modules", above. Until then, a `std::kernel` module could declare the
+  `extern` functions.
 - Raw memory access. There are no raw pointers or volatile reads and writes, so
   C functions such as `peek` and `poke` stand in at first.
 - `u8`, `u16`, `u32` and fixed-size arrays, for tables that hardware reads.
@@ -313,6 +349,3 @@ from `--emit-llvm` and clang's `--target=x86_64-unknown-none-elf`. It needs only
 
 **Tests:** boot in QEMU with no display, and compare what is written to the
 serial port.
-
-**To decide:** whether programs outside `std` may declare `extern` functions,
-which would let any project use a C library.
