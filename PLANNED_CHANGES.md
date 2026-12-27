@@ -109,6 +109,95 @@ used beside it. In `tests/check`, a bare `None` where an enum with a `None`
 variant is expected, which must report a type mismatch that names
 `Option`.
 
+## Error handling: `std::error`
+
+`Option`, `Result` and `?` are built in, but there is little to use them with:
+no methods such as `unwrap` or `map_err`, no `panic`, no `Error` trait, and
+every error from `std` is a `String`.
+
+In this order, since later steps use earlier ones:
+
+1. **Matching through a reference.** `match` on a reference gives references to
+   the fields. Today this is E0231, "cannot move out of a reference", so a
+   method taking `&self` cannot read an error that holds a `String`:
+
+   ```
+   enum Error { Io(String) }
+
+   impl Error {
+       fn message(&self) -> String {
+           match self { Error::Io(why) => "io: " ++ why }
+       }
+   }
+   ```
+
+2. **Methods on `Option` and `Result`.** `map`, `map_err`, `ok_or`,
+   `unwrap_or`, `is_some`, `is_none`, `is_ok` and `is_err`, written in
+   `src/std/prelude.cblr` and called as `Vec::map` is. A generic `map_err`
+   written as a plain function already works.
+3. **`panic(message)`**, then `unwrap` and `expect`, which use it. Only checks
+   made at run time, such as overflow, can panic now.
+4. **`std::error`**, with an `Error` trait, and an `io::Error` enum in place of
+   the `String` that `std::io` returns, so that a program can tell a missing
+   file from one it may not read.
+5. **Conversion in `?`**, from the error it is given to the one the function
+   returns. Today the two must be the same (`infer_try` in
+   `src/analysis/type_checker.rs`).
+
+**It must**
+
+- Keep a `match` on a reference to `Copy` fields working as it does now.
+- Report a borrow through such a `match` that outlives the value.
+- Treat `panic` as never returning, so that it fits where any type is expected.
+
+**Tests:** in `tests/run`, the example above, each method, a `panic_` test each
+for `panic`, `unwrap` and `expect`, and `?` between two error types. In
+`tests/check`, a borrow that outlives its value, and `?` where there is no
+conversion.
+
+**To decide**
+
+- How a conversion is declared. A trait such as `From` needs two things that
+  Cobblr does not have: traits with type parameters, as `trait From<T>` is a
+  syntax error, and calling a trait's function that has no `self` on a type, as
+  `A::make(3)` is E0222. A smaller first step is suggested: `?` wraps the error
+  when exactly one variant of the function's error enum holds only that type.
+  Until then, `map_err(...)?` does the same by hand.
+- Whether `main` may return a `Result`, which is E0208 now.
+- Changing the errors of `std::io` breaks programs that use them as a `String`,
+  so which release does it.
+
+## Networking: `std::net`
+
+Internet addresses, and TCP and UDP sockets. The structs are in
+`src/std/net.cblr`, but programs cannot use them yet: their fields are private,
+nothing makes one, and `use std::net` does not find the module.
+
+Do the addresses first, since they need nothing from C.
+
+1. **Addresses.** Constructors such as `Ipv4Addr::new`, and parsing that
+   returns a `Result` with `AddrParseError`. Then add `net` to `STD` in
+   `src/cli/driver.rs`, so that programs can use the module.
+2. **Sockets.** C functions in `runtime/cobblr_rt.c` to listen, accept,
+   connect, send, receive and close, and the methods that call them.
+
+**It must**
+
+- Check the range of every number, such as 0 to 65535 for a port: there are no
+  unsigned types, so each is an `int` that could hold anything.
+- Close each socket. Nothing does so yet when its owner goes away.
+
+**Tests:** in `tests/run`, addresses that are made, parsed, compared and
+printed, text that is not an address, and numbers just outside each range. For
+sockets, a listener and a stream in one program that send to each other.
+
+**To decide**
+
+- Whether `Ipv4Addr` keeps both `addr` and `q1` to `q4`, which could disagree.
+  Only `addr`, with a method for the four parts, is suggested.
+- What type of error the sockets return. `std::io` returns a `String`, which a
+  program can only tell apart by its text. Settle `std::error`, above, first.
+
 ## Library projects: `cobblr new <name> -t lib`
 
 A library written in Cobblr that other Cobblr projects import as source. Today

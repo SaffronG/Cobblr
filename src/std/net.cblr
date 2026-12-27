@@ -1,0 +1,67 @@
+// std::net: internet addresses, and TCP and UDP sockets.
+//
+// There are no unsigned types yet, so each number is an `int`, with the range
+// it must keep to beside it.
+
+// Text that was given as an address, but is not one.
+#derive(Clone, PartialEq)
+pub struct AddrParseError {
+    text: String,
+}
+
+// ---------- Addresses ----------
+
+// `q1.q2.q3.q4`, and the same address as one number, `q1` its highest byte.
+#derive(Clone, Copy, PartialEq)
+pub struct Ipv4Addr {
+    addr: int, // 0 to 2^32 - 1
+    q1: int,   // 0 to 255, as are the rest
+    q2: int,
+    q3: int,
+    q4: int,
+}
+
+// The eight groups in the order they are written, each 0 to 65535. A tuple,
+// as there are no fixed-size arrays yet and a `Vec` could not be `Copy`.
+#derive(Clone, Copy, PartialEq)
+pub struct Ipv6Addr {
+    addr: (int, int, int, int, int, int, int, int),
+}
+
+#derive(Clone, Copy, PartialEq)
+pub struct SocketAddrV4 {
+    ip: Ipv4Addr,
+    port: int, // 0 to 65535
+}
+
+#derive(Clone, Copy, PartialEq)
+pub struct SocketAddrV6 {
+    ip: Ipv6Addr,
+    port: int,     // 0 to 65535
+    flowinfo: int, // 0 to 2^32 - 1
+    scope_id: int, // 0 to 2^32 - 1: the interface a link-local address is on
+}
+
+// ---------- Sockets ----------
+//
+// Each holds the system's handle for its socket. They are not `Clone`, so a
+// socket has one owner.
+
+// Waits for TCP connections.
+pub struct TcpListener {
+    handle: int,
+}
+
+// The connections made to a listener, one after another.
+pub struct Incoming {
+    listener: &TcpListener,
+}
+
+// One end of a TCP connection.
+pub struct TcpStream {
+    handle: int,
+}
+
+pub struct UdpSocket {
+    handle: int,
+}
