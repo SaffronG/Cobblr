@@ -1,0 +1,8 @@
+// A bare `None` is always `Option`'s, even where an enum with a `None`
+// variant is wanted.
+
+enum Choice { Some(i32), None }
+
+fn main() {
+    let c: Choice = None;
+}

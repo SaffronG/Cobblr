@@ -63,52 +63,6 @@ A limit on depth, as `MAX_DEPTH` in `src/analysis/mono.rs`, is not enough:
 two that grow through each other; in `tests/run`, `G<B, A>` inside `G<A, B>`.
 Limit memory while working on this, with `ulimit -v 1500000` for example.
 
-## `None`, `Some`, `Ok` and `Err` cannot be variant names
-
-An enum cannot have a variant named `None`, and `Enum::None` cannot refer to
-one. `Some`, `Ok` and `Err` fail the same way. This should compile:
-
-```
-enum Choice { Some(i32), None }
-
-fn main() {
-    let c = Choice::None;
-    match c {
-        Choice::Some(x) => print("{}", x),
-        Choice::None => print("none"),
-    }
-}
-```
-
-Today it reports `` expected a variant, found `None` ``,
-`` expected a name, found the keyword `None` ``, and the same for `Some`. The
-skipped `Some` also leaves `(i32)` behind, which gives a second error,
-`` expected a variant, found `(` ``.
-
-**Cause:** the lexer makes these four words keywords (`src/cst/tokens.rs`), so that
-a bare `None` or `Some(x)` means the `Option` or `Result` variant. The parser
-accepts only an `Identifier` as a variant name in an enum
-(`enumeration` in `src/cst/parser.rs`), and after `::` in a path (`name`).
-
-**It must**
-
-- Accept the four keywords as a variant name in an enum declaration, and as
-  the name after `::` in expressions, patterns and `use` paths. A helper next
-  to `name`, used only in those places, keeps them keywords everywhere else.
-- Lower them as names: `src/ast/lower.rs` looks for an `Identifier` token.
-- Keep a bare `None`, `Some(x)`, `Ok(x)` and `Err(x)` meaning `Option` and
-  `Result`, even when an enum in scope has a variant of that name. Only
-  `Enum::None` means the enum's.
-- Check that the type checker's special cases for these names
-  (`src/analysis/type_checker.rs`, which compares variant names with `"Some"` and
-  `"None"`) apply only to the bare forms, never to `Enum::Some`.
-
-**Tests:** in `tests/run`, the example above, plus a `Result`-like enum with
-`Ok` and `Err` that is built, matched and printed, with `Option` and `Result`
-used beside it. In `tests/check`, a bare `None` where an enum with a `None`
-variant is expected, which must report a type mismatch that names
-`Option`.
-
 ## Error handling: `std::error`
 
 `Option`, `Result` and `?` are built in, but there is little to use them with:

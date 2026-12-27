@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+
+--- stderr
+error[E0214]: expected `Choice`, found `Option<_>`
+ --> keyword_variants.cblr:7:21
+  |
+7 |     let c: Choice = None;
+  |                     ^^^^ this is `Option<_>`
+
+1 error in keyword_variants.cblr

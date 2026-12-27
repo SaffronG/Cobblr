@@ -76,6 +76,16 @@ impl Lower {
         self.idents(node).into_iter().next()
     }
 
+    /// The names in a node where `Some`, `None`, `Ok` and `Err` may name a
+    /// variant: an enum's variant, a path, and what follows `::`.
+    fn variant_names(&self, node: &SyntaxNode) -> Vec<ast::Ident> {
+        tokens(node).filter(|t| t.kind().is_variant_name()).map(|t| self.ident(&t)).collect()
+    }
+
+    fn variant_name(&self, node: &SyntaxNode) -> Option<ast::Ident> {
+        self.variant_names(node).into_iter().next()
+    }
+
     /// An empty span at the end of `node`, for a part missing from it.
     fn end(&self, node: &SyntaxNode) -> Range<usize> {
         let end = self.span(node).end;
@@ -145,7 +155,7 @@ impl Lower {
             }
             EnumDecl => {
                 let variants = nodes(node, |k| k == EnumVariant)
-                    .filter_map(|v| Some((self.name(&v)?, has(&v, LParen).then(|| self.types(&v)))))
+                    .filter_map(|v| Some((self.variant_name(&v)?, has(&v, LParen).then(|| self.types(&v)))))
                     .collect();
                 DeclKind::Enum(self.name(node)?, self.generics(node), variants)
             }
@@ -260,10 +270,10 @@ impl Lower {
     /// The `Path` in a node, or `None` if it is missing or ends in `::`.
     fn path(&self, node: &SyntaxNode) -> Option<ast::Path> {
         let path = find(node, |k| k == Path)?;
-        if tokens(&path).last().is_none_or(|t| t.kind() != Identifier) {
+        if tokens(&path).last().is_none_or(|t| !t.kind().is_variant_name()) {
             return None;
         }
-        let mut names = self.idents(&path).into_iter();
+        let mut names = self.variant_names(&path).into_iter();
         let first = ast::Path::Single(names.next()?);
         Some(names.fold(first, |path, name| ast::Path::Nested(Box::new(path), name)))
     }
@@ -502,7 +512,10 @@ impl Lower {
             AwaitExpr => ExprKind::Await(child()),
             RefExpr if has(node, Mut) => ExprKind::MutReference(child()),
             RefExpr => ExprKind::Reference(child()),
-            ScopeExpr => named(ExprKind::FieldAccess),
+            ScopeExpr => match self.variant_name(node) {
+                Some(name) => ExprKind::FieldAccess(child(), name),
+                None => ExprKind::Error,
+            },
             FieldExpr => named(ExprKind::DotAccess),
             TupleIndexExpr => {
                 let index = tokens(node).find(|t| t.kind() == Int).and_then(|t| t.text().parse().ok());
